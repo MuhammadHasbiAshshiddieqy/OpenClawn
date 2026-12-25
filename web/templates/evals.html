@@ -65,6 +65,51 @@
     </section>
     {% endif %}
 
+    {% if latest and latest.cases %}
+    <section class="page-section" id="latest-eval-breakdown">
+        <h2>{{ t('evals.latest_breakdown_title') }} — <code>{{ latest.suite_name }}</code> (#{{ latest.id }})</h2>
+        <div class="table-wrap">
+            <table>
+                <thead>
+                    <tr>
+                        <th>{{ t('evals.col_case') }}</th>
+                        <th>{{ t('evals.col_role') }}</th>
+                        <th>{{ t('evals.col_status') }}</th>
+                        <th>{{ t('evals.col_checks') }}</th>
+                        <th>{{ t('evals.col_tools') }}</th>
+                        <th>{{ t('evals.col_hops') }}</th>
+                        <th>{{ t('evals.col_latency') }}</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for c in latest.cases %}
+                    <tr>
+                        <td>
+                            <strong><code>{{ c.case_id }}</code></strong>
+                            {% if c.error %}<div class="ev-err" style="font-size:.76rem;">{{ c.error }}</div>{% endif %}
+                        </td>
+                        <td><span class="role-dot role-{{ c.role }}"></span>{{ c.role|upper }}</td>
+                        <td>
+                            <span class="tag {{ 'status-active' if c.passed else 'status-error' }}">
+                                {{ t('evals.pass') if c.passed else t('evals.fail') }}
+                            </span>
+                        </td>
+                        <td>
+                            {% for ck, ok in (c.checks or {}).items() %}
+                            <span class="tag {{ 'status-active' if ok else 'status-error' }}">{{ '✓' if ok else '✗' }} {{ ck }}</span>
+                            {% endfor %}
+                        </td>
+                        <td class="muted">{% if c.tools_called %}{{ c.tools_called|join(', ') }}{% else %}—{% endif %}</td>
+                        <td class="num-cell">{{ c.hops }}</td>
+                        <td class="num-cell muted">{{ c.latency_ms }}ms</td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </section>
+    {% endif %}
+
     <section class="page-section">
         <h2>{{ t('evals.golden_title') }}</h2>
         <div class="table-wrap">
@@ -117,7 +162,25 @@
                     {% for r in runs %}
                     <tr>
                         <td class="num-cell">#{{ r.id }}</td>
-                        <td><code>{{ r.suite_name }}</code></td>
+                        <td>
+                            <code>{{ r.suite_name }}</code>
+                            {% if r.cases %}
+                            <details class="eval-cases-details" style="margin-top:4px;">
+                                <summary class="muted" style="cursor:pointer;font-size:.78rem;">{{ t('evals.view_cases') }} ({{ r.cases|length }})</summary>
+                                <div style="margin-top:6px;display:flex;flex-direction:column;gap:4px;">
+                                    {% for c in r.cases %}
+                                    <div style="font-size:.78rem;">
+                                        <span class="tag {{ 'status-active' if c.passed else 'status-error' }}">{{ t('evals.pass') if c.passed else t('evals.fail') }}</span>
+                                        <code>{{ c.case_id }}</code>
+                                        {% for ck, ok in (c.checks or {}).items() %}
+                                        <span class="tag {{ 'status-active' if ok else 'status-error' }}">{{ '✓' if ok else '✗' }} {{ ck }}</span>
+                                        {% endfor %}
+                                    </div>
+                                    {% endfor %}
+                                </div>
+                            </details>
+                            {% endif %}
+                        </td>
                         <td>
                             <span class="tag {{ 'status-active' if r.passed_cases == r.total_cases else 'status-error' }}">
                                 {{ r.passed_cases }}/{{ r.total_cases }} ({{ r.pass_rate }}%)

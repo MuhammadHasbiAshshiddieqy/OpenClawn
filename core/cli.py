@@ -155,7 +155,10 @@ async def _cmd_eval(args: argparse.Namespace) -> int:
     try:
         suite_name, cases = load_eval_suite(args.suite or None)
         report = await TrajectoryEvaluator(db, cfg).run_suite(
-            cases, suite_name=suite_name, role_filter=args.role or None
+            cases,
+            suite_name=suite_name,
+            role_filter=args.role or None,
+            live=bool(getattr(args, "live", False)),
         )
         if args.json:
             print(json.dumps(report, ensure_ascii=False, indent=2))
@@ -235,6 +238,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_eval.add_argument("--suite", default="", help="Optional YAML/JSON eval suite path")
     p_eval.add_argument("--db", default="", help="Optional SQLite DB path")
     p_eval.add_argument("--role", default="", help="Optional role filter")
+    p_eval.add_argument(
+        "--live",
+        action="store_true",
+        help="Run against real configured LLM providers instead of deterministic mock trajectories",
+    )
     p_eval.add_argument("--json", action="store_true", help="Output structured JSON")
 
     return parser

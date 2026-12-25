@@ -4,10 +4,12 @@ from urllib.parse import quote
 
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from core.trajectory_eval import (
     BUILTIN_GOLDEN_SUITE,
     TrajectoryEvaluator,
+    get_eval_run,
     list_eval_runs,
     parse_eval_suite_text,
 )
@@ -41,6 +43,15 @@ async def evals_runs_json(limit: int = 25):
     m = get_main()
     clamped = max(1, min(100, limit))
     return {"runs": await list_eval_runs(m.db, limit=clamped)}
+
+
+@router.get("/evals/runs/{run_id}")
+async def evals_run_detail_json(run_id: int):
+    m = get_main()
+    run = await get_eval_run(m.db, run_id)
+    if run is None:
+        raise StarletteHTTPException(status_code=404, detail="eval run not found")
+    return {"run": run}
 
 
 @router.post("/evals/run")

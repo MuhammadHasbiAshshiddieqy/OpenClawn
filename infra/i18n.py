@@ -1380,6 +1380,17 @@ STRINGS: dict[str, dict[str, str]] = {
     "evals.col_latency": {"en": "Latency", "id": "Latensi"},
     "evals.col_cost": {"en": "Cost", "id": "Biaya"},
     "evals.col_time": {"en": "Time", "id": "Waktu"},
+    "evals.latest_breakdown_title": {
+        "en": "Latest Run Breakdown",
+        "id": "Rincian Run Terbaru",
+    },
+    "evals.view_cases": {"en": "Inspect cases", "id": "Lihat kasus"},
+    "evals.col_status": {"en": "Status", "id": "Status"},
+    "evals.col_checks": {"en": "Checks", "id": "Pemeriksaan"},
+    "evals.col_tools": {"en": "Tools", "id": "Tool"},
+    "evals.col_hops": {"en": "Hops", "id": "Hop"},
+    "evals.pass": {"en": "PASS", "id": "LULUS"},
+    "evals.fail": {"en": "FAIL", "id": "GAGAL"},
     "triggers.title": {"en": "Webhook Trigger Hub", "id": "Pusat Pemicu Webhook"},
     "triggers.subtitle": {
         "en": "HMAC-SHA256 verified inbound webhooks routed into proposal-gated autopilot runs.",

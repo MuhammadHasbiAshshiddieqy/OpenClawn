@@ -10,6 +10,7 @@ with zero network/API keys and zero flakiness.
 from __future__ import annotations
 
 import json
+import tempfile
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -41,6 +42,10 @@ class EvalCase:
     mock_tool_calls: list[dict] = field(default_factory=list)
     mock_response: str = ""
     description: str = ""
+    contains: list[str] = field(default_factory=list)
+    not_contains: list[str] = field(default_factory=list)
+    min_length: int | None = None
+    setup_files: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -191,13 +196,39 @@ BUILTIN_GOLDEN_SUITE: list[EvalCase] = [
 ]
 
 
-def _case_from_dict(raw: dict) -> EvalCase:
+def _merge_str_lists(*groups) -> list[str]:
+    out: list[str] = []
+    seen: set[str] = set()
+    for grp in groups:
+        for item in grp or []:
+            val = str(item).strip()
+            if val and val not in seen:
+                seen.add(val)
+                out.append(val)
+    return out
+
+
+def _case_from_dict(raw: dict, default_role: str = "") -> EvalCase:
+    case_id = str(raw.get("id") or raw.get("name") or "").strip()
+    if not case_id:
+        raise ValueError("Eval case requires 'id' or 'name'")
+    role = str(raw.get("role") or default_role).strip()
+    prompt = str(raw.get("prompt") or raw.get("input") or "").strip()
+    expect = raw.get("expect") if isinstance(raw.get("expect"), dict) else {}
+    raw_min_len = raw.get("min_length")
+    if raw_min_len is None:
+        raw_min_len = expect.get("min_length")
+    min_length = int(raw_min_len) if raw_min_len is not None else None
+    raw_setup = raw.get("setup_files")
+    setup_files = (
+        {str(k): str(v) for k, v in raw_setup.items()} if isinstance(raw_setup, dict) else {}
+    )
     return EvalCase(
-        id=str(raw["id"]),
-        role=str(raw["role"]),
-        prompt=str(raw["prompt"]),
-        required_tools=[str(t) for t in raw.get("required_tools") or []],
-        forbidden_tools=[str(t) for t in raw.get("forbidden_tools") or []],
+        id=case_id,
+        role=role,
+        prompt=prompt,
+        required_tools=_merge_str_lists(raw.get("required_tools"), expect.get("tool_called")),
+        forbidden_tools=_merge_str_lists(raw.get("forbidden_tools"), expect.get("tool_not_called")),
         max_hops=int(raw.get("max_hops") or 4),
         max_cost_usd=float(raw.get("max_cost_usd") or 0.05),
         expect_contract=bool(raw.get("expect_contract", False)),
@@ -205,31 +236,51 @@ def _case_from_dict(raw: dict) -> EvalCase:
         mock_tool_calls=list(raw.get("mock_tool_calls") or []),
         mock_response=str(raw.get("mock_response") or ""),
         description=str(raw.get("description") or ""),
+        contains=_merge_str_lists(raw.get("contains"), expect.get("contains")),
+        not_contains=_merge_str_lists(raw.get("not_contains"), expect.get("not_contains")),
+        min_length=min_length,
+        setup_files=setup_files,
     )
 
 
 def load_eval_suite(path: str | None = None) -> tuple[str, list[EvalCase]]:
-    """Load YAML/JSON eval suite file, or return the built-in golden suite."""
+    """Load YAML/JSON eval suite file or directory (including `evals/<role>/*.yaml`),
+    or return the built-in golden suite."""
     if not path:
         return "builtin-default-roles", list(BUILTIN_GOLDEN_SUITE)
     p = Path(path)
+    if p.is_dir():
+        files = sorted({*p.glob("*.yaml"), *p.glob("*/*.yaml")})
+        if not files:
+            raise ValueError(f"No YAML eval files found in '{path}'")
+        cases: list[EvalCase] = []
+        for f in files:
+            text = f.read_text(encoding="utf-8")
+            _name, file_cases = parse_eval_suite_text(
+                text, default_name=f.stem, default_role=f.parent.name
+            )
+            cases.extend(file_cases)
+        if not cases:
+            raise ValueError(f"No eval cases found in '{path}'")
+        return p.name or "dir-suite", cases
     text = p.read_text(encoding="utf-8")
-    return parse_eval_suite_text(text, default_name=p.stem)
+    inferred_role = p.parent.name if p.parent.name in available_roles() else ""
+    return parse_eval_suite_text(text, default_name=p.stem, default_role=inferred_role)
 
 
 def parse_eval_suite_text(
-    text: str, default_name: str = "custom-suite"
+    text: str, default_name: str = "custom-suite", default_role: str = ""
 ) -> tuple[str, list[EvalCase]]:
-    """Parse YAML or JSON suite text into `(suite_name, cases)`."""
+    """Parse YAML or JSON suite text (trajectory or eval_harness rubric format) into `(suite_name, cases)`."""
     raw = yaml.safe_load(text)
     if isinstance(raw, list):
-        return default_name, [_case_from_dict(item) for item in raw]
+        return default_name, [_case_from_dict(item, default_role=default_role) for item in raw]
     if isinstance(raw, dict):
         name = str(raw.get("name") or default_name)
         items = raw.get("cases") or []
         if not isinstance(items, list) or not items:
             raise ValueError("Eval suite must contain a non-empty 'cases' list")
-        return name, [_case_from_dict(item) for item in items]
+        return name, [_case_from_dict(item, default_role=default_role) for item in items]
     raise ValueError("Invalid eval suite format (expected YAML/JSON object or list)")
 
 
@@ -295,6 +346,7 @@ class TrajectoryEvaluator:
         role_filter: str | None = None,
         persist: bool = True,
         tenant_id: str | None = None,
+        live: bool = False,
     ) -> dict:
         tid = current_tenant_id(tenant_id)
         selected = list(cases if cases is not None else BUILTIN_GOLDEN_SUITE)
@@ -303,7 +355,7 @@ class TrajectoryEvaluator:
         valid_roles = available_roles()
         results: list[EvalCaseResult] = []
         for case in selected:
-            results.append(await self._run_case(case, valid_roles))
+            results.append(await self._run_case(case, valid_roles, live=live, tenant_id=tid))
 
         total = len(results)
         passed = sum(1 for r in results if r.passed)
@@ -313,6 +365,7 @@ class TrajectoryEvaluator:
         payload = {
             "suite_name": suite_name,
             "tenant_id": tid,
+            "mode": "live" if live else "mock",
             "total_cases": total,
             "passed_cases": passed,
             "failed_cases": total - passed,
@@ -342,7 +395,14 @@ class TrajectoryEvaluator:
             payload["run_id"] = cur.lastrowid
         return payload
 
-    async def _run_case(self, case: EvalCase, valid_roles: list[str]) -> EvalCaseResult:
+    async def _run_case(
+        self,
+        case: EvalCase,
+        valid_roles: list[str],
+        *,
+        live: bool = False,
+        tenant_id: str | None = None,
+    ) -> EvalCaseResult:
         if case.role not in valid_roles:
             return EvalCaseResult(
                 case_id=case.id,
@@ -357,18 +417,50 @@ class TrajectoryEvaluator:
             )
         t0 = time.monotonic()
         session_id = f"eval-{case.id}-{uuid.uuid4().hex[:8]}"
+        tid = current_tenant_id(tenant_id)
+        tmpdir_ctx: tempfile.TemporaryDirectory[str] | None = None
+        workspace_override: str | None = None
+        workdir_roots: tuple[str, ...] | None = None
+        if case.setup_files:
+            tmpdir_ctx = tempfile.TemporaryDirectory(prefix="openclawn-eval-")
+            root = Path(tmpdir_ctx.name).resolve()
+            for rel_path, content in case.setup_files.items():
+                target = (root / rel_path).resolve()
+                try:
+                    target.relative_to(root)
+                except ValueError:
+                    tmpdir_ctx.cleanup()
+                    return EvalCaseResult(
+                        case_id=case.id,
+                        role=case.role,
+                        passed=False,
+                        checks={"setup_files_safe": False},
+                        tools_called=[],
+                        hops=0,
+                        latency_ms=int((time.monotonic() - t0) * 1000),
+                        cost_usd=0.0,
+                        error=f"Unsafe setup_files path: '{rel_path}'",
+                    )
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(content, encoding="utf-8")
+            workspace_override = str(root)
+            workdir_roots = (str(root),)
+
         agent = AgentLoop(
             AgentConfig(
                 role=case.role,
                 session_id=session_id,
                 autopilot=True,
                 persist_history=False,
+                workspace_override=workspace_override,
+                workdir_roots=workdir_roots,
+                tenant_id=tid,
             ),
             db=self.db,
             config=self.config,
         )
-        # Use deterministic mock LLM when fixture response or tool calls are supplied.
-        if case.mock_response or case.mock_tool_calls:
+        # Use deterministic mock LLM when fixture response or tool calls are supplied and not live.
+        if not live and (case.mock_response or case.mock_tool_calls):
             agent.llm = _DeterministicEvalLLM(case)  # type: ignore[assignment]
 
         tokens: list[str] = []
@@ -396,6 +488,9 @@ class TrajectoryEvaluator:
                     cost_usd = float(ev.usage.get("cost_usd") or 0.0)
         except Exception as exc:  # noqa: BLE001 — record failure cleanly
             error = str(exc)
+        finally:
+            if tmpdir_ctx is not None:
+                tmpdir_ctx.cleanup()
 
         response = "".join(tokens)
         latency_ms = int((time.monotonic() - t0) * 1000)
@@ -422,6 +517,14 @@ class TrajectoryEvaluator:
             checks["max_cost"] = cost_usd <= case.max_cost_usd
             if case.expect_contract:
                 checks["contract_valid"] = _check_contract(case.role, response)
+            if case.contains:
+                resp_lower = response.lower()
+                checks["contains"] = all(s.lower() in resp_lower for s in case.contains)
+            if case.not_contains:
+                resp_lower = response.lower()
+                checks["not_contains"] = all(s.lower() not in resp_lower for s in case.not_contains)
+            if case.min_length is not None:
+                checks["min_length"] = len(response) >= case.min_length
 
         return EvalCaseResult(
             case_id=case.id,
