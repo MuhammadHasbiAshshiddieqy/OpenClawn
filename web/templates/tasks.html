@@ -19,7 +19,11 @@
          data-label-attempts="{{ t('tasks.attempts') }}"
          data-label-session="{{ t('tasks.session') }}"
          data-label-no-events="{{ t('tasks.no_events') }}"
-         data-label-select-node="{{ t('tasks.select_node') }}">
+         data-label-select-node="{{ t('tasks.select_node') }}"
+         data-csrf="{{ csrf_token }}"
+         data-label-resume="{{ t('tasks.resume_failed_btn') }}"
+         data-label-resuming="{{ t('tasks.resuming') }}"
+         data-label-resume-err="{{ t('tasks.resume_failed_err') }}">
         <aside class="task-list-panel">
             <h2>{{ t('tasks.list_title') }}</h2>
             <div class="task-list">
@@ -50,7 +54,10 @@
                         <h2 id="task-detail-goal">{{ t('tasks.dag_title') }}</h2>
                         <div class="muted" id="task-detail-meta"></div>
                     </div>
-                    <span class="tag" id="task-detail-status"></span>
+                    <div class="audit-actions">
+                        <button type="button" id="task-resume-btn" class="btn-ghost btn-sm" hidden>{{ t('tasks.resume_failed_btn') }}</button>
+                        <span class="tag" id="task-detail-status"></span>
+                    </div>
                 </div>
                 <div class="dag-stage" id="dag-stage">
                     <svg class="dag-edges" id="dag-edges" aria-hidden="true"></svg>
@@ -131,6 +138,14 @@
     const inspEmpty = document.getElementById('node-inspector-empty');
     const inspBody = document.getElementById('node-inspector-body');
     const timelineEl = document.getElementById('task-timeline');
+    const resumeBtn = document.getElementById('task-resume-btn');
+    let currentTaskId = '';
+
+    function csrfToken() {
+        if (app.dataset.csrf) return app.dataset.csrf;
+        const m = document.cookie.match(/(?:^|;\s*)openclawn_csrf=([^;]+)/);
+        return m ? decodeURIComponent(m[1]) : '';
+    }
 
     function esc(v) {
         return String(v == null ? '' : v)
@@ -210,7 +225,32 @@
 
     async function loadTask(taskId) {
         if (!taskId) return;
-        app.querySelectorAll('.task-list-item').forEach(btn => {
+        if (resumeBtn) {
+        resumeBtn.addEventListener('click', async () => {
+            if (!currentTaskId) return;
+            resumeBtn.disabled = true;
+            resumeBtn.textContent = app.dataset.labelResuming || 'Resuming…';
+            try {
+                const res = await fetch('/tasks/' + encodeURIComponent(currentTaskId) + '/resume', {
+                    method: 'POST',
+                    headers: {
+                        'Accept': 'application/json',
+                        'X-CSRF-Token': csrfToken()
+                    }
+                });
+                if (!res.ok) {
+                    resumeBtn.disabled = false;
+                    resumeBtn.textContent = app.dataset.labelResumeErr || 'Failed to resume task graph';
+                    return;
+                }
+                await loadTask(currentTaskId);
+            } catch (_) {
+                resumeBtn.disabled = false;
+                resumeBtn.textContent = app.dataset.labelResumeErr || 'Failed to resume task graph';
+            }
+        });
+    }
+    app.querySelectorAll('.task-list-item').forEach(btn => {
             btn.classList.toggle('active', btn.dataset.taskId === taskId);
         });
         inspEmpty.hidden = false;
@@ -225,6 +265,21 @@
         metaEl.textContent = task.task_id + ' · ' + (task.created_at || '');
         statusEl.textContent = task.status;
         statusEl.className = 'tag status-' + task.status;
+        currentTaskId = task.task_id;
+        if (resumeBtn) {
+            resumeBtn.hidden = !(task.status === 'partial' || task.status === 'failed');
+            resumeBtn.disabled = false;
+            resumeBtn.textContent = app.dataset.labelResume || 'Resume failed nodes';
+        }
+        app.querySelectorAll('.task-list-item').forEach(btn => {
+            if (btn.dataset.taskId === task.task_id) {
+                const tag = btn.querySelector('.tag');
+                if (tag) {
+                    tag.textContent = task.status;
+                    tag.className = 'tag status-' + task.status;
+                }
+            }
+        });
 
         const nodes = task.nodes || [];
         const depths = computeDepths(nodes);
@@ -288,6 +343,31 @@
         }
     }
 
+    if (resumeBtn) {
+        resumeBtn.addEventListener('click', async () => {
+            if (!currentTaskId) return;
+            resumeBtn.disabled = true;
+            resumeBtn.textContent = app.dataset.labelResuming || 'Resuming…';
+            try {
+                const res = await fetch('/tasks/' + encodeURIComponent(currentTaskId) + '/resume', {
+                    method: 'POST',
+                    headers: {
+                        'Accept': 'application/json',
+                        'X-CSRF-Token': csrfToken()
+                    }
+                });
+                if (!res.ok) {
+                    resumeBtn.disabled = false;
+                    resumeBtn.textContent = app.dataset.labelResumeErr || 'Failed to resume task graph';
+                    return;
+                }
+                await loadTask(currentTaskId);
+            } catch (_) {
+                resumeBtn.disabled = false;
+                resumeBtn.textContent = app.dataset.labelResumeErr || 'Failed to resume task graph';
+            }
+        });
+    }
     app.querySelectorAll('.task-list-item').forEach(btn => {
         btn.addEventListener('click', () => loadTask(btn.dataset.taskId));
     });

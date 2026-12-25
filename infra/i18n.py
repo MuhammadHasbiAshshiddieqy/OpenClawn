@@ -1333,6 +1333,12 @@ STRINGS: dict[str, dict[str, str]] = {
     "tasks.checkpoints_hops": {"en": "Hops", "id": "Hop"},
     "tasks.checkpoints_replayed": {"en": "Cached Calls", "id": "Panggilan Tersimpan"},
     "tasks.resume_btn": {"en": "Resume", "id": "Lanjutkan"},
+    "tasks.resume_failed_btn": {"en": "Resume failed nodes", "id": "Lanjutkan node gagal"},
+    "tasks.resuming": {"en": "Resuming…", "id": "Melanjutkan…"},
+    "tasks.resume_failed_err": {
+        "en": "Failed to resume task graph",
+        "id": "Gagal melanjutkan task graph",
+    },
     "evals.title": {"en": "Trajectory Evaluations", "id": "Evaluasi Trajektori"},
     "evals.subtitle": {
         "en": "Verify tool selection, forbidden-tool locks, cost ceilings, and output contracts.",

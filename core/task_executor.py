@@ -27,10 +27,11 @@ import json
 from collections.abc import Callable
 
 from core.agent_loop import AgentConfig, AgentLoop
-from core.task_graph import TaskGraph, TaskNode
+from core.task_graph import TaskGraph, TaskGraphError, TaskNode
 from infra.config import AppConfig
 from infra.database import DatabaseManager
 from infra.logging import log
+from infra.tenant import current_tenant_id
 
 AgentFactory = Callable[[AgentConfig], AgentLoop]
 
@@ -48,12 +49,24 @@ class TaskGraphExecutor:
     lintas percobaan.
     """
 
-    def __init__(self, db: DatabaseManager, config: AppConfig, agent_factory: AgentFactory):
+    def __init__(
+        self,
+        db: DatabaseManager,
+        config: AppConfig,
+        agent_factory: AgentFactory,
+        *,
+        workdir_roots: tuple[str, ...] | None = None,
+        access_role: str | None = None,
+        tenant_id: str | None = None,
+    ):
         self.db = db
         self.config = config
         self.agent_factory = agent_factory
         # Pemilik graph yang sedang dijalankan — diwariskan ke setiap subtask.
         self._owner_user_id: str | None = None
+        self._workdir_roots = workdir_roots
+        self._access_role = access_role
+        self._tenant_id = tenant_id
 
     async def run(
         self,
@@ -91,9 +104,70 @@ class TaskGraphExecutor:
             )
 
         completed: set[str] = set()
-        running: dict[str, asyncio.Task] = {}
         self._owner_user_id = owner_user_id
+        return await self._execute_with_cleanup(task_id, graph, completed)
 
+    async def resume(self, task_id: str) -> dict:
+        """Lanjutkan graph `partial`/`failed` — node `completed` dipertahankan,
+        hanya node non-completed yang direset ke `pending` lalu dijalankan ulang."""
+        task_row = await self.db.fetchone(
+            "SELECT id, goal, owner_user_id, session_id, status FROM task_graphs WHERE id=?",
+            (task_id,),
+        )
+        if task_row is None:
+            raise TaskGraphError(f"task '{task_id}' tidak ditemukan")
+        if task_row["status"] == "running":
+            raise TaskGraphError(f"task '{task_id}' sedang berjalan")
+
+        node_rows = await self.db.fetchall(
+            """SELECT node_id, role, prompt, depends_on_json, status, attempt_count,
+                      result_summary, error
+               FROM task_nodes WHERE task_id=? ORDER BY id""",
+            (task_id,),
+        )
+        if not node_rows:
+            raise TaskGraphError(f"task '{task_id}' tidak memiliki node")
+
+        nodes = [
+            TaskNode(
+                node_id=r["node_id"],
+                role=r["role"],
+                prompt=r["prompt"],
+                depends_on=json.loads(r["depends_on_json"] or "[]"),
+                status=r["status"],
+                attempt_count=int(r["attempt_count"] or 0),
+                result_summary=r["result_summary"],
+                error=r["error"],
+            )
+            for r in node_rows
+        ]
+        graph = TaskGraph(nodes)
+        graph.validate()
+
+        completed = {n.node_id for n in graph.nodes.values() if n.status == "completed"}
+        to_resume = [n for n in graph.nodes.values() if n.status != "completed"]
+        if not to_resume:
+            fin = await self._finalize(task_id, graph)
+            return {**fin, "resumed_nodes": 0, "skipped_completed": len(completed)}
+
+        for n in to_resume:
+            n.status = "pending"
+            n.error = None
+            await self._persist_node(task_id, n)
+
+        await self.db.execute(
+            "UPDATE task_graphs SET status='running', finished_at=NULL WHERE id=?",
+            (task_id,),
+        )
+        self._owner_user_id = task_row["owner_user_id"]
+        skipped_completed = len(completed)
+        result = await self._execute_with_cleanup(task_id, graph, completed)
+        return {**result, "resumed_nodes": len(to_resume), "skipped_completed": skipped_completed}
+
+    async def _execute_with_cleanup(
+        self, task_id: str, graph: TaskGraph, completed: set[str]
+    ) -> dict:
+        running: dict[str, asyncio.Task] = {}
         try:
             await self._drive(task_id, graph, completed, running)
         except BaseException:
@@ -190,8 +264,9 @@ class TaskGraphExecutor:
         struktural, bukan cuma `return_exceptions=True` di titik agregasi)."""
         await self._persist_node(task_id, node)
         max_attempts = self.config.task_graph_max_node_attempts
+        prior_attempts = node.attempt_count
         for attempt in range(1, max_attempts + 1):
-            node.attempt_count = attempt
+            node.attempt_count = prior_attempts + attempt
             try:
                 child_cfg = AgentConfig(
                     role=node.role,
@@ -204,6 +279,9 @@ class TaskGraphExecutor:
                     persist_history=False,
                     task_id=task_id,
                     node_id=node.node_id,
+                    workdir_roots=self._workdir_roots,
+                    access_role=self._access_role,
+                    tenant_id=current_tenant_id(self._tenant_id),
                 )
                 agent = self.agent_factory(child_cfg)
                 async with asyncio.timeout(self.config.task_graph_node_timeout_sec):

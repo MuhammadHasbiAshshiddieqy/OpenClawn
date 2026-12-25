@@ -8,6 +8,9 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from core.agent_loop import AgentConfig
 from core.checkpoint import RunCheckpointer
+from core.task_executor import TaskGraphExecutor
+from core.task_graph import TaskGraphError
+from infra.tenant import current_tenant_id
 from web.runtime import get_main
 
 router = APIRouter()
@@ -18,21 +21,21 @@ async def _list_task_graphs_for(m, request: Request, limit: int = 50) -> list[di
     if owner_filter is None:
         rows = await m.db.fetchall(
             """SELECT id, goal, session_id, status, owner_user_id, created_at, finished_at
-               FROM task_graphs ORDER BY created_at DESC, rowid DESC LIMIT ?""",
+               FROM task_graphs ORDER BY created_at DESC, id DESC LIMIT ?""",
             (limit,),
         )
     elif m.CONFIG.strict_ownership:
         rows = await m.db.fetchall(
             """SELECT id, goal, session_id, status, owner_user_id, created_at, finished_at
                FROM task_graphs WHERE owner_user_id = ?
-               ORDER BY created_at DESC, rowid DESC LIMIT ?""",
+               ORDER BY created_at DESC, id DESC LIMIT ?""",
             (owner_filter, limit),
         )
     else:
         rows = await m.db.fetchall(
             """SELECT id, goal, session_id, status, owner_user_id, created_at, finished_at
                FROM task_graphs WHERE (owner_user_id IS NULL OR owner_user_id = ?)
-               ORDER BY created_at DESC, rowid DESC LIMIT ?""",
+               ORDER BY created_at DESC, id DESC LIMIT ?""",
             (owner_filter, limit),
         )
 
@@ -82,7 +85,11 @@ async def _list_task_graphs_for(m, request: Request, limit: int = 50) -> list[di
 async def tasks_page(request: Request, selected: str = ""):
     m = get_main()
     tasks = await _list_task_graphs_for(m, request)
-    checkpoints = await RunCheckpointer(m.db).list_runs(limit=25)
+    checkpoints = await RunCheckpointer(m.db).list_runs(
+        limit=25,
+        user_id=m._session_owner_filter(request),
+        strict_ownership=m.CONFIG.strict_ownership,
+    )
     active_task_id = selected if any(t["task_id"] == selected for t in tasks) else ""
     if not active_task_id and tasks:
         active_task_id = tasks[0]["task_id"]
@@ -99,10 +106,15 @@ async def tasks_page(request: Request, selected: str = ""):
 
 
 @router.get("/tasks/checkpoints")
-async def list_checkpoints(limit: int = 30, resumable_only: bool = False):
+async def list_checkpoints(request: Request, limit: int = 30, resumable_only: bool = False):
     m = get_main()
     clamped = max(1, min(100, limit))
-    runs = await RunCheckpointer(m.db).list_runs(limit=clamped, resumable_only=resumable_only)
+    runs = await RunCheckpointer(m.db).list_runs(
+        limit=clamped,
+        resumable_only=resumable_only,
+        user_id=m._session_owner_filter(request),
+        strict_ownership=m.CONFIG.strict_ownership,
+    )
     return {"checkpoints": runs}
 
 
@@ -129,6 +141,9 @@ async def resume_checkpoint(request: Request, run_id: str):
             autopilot=True,
             run_id=run_id,
             resume_from_run_id=run_id,
+            workdir_roots=m._workdir_roots_for(request),
+            access_role=m._access_role_of(request),
+            tenant_id=current_tenant_id(),
         ),
         db=m.db,
         approval=m.approval_gate,
@@ -189,6 +204,54 @@ async def get_task_graph(request: Request, task_id: str):
             for r in node_rows
         ],
     }
+
+
+@router.post("/tasks/{task_id}/resume")
+async def resume_task_graph(request: Request, task_id: str):
+    m = get_main()
+    m._require_role(request, "member")
+    want_json = "application/json" in (request.headers.get("accept") or "")
+    task_row = await m.db.fetchone(
+        "SELECT id, owner_user_id, status FROM task_graphs WHERE id=?", (task_id,)
+    )
+    if task_row is None:
+        return (
+            JSONResponse({"ok": False, "error": "task not found"}, status_code=404)
+            if want_json
+            else RedirectResponse(url="/tasks", status_code=303)
+        )
+    if not m._can_access_owned_resource(request, task_row["owner_user_id"]):
+        raise StarletteHTTPException(status_code=403, detail="forbidden")
+    if task_row["status"] == "running":
+        return (
+            JSONResponse({"ok": False, "error": "task is already running"}, status_code=409)
+            if want_json
+            else RedirectResponse(url=f"/tasks?selected={task_id}", status_code=303)
+        )
+    executor = TaskGraphExecutor(
+        m.db,
+        m.CONFIG,
+        lambda child_cfg: m.AgentLoop(
+            child_cfg,
+            db=m.db,
+            approval=m.approval_gate,
+            question_gate=m.question_gate,
+        ),
+        workdir_roots=m._workdir_roots_for(request),
+        access_role=m._access_role_of(request),
+        tenant_id=current_tenant_id(),
+    )
+    try:
+        result = await executor.resume(task_id)
+    except TaskGraphError as exc:
+        return (
+            JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+            if want_json
+            else RedirectResponse(url="/tasks", status_code=303)
+        )
+    if want_json:
+        return JSONResponse({"ok": True, "task_id": task_id, **result})
+    return RedirectResponse(url=f"/tasks?selected={task_id}", status_code=303)
 
 
 @router.get("/tasks/{task_id}/timeline")

@@ -122,29 +122,33 @@ class RunCheckpointer:
         *,
         resumable_only: bool = False,
         tenant_id: str | None = None,
+        user_id: str | None = None,
+        strict_ownership: bool = False,
     ) -> list[dict]:
         tid = current_tenant_id(tenant_id)
-        try:
-            if resumable_only:
-                rows = await self.db.fetchall(
-                    """SELECT run_id, session_id, role, tenant_id, user_id, prompt, hop_index,
-                              status, messages_json, idempotency_keys_json, turn_json, error,
-                              created_at, updated_at
-                       FROM run_checkpoints
-                       WHERE tenant_id=? AND status IN ('running', 'paused', 'aborted', 'failed')
-                       ORDER BY updated_at DESC LIMIT ?""",
-                    (tid, limit),
-                )
+        clauses = ["tenant_id=?"]
+        params: list[object] = [tid]
+        if resumable_only:
+            clauses.append("status IN ('running', 'paused', 'aborted', 'failed')")
+        if user_id is not None:
+            if strict_ownership:
+                clauses.append("user_id=?")
+                params.append(user_id)
             else:
-                rows = await self.db.fetchall(
-                    """SELECT run_id, session_id, role, tenant_id, user_id, prompt, hop_index,
-                              status, messages_json, idempotency_keys_json, turn_json, error,
-                              created_at, updated_at
-                       FROM run_checkpoints
-                       WHERE tenant_id=?
-                       ORDER BY updated_at DESC LIMIT ?""",
-                    (tid, limit),
-                )
+                clauses.append("(user_id=? OR user_id='default' OR user_id IS NULL)")
+                params.append(user_id)
+        where_sql = " AND ".join(clauses)
+        params.append(limit)
+        try:
+            rows = await self.db.fetchall(
+                f"""SELECT run_id, session_id, role, tenant_id, user_id, prompt, hop_index,
+                           status, messages_json, idempotency_keys_json, turn_json, error,
+                           created_at, updated_at
+                    FROM run_checkpoints
+                    WHERE {where_sql}
+                    ORDER BY updated_at DESC LIMIT ?""",
+                tuple(params),
+            )
         except Exception:  # noqa: BLE001
             return []
         return [self._decode_row(r) for r in rows]
