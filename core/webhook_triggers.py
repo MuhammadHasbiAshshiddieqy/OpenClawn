@@ -233,8 +233,9 @@ class WebhookTriggerStore:
         )
         if status == "ok":
             await self.db.execute(
-                "UPDATE webhook_triggers SET last_triggered_at=CURRENT_TIMESTAMP WHERE id=?",
-                (trigger_id,),
+                "UPDATE webhook_triggers SET last_triggered_at=CURRENT_TIMESTAMP "
+                "WHERE id=? AND tenant_id=?",
+                (trigger_id, tenant_id),
             )
 
     async def recent_events(self, limit: int = 30, tenant_id: str | None = None) -> list[dict]:

@@ -376,16 +376,15 @@ class AgentLoop:
         checkpoint_enabled = bool(
             self.cfg.persist_history or self.cfg.run_id or self.cfg.resume_from_run_id
         )
-        if checkpoint_enabled:
-            await self.checkpointer.start_run(
-                run_id,
-                self.cfg.session_id,
-                self.cfg.role,
-                user_message,
-                user_id=self.cfg.user_id,
-            )
-
         try:
+            if checkpoint_enabled:
+                await self.checkpointer.start_run(
+                    run_id,
+                    self.cfg.session_id,
+                    self.cfg.role,
+                    user_message,
+                    user_id=self.cfg.user_id,
+                )
             async for ev in self._run_inner(
                 user_message,
                 start,
@@ -1153,7 +1152,15 @@ class AgentLoop:
             question = str(input_data.get("question", "")).strip()
             if not question:
                 return {"error": "ask_user butuh field 'question'"}
-            answer = await self.question_gate.ask(self.cfg.session_id, question)
+            owner_uid = (
+                self.cfg.user_id if self.cfg.user_id and self.cfg.user_id != "default" else None
+            )
+            answer = await self.question_gate.ask(
+                self.cfg.session_id,
+                question,
+                tenant_id=current_tenant_id(self.cfg.tenant_id),
+                owner_user_id=owner_uid,
+            )
             return {"answer": answer}
 
         # Validasi input vs schema SEBELUM approval/eksekusi: model lokal sering
@@ -1329,6 +1336,11 @@ class AgentLoop:
 
     def _tool_allowed(self, name: str) -> bool:
         cfg = getattr(self, "cfg", None)
+        tool_obj = TOOL_REGISTRY.get(name)
+        tool_tenant = getattr(tool_obj, "tenant_id", None)
+        if tool_tenant is not None and cfg is not None:
+            if tool_tenant != current_tenant_id(getattr(cfg, "tenant_id", None)):
+                return False
         if cfg is not None:
             if name == "spawn_subagent" and cfg.subagent_depth >= 2:
                 return False
@@ -1337,7 +1349,6 @@ class AgentLoop:
         if _soul_allows_tool(self._soul, name):
             return True
         if name.startswith("custom__") and cfg is not None:
-            tool_obj = TOOL_REGISTRY.get(name)
             allowed_roles = getattr(tool_obj, "allowed_roles", ())
             return cfg.role in allowed_roles
         return False

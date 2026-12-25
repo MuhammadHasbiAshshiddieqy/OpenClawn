@@ -9,6 +9,7 @@ Murni di atas DatabaseManager (CLAUDE.md §1.6) — tabel app_settings key-value
 
 from infra.database import DatabaseManager
 from infra.i18n import DEFAULT_LOCALE, LOCALES
+from infra.tenant import current_tenant_id
 
 # Pilihan model yang diketahui, untuk dropdown /settings.
 # Bukan pembatas keras — hanya saran tampilan. (provider, model, label).
@@ -43,35 +44,42 @@ COMPACTION_MODES = ("off", "local", "cloud")
 class SettingsStore:
     """Baca/tulis setting runtime. Override model = (provider, model) atau None."""
 
-    def __init__(self, db: DatabaseManager):
+    def __init__(self, db: DatabaseManager, tenant_id: str | None = None):
         self.db = db
+        self._tenant_id = tenant_id
+
+    def _scoped_key(self, key: str) -> str:
+        tid = current_tenant_id(self._tenant_id)
+        return key if tid == "default" else f"tenant:{tid}:{key}"
 
     async def get(self, key: str) -> str | None:
+        sk = self._scoped_key(key)
         cache = getattr(self.db, "_kv_cache", None)
-        if cache is not None and key in cache:
-            return cache[key]
-        row = await self.db.fetchone("SELECT value FROM app_settings WHERE key=?", (key,))
+        if cache is not None and sk in cache:
+            return cache[sk]
+        row = await self.db.fetchone("SELECT value FROM app_settings WHERE key=?", (sk,))
         val = row["value"] if row else None
         if cache is not None:
-            cache[key] = val
+            cache[sk] = val
         return val
 
     async def set(self, key: str, value: str | None) -> None:
+        sk = self._scoped_key(key)
         if value is None or value == "":
-            await self.db.execute("DELETE FROM app_settings WHERE key=?", (key,))
+            await self.db.execute("DELETE FROM app_settings WHERE key=?", (sk,))
             cache = getattr(self.db, "_kv_cache", None)
             if cache is not None:
-                cache[key] = None
+                cache[sk] = None
             return
         await self.db.execute(
             """INSERT INTO app_settings (key, value) VALUES (?, ?)
                ON CONFLICT(key) DO UPDATE SET value=excluded.value,
                updated_at=CURRENT_TIMESTAMP""",
-            (key, value),
+            (sk, value),
         )
         cache = getattr(self.db, "_kv_cache", None)
         if cache is not None:
-            cache[key] = value
+            cache[sk] = value
 
     async def get_model_override(self) -> tuple[str, str] | None:
         """Return (provider, model) jika override aktif, None jika router otomatis."""

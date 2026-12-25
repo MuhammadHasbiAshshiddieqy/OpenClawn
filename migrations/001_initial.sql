@@ -533,13 +533,15 @@ CREATE INDEX IF NOT EXISTS idx_user_model_role ON user_model(role, active, versi
 -- dapat dikelola lewat /mcp tanpa edit kode. command/env/url disimpan sebagai teks/JSON.
 CREATE TABLE IF NOT EXISTS mcp_servers (
     id INTEGER PRIMARY KEY,
-    name TEXT NOT NULL UNIQUE,                -- nama unik (dipakai di prefix mcp__<name>__tool)
+    tenant_id TEXT NOT NULL DEFAULT 'default',
+    name TEXT NOT NULL,                       -- nama unik per tenant (dipakai di prefix mcp__<name>__tool)
     transport TEXT NOT NULL,                  -- stdio | http
     command TEXT,                             -- stdio: argv sebagai JSON array
     url TEXT,                                 -- http: endpoint server MCP
     env TEXT,                                 -- stdio: env tambahan sebagai JSON object
     enabled INTEGER NOT NULL DEFAULT 1,       -- 1 = dimuat saat startup
-    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(tenant_id, name)
 );
 
 -- ===================== AGENT EVENTS [Event-Driven Runtime, TODO.md § Prioritas 4] =====================
@@ -591,7 +593,8 @@ CREATE INDEX IF NOT EXISTS idx_users_tenant ON users(tenant_id);
 -- ===================== CUSTOM HTTP TOOLS (Tools Hub UI) =====================
 CREATE TABLE IF NOT EXISTS custom_tools (
     id INTEGER PRIMARY KEY,
-    name TEXT NOT NULL UNIQUE,
+    tenant_id TEXT NOT NULL DEFAULT 'default',
+    name TEXT NOT NULL,
     description TEXT NOT NULL,
     method TEXT NOT NULL DEFAULT 'GET',
     url_template TEXT NOT NULL,
@@ -603,7 +606,8 @@ CREATE TABLE IF NOT EXISTS custom_tools (
     requires_approval INTEGER NOT NULL DEFAULT 1,
     enabled INTEGER NOT NULL DEFAULT 1,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(tenant_id, name)
 );
 
 -- ===================== VAULT SECRETS (encrypted-at-rest via Fernet) =====================

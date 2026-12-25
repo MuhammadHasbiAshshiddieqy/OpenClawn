@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 
 from infra.config import AppConfig
 from infra.logging import log
+from infra.tenant import current_tenant_id
 
 
 @dataclass
@@ -14,6 +15,8 @@ class PendingQuestion:
     session_id: str
     question: str
     future: asyncio.Future = field(default_factory=lambda: asyncio.get_event_loop().create_future())
+    tenant_id: str = "default"
+    owner_user_id: str | None = None
 
 
 class QuestionGate:
@@ -37,10 +40,24 @@ class QuestionGate:
         self.config = config
         self._pending: dict[str, PendingQuestion] = {}
 
-    async def ask(self, session_id: str, question: str) -> str:
+    async def ask(
+        self,
+        session_id: str,
+        question: str,
+        *,
+        tenant_id: str | None = None,
+        owner_user_id: str | None = None,
+    ) -> str:
         """Ajukan pertanyaan & tunggu jawaban user. Timeout → NO_ANSWER (fail-soft)."""
         question_id = uuid.uuid4().hex
-        pending = PendingQuestion(question_id=question_id, session_id=session_id, question=question)
+        tid = current_tenant_id(tenant_id)
+        pending = PendingQuestion(
+            question_id=question_id,
+            session_id=session_id,
+            question=question,
+            tenant_id=tid,
+            owner_user_id=owner_user_id,
+        )
         self._pending[question_id] = pending
         try:
             answer = await asyncio.wait_for(
@@ -63,21 +80,45 @@ class QuestionGate:
             return True
         return False
 
-    def resolve_by_session(self, session_id: str, answer: str) -> bool:
-        """Resolve pertanyaan pending TERTUA untuk sebuah session.
-
-        Frontend cukup mengirim session_id + jawaban tanpa melacak question_id:
-        single-user dengan satu pertanyaan aktif per session pada satu waktu.
-        Bila ada beberapa (jarang), jawab yang tertua dulu (FIFO).
-        """
+    def resolve_by_session(
+        self,
+        session_id: str,
+        answer: str,
+        *,
+        tenant_id: str | None = None,
+        owner_user_id: str | None = None,
+        strict_ownership: bool = False,
+    ) -> bool:
+        """Resolve pertanyaan pending TERTUA untuk sebuah session dalam tenant/owner yang cocok."""
+        tid = current_tenant_id(tenant_id)
         for p in self._pending.values():
-            if p.session_id == session_id and not p.future.done():
-                p.future.set_result(answer)
-                return True
+            if p.session_id != session_id or p.future.done():
+                continue
+            if p.tenant_id != tid:
+                continue
+            if owner_user_id is not None:
+                if strict_ownership and p.owner_user_id != owner_user_id:
+                    continue
+                if (
+                    not strict_ownership
+                    and p.owner_user_id is not None
+                    and p.owner_user_id != owner_user_id
+                ):
+                    continue
+            p.future.set_result(answer)
+            return True
         return False
 
-    def pending_list(self, session_id: str | None = None) -> list[dict]:
+    def pending_list(
+        self,
+        session_id: str | None = None,
+        *,
+        tenant_id: str | None = None,
+        owner_user_id: str | None = None,
+        strict_ownership: bool = False,
+    ) -> list[dict]:
         """Pertanyaan yang masih menunggu jawaban — untuk Web UI."""
+        tid = current_tenant_id(tenant_id)
         return [
             {
                 "question_id": p.question_id,
@@ -85,5 +126,11 @@ class QuestionGate:
                 "question": p.question,
             }
             for p in self._pending.values()
-            if session_id is None or p.session_id == session_id
+            if p.tenant_id == tid
+            and (session_id is None or p.session_id == session_id)
+            and (
+                owner_user_id is None
+                or p.owner_user_id == owner_user_id
+                or (not strict_ownership and p.owner_user_id is None)
+            )
         ]

@@ -104,6 +104,7 @@ async def a2a_send_task(request: Request):
             session_id=session_id,
             user_id=owner_user_id or "default",
             autopilot=True,
+            persist_history=False,
             access_role=m._access_role_of(request),
             task_id=task_id,
             node_id="a2a",

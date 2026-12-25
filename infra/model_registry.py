@@ -16,7 +16,7 @@ import httpx
 
 from core.llm_client import get_shared_http_client
 from infra.database import DatabaseManager
-from infra.settings import KNOWN_MODELS
+from infra.settings import KNOWN_MODELS, SettingsStore
 
 CUSTOM_MODELS_KEY = "custom_models"
 SUPPORTED_PROVIDERS = ("ollama", "gemini", "anthropic", "openai", "openai_compat")
@@ -61,13 +61,11 @@ class ModelRegistry:
         self.db = db
 
     async def list_custom(self) -> list[dict]:
-        row = await self.db.fetchone(
-            "SELECT value FROM app_settings WHERE key=?", (CUSTOM_MODELS_KEY,)
-        )
-        if not row or not row.get("value"):
+        raw_val = await SettingsStore(self.db).get(CUSTOM_MODELS_KEY)
+        if not raw_val:
             return []
         try:
-            data = json.loads(row["value"])
+            data = json.loads(raw_val)
         except (json.JSONDecodeError, TypeError):
             return []
         if not isinstance(data, list):
@@ -87,12 +85,7 @@ class ModelRegistry:
         return out
 
     async def _save_custom(self, items: list[dict]) -> None:
-        await self.db.execute(
-            """INSERT INTO app_settings (key, value) VALUES (?, ?)
-               ON CONFLICT(key) DO UPDATE SET value=excluded.value,
-               updated_at=CURRENT_TIMESTAMP""",
-            (CUSTOM_MODELS_KEY, json.dumps(items)),
-        )
+        await SettingsStore(self.db).set(CUSTOM_MODELS_KEY, json.dumps(items))
 
     async def all_models(self) -> list[tuple[str, str, str]]:
         """Gabungan KNOWN_MODELS + model kustom (dedup berdasarkan `(provider, model)`)."""

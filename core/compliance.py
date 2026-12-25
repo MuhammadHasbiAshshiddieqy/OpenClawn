@@ -91,9 +91,15 @@ class ComplianceReporter:
                    ORDER BY role, skill_name""",
                 (tid, tid),
             ),
-            self.db.fetchall("SELECT name, transport, enabled FROM mcp_servers ORDER BY name"),
             self.db.fetchall(
-                "SELECT name, method, requires_approval, enabled FROM custom_tools ORDER BY name"
+                "SELECT name, transport, enabled FROM mcp_servers "
+                "WHERE (tenant_id=? OR (?='default' AND tenant_id IS NULL)) ORDER BY name",
+                (tid, tid),
+            ),
+            self.db.fetchall(
+                "SELECT name, method, requires_approval, enabled FROM custom_tools "
+                "WHERE (tenant_id=? OR (?='default' AND tenant_id IS NULL)) ORDER BY name",
+                (tid, tid),
             ),
             self.db.fetchall(
                 """SELECT decision, COUNT(*) AS count

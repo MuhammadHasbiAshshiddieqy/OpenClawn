@@ -230,17 +230,24 @@ class NotificationWebhookStore:
         return cur.rowcount > 0
 
     async def record_delivery(
-        self, hook_id: int, ok: bool, status_text: str, error: str | None = None
+        self,
+        hook_id: int,
+        ok: bool,
+        status_text: str,
+        error: str | None = None,
+        tenant_id: str | None = None,
     ) -> None:
+        tid = current_tenant_id(tenant_id)
         await self.db.execute(
             """UPDATE notification_webhooks
                SET last_status=?, last_error=?, last_sent_at=CURRENT_TIMESTAMP,
                    updated_at=CURRENT_TIMESTAMP
-               WHERE id=?""",
+               WHERE id=? AND tenant_id=?""",
             (
                 status_text if ok else (status_text or "error"),
                 (error or "")[:300] or None,
                 hook_id,
+                tid,
             ),
         )
 

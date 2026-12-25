@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from urllib.parse import quote
 
 from infra.config import CONFIG
+from infra.tenant import current_tenant_id
 from tools.base import Tool
 from tools.web import (
     ALLOWED_METHODS,
@@ -48,6 +49,7 @@ class CustomToolSpec:
     timeout_sec: int = 20
     requires_approval: bool = True
     enabled: bool = True
+    tenant_id: str = "default"
 
     @property
     def registry_name(self) -> str:
@@ -112,11 +114,14 @@ class CustomHTTPTool(Tool):
         self.requires_approval = bool(spec.requires_approval)
         self.timeout_sec = max(3, min(60, int(spec.timeout_sec or 20)))
         self.allowed_roles = tuple(spec.allowed_roles or ())
+        self.tenant_id = (spec.tenant_id or "default").strip() or "default"
 
     def uses_vault_credential(self) -> bool:
         return self.spec.uses_vault()
 
     async def execute(self, input_data: dict, vault, db=None) -> dict:
+        if current_tenant_id(input_data.get("_tenant_id")) != self.tenant_id:
+            return {"error": f"Custom tool '{self.spec.name}' bukan milik tenant aktif"}
         rendered = render_request(self.spec, input_data, mask_secrets=False)
         url = rendered["url"]
         method = rendered["method"]

@@ -17,8 +17,10 @@ from mcp.server.stdio import stdio_server
 
 from core.agent_loop import AgentConfig, AgentLoop
 from core.audit_chain import AuditChain
+from core.llm_client import close_shared_http_client
 from infra.config import CONFIG, AppConfig
 from infra.database import create_database_manager
+from infra.tenant import current_tenant_id
 from roles.registry import available_roles, load_soul
 from security.policy_engine import evaluate_tool_policy
 from security.vault import Vault
@@ -99,9 +101,17 @@ def _role_summary(role: str) -> dict:
     return {"role": role, "name": name, "description": desc}
 
 
-async def execute_mcp_tool(db, config: AppConfig, name: str, arguments: dict | None = None) -> dict:
+async def execute_mcp_tool(
+    db,
+    config: AppConfig,
+    name: str,
+    arguments: dict | None = None,
+    *,
+    tenant_id: str | None = None,
+) -> dict:
     """Dispatch one governed MCP tool call and return a JSON-serializable dict."""
     args = arguments if isinstance(arguments, dict) else {}
+    tid = current_tenant_id(tenant_id)
 
     if name == "openclawn_list_roles":
         roles = available_roles()
@@ -135,8 +145,9 @@ async def execute_mcp_tool(db, config: AppConfig, name: str, arguments: dict | N
                 "_role": role,
                 "_user_id": "default",
                 "_session_id": "mcp",
+                "_tenant_id": tid,
             },
-            vault=Vault(db=db),
+            vault=Vault(db=db, tenant_id=tid),
             db=db,
         )
         ok = "error" not in result
@@ -160,6 +171,8 @@ async def execute_mcp_tool(db, config: AppConfig, name: str, arguments: dict | N
                 session_id=session_id,
                 autopilot=True,
                 trust_mode=False,
+                persist_history=False,
+                tenant_id=tid,
                 workspace_override=workdir or None,
             ),
             db=db,
@@ -234,4 +247,5 @@ async def serve_mcp_stdio(db_path: str = "") -> None:
                 server.create_initialization_options(),
             )
     finally:
+        await close_shared_http_client()
         await db.close()

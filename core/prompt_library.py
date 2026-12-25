@@ -98,6 +98,7 @@ class PromptTemplateStore:
         template_id: int,
         owner_user_id: str | None = None,
         is_admin: bool = True,
+        strict_ownership: bool = False,
     ) -> bool:
         row = await self.db.fetchone(
             "SELECT id, owner_user_id FROM prompt_templates WHERE id=? AND tenant_id=?",
@@ -105,8 +106,12 @@ class PromptTemplateStore:
         )
         if row is None:
             return False
-        if not is_admin and row.get("owner_user_id") not in (None, owner_user_id):
-            return False
+        if not is_admin:
+            row_owner = row.get("owner_user_id")
+            if strict_ownership and row_owner != owner_user_id:
+                return False
+            if row_owner not in (None, owner_user_id):
+                return False
         await self.db.execute(
             "DELETE FROM prompt_templates WHERE id=? AND tenant_id=?",
             (template_id, self.tenant_id),

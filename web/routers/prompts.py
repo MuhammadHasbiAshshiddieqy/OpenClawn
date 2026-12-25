@@ -111,7 +111,10 @@ async def prompts_delete(template_id: int, request: Request):
     is_admin = (not m.CONFIG.auth_active) or (user is not None and user.access_role == "admin")
     owner_id = str(user.id) if user else None
     ok = await PromptTemplateStore(m.db, tenant_id=current_tenant_id()).delete(
-        template_id, owner_user_id=owner_id, is_admin=is_admin
+        template_id,
+        owner_user_id=owner_id,
+        is_admin=is_admin,
+        strict_ownership=m.CONFIG.strict_ownership,
     )
     if not ok:
         return (

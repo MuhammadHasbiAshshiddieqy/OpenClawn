@@ -8,6 +8,7 @@ import re
 
 from infra.database import DatabaseManager
 from infra.logging import log
+from infra.tenant import current_tenant_id
 from tools import TOOL_REGISTRY
 from tools.custom_tool import (
     CUSTOM_TOOL_PREFIX,
@@ -62,6 +63,7 @@ def _row_to_spec(row: dict) -> CustomToolSpec:
         timeout_sec=max(3, min(60, int(row.get("timeout_sec") or 20))),
         requires_approval=bool(row.get("requires_approval", 1)),
         enabled=bool(row.get("enabled", 1)),
+        tenant_id=str(row.get("tenant_id") or "default"),
     )
 
 
@@ -142,15 +144,30 @@ def _validate_fields(
 class CustomToolRegistry:
     """Kelola custom HTTP tools di DB & sinkronkan ke `TOOL_REGISTRY`."""
 
-    def __init__(self, db: DatabaseManager):
+    def __init__(self, db: DatabaseManager, tenant_id: str | None = None):
         self.db = db
+        self._tenant_id = tenant_id
 
-    async def list_tools(self) -> list[dict]:
-        rows = await self.db.fetchall("SELECT * FROM custom_tools ORDER BY id DESC")
+    def _tid(self, tenant_id: str | None = None) -> str:
+        return current_tenant_id(tenant_id if tenant_id is not None else self._tenant_id)
+
+    async def list_tools(self, tenant_id: str | None = None) -> list[dict]:
+        tid = self._tid(tenant_id)
+        rows = await self.db.fetchall(
+            "SELECT * FROM custom_tools "
+            "WHERE (tenant_id=? OR (?='default' AND tenant_id IS NULL)) "
+            "ORDER BY id DESC",
+            (tid, tid),
+        )
         return [_spec_to_dict(_row_to_spec(r)) for r in rows]
 
-    async def get_tool(self, tool_id: int) -> CustomToolSpec | None:
-        row = await self.db.fetchone("SELECT * FROM custom_tools WHERE id=?", (tool_id,))
+    async def get_tool(self, tool_id: int, tenant_id: str | None = None) -> CustomToolSpec | None:
+        tid = self._tid(tenant_id)
+        row = await self.db.fetchone(
+            "SELECT * FROM custom_tools "
+            "WHERE id=? AND (tenant_id=? OR (?='default' AND tenant_id IS NULL))",
+            (tool_id, tid, tid),
+        )
         return _row_to_spec(row) if row else None
 
     async def create_tool(
@@ -166,7 +183,9 @@ class CustomToolRegistry:
         allowed_roles: list[str] | None = None,
         timeout_sec: int = 20,
         requires_approval: bool = True,
+        tenant_id: str | None = None,
     ) -> dict:
+        tid = self._tid(tenant_id)
         clean, err = _validate_fields(
             name,
             description,
@@ -182,10 +201,11 @@ class CustomToolRegistry:
         try:
             await self.db.execute(
                 """INSERT INTO custom_tools
-                   (name, description, method, url_template, headers_json, body_template,
+                   (tenant_id, name, description, method, url_template, headers_json, body_template,
                     params_schema_json, allowed_roles_json, timeout_sec, requires_approval, enabled)
-                   VALUES (?,?,?,?,?,?,?,?,?,?,1)""",
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,1)""",
                 (
+                    tid,
                     clean["name"],
                     clean["description"],
                     clean["method"],
@@ -198,10 +218,14 @@ class CustomToolRegistry:
                     1 if requires_approval else 0,
                 ),
             )
-        except Exception as exc:  # noqa: BLE001 — kemungkinan UNIQUE(name)
+        except Exception as exc:  # noqa: BLE001 — kemungkinan UNIQUE(tenant_id, name)
             return {"ok": False, "error": f"Gagal membuat custom tool: {exc}"}
         await self.load_all()
-        row = await self.db.fetchone("SELECT * FROM custom_tools WHERE name=?", (clean["name"],))
+        row = await self.db.fetchone(
+            "SELECT * FROM custom_tools "
+            "WHERE name=? AND (tenant_id=? OR (?='default' AND tenant_id IS NULL))",
+            (clean["name"], tid, tid),
+        )
         return {"ok": True, "tool": _spec_to_dict(_row_to_spec(row)) if row else None}
 
     async def update_tool(
@@ -218,8 +242,10 @@ class CustomToolRegistry:
         allowed_roles: list[str] | None = None,
         timeout_sec: int = 20,
         requires_approval: bool = True,
+        tenant_id: str | None = None,
     ) -> dict:
-        existing = await self.get_tool(tool_id)
+        tid = self._tid(tenant_id)
+        existing = await self.get_tool(tool_id, tenant_id=tid)
         if existing is None:
             return {"ok": False, "error": "Custom tool tidak ditemukan"}
         clean, err = _validate_fields(
@@ -240,7 +266,7 @@ class CustomToolRegistry:
                    SET name=?, description=?, method=?, url_template=?, headers_json=?,
                        body_template=?, params_schema_json=?, allowed_roles_json=?,
                        timeout_sec=?, requires_approval=?, updated_at=CURRENT_TIMESTAMP
-                   WHERE id=?""",
+                   WHERE id=? AND (tenant_id=? OR (?='default' AND tenant_id IS NULL))""",
                 (
                     clean["name"],
                     clean["description"],
@@ -253,24 +279,33 @@ class CustomToolRegistry:
                     clean["timeout_sec"],
                     1 if requires_approval else 0,
                     tool_id,
+                    tid,
+                    tid,
                 ),
             )
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "error": f"Gagal memperbarui custom tool: {exc}"}
         await self.load_all()
-        updated = await self.get_tool(tool_id)
+        updated = await self.get_tool(tool_id, tenant_id=tid)
         return {"ok": True, "tool": _spec_to_dict(updated) if updated else None}
 
-    async def set_enabled(self, tool_id: int, enabled: bool) -> dict:
+    async def set_enabled(self, tool_id: int, enabled: bool, tenant_id: str | None = None) -> dict:
+        tid = self._tid(tenant_id)
         await self.db.execute(
-            "UPDATE custom_tools SET enabled=?, updated_at=CURRENT_TIMESTAMP WHERE id=?",
-            (1 if enabled else 0, tool_id),
+            "UPDATE custom_tools SET enabled=?, updated_at=CURRENT_TIMESTAMP "
+            "WHERE id=? AND (tenant_id=? OR (?='default' AND tenant_id IS NULL))",
+            (1 if enabled else 0, tool_id, tid, tid),
         )
         await self.load_all()
         return {"ok": True}
 
-    async def delete_tool(self, tool_id: int) -> dict:
-        await self.db.execute("DELETE FROM custom_tools WHERE id=?", (tool_id,))
+    async def delete_tool(self, tool_id: int, tenant_id: str | None = None) -> dict:
+        tid = self._tid(tenant_id)
+        await self.db.execute(
+            "DELETE FROM custom_tools "
+            "WHERE id=? AND (tenant_id=? OR (?='default' AND tenant_id IS NULL))",
+            (tool_id, tid, tid),
+        )
         await self.load_all()
         return {"ok": True}
 
@@ -281,11 +316,17 @@ class CustomToolRegistry:
 
     async def load_all(self) -> dict:
         self._clear_registered()
-        rows = await self.db.fetchall("SELECT * FROM custom_tools WHERE enabled=1")
+        rows = await self.db.fetchall(
+            "SELECT * FROM custom_tools WHERE enabled=1 "
+            "ORDER BY CASE WHEN tenant_id='default' OR tenant_id IS NULL THEN 0 ELSE 1 END, id"
+        )
         count = 0
         for row in rows:
             spec = _row_to_spec(row)
-            TOOL_REGISTRY[spec.registry_name] = CustomHTTPTool(spec)
+            reg_key = spec.registry_name
+            if reg_key in TOOL_REGISTRY:
+                reg_key = f"{spec.registry_name}@{spec.tenant_id}"
+            TOOL_REGISTRY[reg_key] = CustomHTTPTool(spec)
             count += 1
         if count:
             log.info("custom_tools_loaded", count=count)

@@ -318,10 +318,14 @@ class DatabaseManager:
             "CREATE INDEX IF NOT EXISTS idx_role_handoffs_tenant ON role_handoffs(tenant_id, id DESC)"
         )
         await db.commit()
-        # Rebuild tabel (skills, memory_l1) — DILAKUKAN SETELAH semua ALTER TABLE
-        # & index di atas, karena rebuild adalah operasi paling berat (CREATE+COPY+
-        # DROP+RENAME) dan independen dari kolom yang ditambal via ALTER biasa.
+        # Rebuild tabel (skills, memory_l1, vault_secrets, mcp_servers, custom_tools)
         await self._rebuild_tables_for_multi_tenant()
+        await db.execute(
+            "CREATE INDEX IF NOT EXISTS idx_mcp_servers_tenant ON mcp_servers(tenant_id, id DESC)"
+        )
+        await db.execute(
+            "CREATE INDEX IF NOT EXISTS idx_custom_tools_tenant ON custom_tools(tenant_id, id DESC)"
+        )
         await db.commit()
 
     async def _rebuild_tables_for_multi_tenant(self) -> None:
@@ -439,6 +443,68 @@ class DatabaseManager:
                     FROM vault_secrets;
                 DROP TABLE vault_secrets;
                 ALTER TABLE vault_secrets_new RENAME TO vault_secrets;
+                """
+            )
+
+        async with db.execute("PRAGMA table_info(mcp_servers)") as cursor:
+            mcp_cols = {row[1] async for row in cursor}
+        if mcp_cols and "tenant_id" not in mcp_cols:
+            await db.executescript(
+                """
+                CREATE TABLE mcp_servers_new (
+                    id INTEGER PRIMARY KEY,
+                    tenant_id TEXT NOT NULL DEFAULT 'default',
+                    name TEXT NOT NULL,
+                    transport TEXT NOT NULL,
+                    command TEXT,
+                    url TEXT,
+                    env TEXT,
+                    enabled INTEGER NOT NULL DEFAULT 1,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    UNIQUE(tenant_id, name)
+                );
+                INSERT INTO mcp_servers_new
+                    (id, tenant_id, name, transport, command, url, env, enabled, created_at)
+                    SELECT id, 'default', name, transport, command, url, env, enabled, created_at
+                    FROM mcp_servers;
+                DROP TABLE mcp_servers;
+                ALTER TABLE mcp_servers_new RENAME TO mcp_servers;
+                """
+            )
+
+        async with db.execute("PRAGMA table_info(custom_tools)") as cursor:
+            ct_cols = {row[1] async for row in cursor}
+        if ct_cols and "tenant_id" not in ct_cols:
+            await db.executescript(
+                """
+                CREATE TABLE custom_tools_new (
+                    id INTEGER PRIMARY KEY,
+                    tenant_id TEXT NOT NULL DEFAULT 'default',
+                    name TEXT NOT NULL,
+                    description TEXT NOT NULL,
+                    method TEXT NOT NULL DEFAULT 'GET',
+                    url_template TEXT NOT NULL,
+                    headers_json TEXT NOT NULL DEFAULT '{}',
+                    body_template TEXT DEFAULT '',
+                    params_schema_json TEXT NOT NULL DEFAULT '{"type":"object","properties":{}}',
+                    allowed_roles_json TEXT NOT NULL DEFAULT '["dev"]',
+                    timeout_sec INTEGER NOT NULL DEFAULT 20,
+                    requires_approval INTEGER NOT NULL DEFAULT 1,
+                    enabled INTEGER NOT NULL DEFAULT 1,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    UNIQUE(tenant_id, name)
+                );
+                INSERT INTO custom_tools_new
+                    (id, tenant_id, name, description, method, url_template, headers_json,
+                     body_template, params_schema_json, allowed_roles_json, timeout_sec,
+                     requires_approval, enabled, created_at, updated_at)
+                    SELECT id, 'default', name, description, method, url_template, headers_json,
+                           body_template, params_schema_json, allowed_roles_json, timeout_sec,
+                           requires_approval, enabled, created_at, updated_at
+                    FROM custom_tools;
+                DROP TABLE custom_tools;
+                ALTER TABLE custom_tools_new RENAME TO custom_tools;
                 """
             )
 

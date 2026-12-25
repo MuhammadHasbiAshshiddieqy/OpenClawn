@@ -67,17 +67,12 @@ class RouterConfigStore:
             provider = str(entry.get("provider", "")).strip()
             if model and provider in KNOWN_PROVIDERS:
                 clean[tier.value] = {"model": model, "provider": provider}
-        await self.db.execute(
-            """INSERT INTO app_settings (key, value) VALUES (?, ?)
-               ON CONFLICT(key) DO UPDATE SET value=excluded.value,
-               updated_at=CURRENT_TIMESTAMP""",
-            (ROUTER_MODEL_MAP_KEY, json.dumps(clean)),
-        )
+        await SettingsStore(self.db).set(ROUTER_MODEL_MAP_KEY, json.dumps(clean))
         return {"saved_tiers": list(clean.keys())}
 
     async def reset(self) -> None:
         """Hapus override → kembali ke peta default MODELS."""
-        await self.db.execute("DELETE FROM app_settings WHERE key=?", (ROUTER_MODEL_MAP_KEY,))
+        await SettingsStore(self.db).set(ROUTER_MODEL_MAP_KEY, None)
 
     async def is_overridden(self) -> bool:
         val = await SettingsStore(self.db).get(ROUTER_MODEL_MAP_KEY)

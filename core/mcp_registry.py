@@ -18,6 +18,7 @@ from cryptography.fernet import InvalidToken
 from core.mcp_client import MCPClient, MCPServerConfig
 from infra.database import DatabaseManager
 from infra.logging import log
+from infra.tenant import current_tenant_id
 from security.vault import decrypt_secret, encrypt_secret
 from tools import TOOL_REGISTRY
 from tools.mcp_tool import MCP_PREFIX, MCPTool
@@ -43,8 +44,12 @@ def _decrypt_env_json(raw: str | None) -> dict:
 class MCPRegistry:
     """Kelola server MCP (DB) + registrasi dinamis tool-nya ke TOOL_REGISTRY."""
 
-    def __init__(self, db: DatabaseManager):
+    def __init__(self, db: DatabaseManager, tenant_id: str | None = None):
         self.db = db
+        self._tenant_id = tenant_id
+
+    def _tid(self, tenant_id: str | None = None) -> str:
+        return current_tenant_id(tenant_id if tenant_id is not None else self._tenant_id)
 
     # ── CRUD server ────────────────────────────────────────────────────────────
 
@@ -55,8 +60,10 @@ class MCPRegistry:
         command: list[str] | None = None,
         url: str = "",
         env: dict | None = None,
+        tenant_id: str | None = None,
     ) -> dict:
         """Tambah definisi server MCP. Validasi minimal sesuai transport."""
+        tid = self._tid(tenant_id)
         name = name.strip()
         if not name or transport not in ("stdio", "http"):
             return {"error": "name wajib & transport harus stdio|http"}
@@ -68,18 +75,16 @@ class MCPRegistry:
             return {"error": "transport http butuh url http:// atau https://"}
         env_value = json.dumps({})
         if env:
-            # Audit 2026-07-28: env var subprocess MCP bisa berisi API key/token —
-            # enkripsi-at-rest (CLAUDE.md §1.2), bukan plaintext JSON. Dict kosong
-            # tak perlu dienkripsi (tak ada rahasia buat disembunyikan).
             try:
                 env_value = encrypt_secret(json.dumps(env))
             except ValueError as e:
                 return {"error": str(e)}
         try:
             await self.db.execute(
-                """INSERT INTO mcp_servers (name, transport, command, url, env, enabled)
-                   VALUES (?,?,?,?,?,1)""",
+                """INSERT INTO mcp_servers (tenant_id, name, transport, command, url, env, enabled)
+                   VALUES (?,?,?,?,?,?,1)""",
                 (
+                    tid,
                     name,
                     transport,
                     json.dumps(command or []),
@@ -87,33 +92,41 @@ class MCPRegistry:
                     env_value,
                 ),
             )
-        except Exception as e:  # noqa: BLE001 — kemungkinan UNIQUE(name)
+        except Exception as e:  # noqa: BLE001 — kemungkinan UNIQUE(tenant_id, name)
             return {"error": f"gagal menambah server (nama mungkin sudah ada): {e}"}
         return {"ok": True, "name": name}
 
-    async def list_servers(self) -> list[dict]:
-        """Daftar server MCP untuk UI/admin.
-
-        `env` (env var subprocess MCP stdio, bisa berisi API key/token server
-        itu) dienkripsi-at-rest di DB (security/vault.py, CLAUDE.md §1.2/§7
-        Pengecualian sadar #4) — tapi read-path publik ini TETAP TIDAK PERNAH
-        mengembalikan nilai mentah (walau sudah terenkripsi), hanya `has_env`
-        (server ini punya env var atau tidak) — defense-in-depth, mencegah
-        ciphertext ikut ke UI/API tanpa perlu.
-        """
-        rows = await self.db.fetchall("SELECT * FROM mcp_servers ORDER BY id DESC")
+    async def list_servers(self, tenant_id: str | None = None) -> list[dict]:
+        """Daftar server MCP untuk tenant aktif (tanpa mengembalikan env mentah/ciphertext)."""
+        tid = self._tid(tenant_id)
+        rows = await self.db.fetchall(
+            "SELECT * FROM mcp_servers "
+            "WHERE (tenant_id=? OR (?='default' AND tenant_id IS NULL)) "
+            "ORDER BY id DESC",
+            (tid, tid),
+        )
         for row in rows:
             row["has_env"] = bool(_decrypt_env_json(row.get("env")))
             row.pop("env", None)
         return rows
 
-    async def set_enabled(self, server_id: int, enabled: bool) -> None:
+    async def set_enabled(
+        self, server_id: int, enabled: bool, tenant_id: str | None = None
+    ) -> None:
+        tid = self._tid(tenant_id)
         await self.db.execute(
-            "UPDATE mcp_servers SET enabled=? WHERE id=?", (1 if enabled else 0, server_id)
+            "UPDATE mcp_servers SET enabled=? "
+            "WHERE id=? AND (tenant_id=? OR (?='default' AND tenant_id IS NULL))",
+            (1 if enabled else 0, server_id, tid, tid),
         )
 
-    async def delete(self, server_id: int) -> None:
-        await self.db.execute("DELETE FROM mcp_servers WHERE id=?", (server_id,))
+    async def delete(self, server_id: int, tenant_id: str | None = None) -> None:
+        tid = self._tid(tenant_id)
+        await self.db.execute(
+            "DELETE FROM mcp_servers "
+            "WHERE id=? AND (tenant_id=? OR (?='default' AND tenant_id IS NULL))",
+            (server_id, tid, tid),
+        )
 
     # ── Muat tool ke registry ───────────────────────────────────────────────────
 
@@ -142,7 +155,10 @@ class MCPRegistry:
         Mengembalikan ringkasan {servers, tools, errors} untuk log/UI.
         """
         self._clear_registered()
-        rows = await self.db.fetchall("SELECT * FROM mcp_servers WHERE enabled=1")
+        rows = await self.db.fetchall(
+            "SELECT * FROM mcp_servers WHERE enabled=1 "
+            "ORDER BY CASE WHEN tenant_id='default' OR tenant_id IS NULL THEN 0 ELSE 1 END, id"
+        )
         total_tools = 0
         errors: list[str] = []
         for row in rows:
@@ -154,17 +170,22 @@ class MCPRegistry:
                 errors.append(f"{cfg.name}: {e}")
                 log.warning("mcp_load_server_failed", server=cfg.name, error=str(e))
                 continue
+            row_tid = str(row.get("tenant_id") or "default")
             for spec in specs:
-                tool = MCPTool(spec, client)
-                TOOL_REGISTRY[tool.name] = tool
+                tool = MCPTool(spec, client, tenant_id=row_tid)
+                reg_key = tool.name
+                if reg_key in TOOL_REGISTRY:
+                    reg_key = f"{tool.name}@{row_tid}"
+                TOOL_REGISTRY[reg_key] = tool
                 total_tools += 1
-            log.info("mcp_server_loaded", server=cfg.name, tools=len(specs))
+            log.info("mcp_server_loaded", server=cfg.name, tenant=row_tid, tools=len(specs))
         return {"servers": len(rows), "tools": total_tools, "errors": errors}
 
-    async def discovered_tools(self) -> list[dict]:
-        """Daftar tool MCP yang saat ini terdaftar (untuk UI /mcp)."""
+    async def discovered_tools(self, tenant_id: str | None = None) -> list[dict]:
+        """Daftar tool MCP milik tenant aktif yang saat ini terdaftar (untuk UI /mcp)."""
+        tid = self._tid(tenant_id)
         return [
-            {"name": k, "schema": v.schema()}
+            {"name": v.name, "schema": v.schema()}
             for k, v in sorted(TOOL_REGISTRY.items())
-            if k.startswith(MCP_PREFIX)
+            if k.startswith(MCP_PREFIX) and getattr(v, "tenant_id", "default") == tid
         ]

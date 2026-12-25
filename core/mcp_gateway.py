@@ -59,6 +59,7 @@ class MCPPolicyGateway:
         role: str | None = None,
         policy_engine: PolicyEngine | None = None,
         allowed_tools: frozenset[str] | set[str] | None = None,
+        tenant_id: str | None = None,
     ) -> dict:
         if allowed_tools is not None and tool_full_name not in allowed_tools:
             return {"error": f"MCP gateway denied: '{tool_full_name}' outside token scope"}
@@ -75,7 +76,10 @@ class MCPPolicyGateway:
             if decision.action == "deny":
                 return {"error": f"MCP gateway policy denied '{tool_full_name}': {decision.reason}"}
 
-        if not self.limiter.allow(f"mcp:{server_name}"):
+        from infra.tenant import current_tenant_id
+
+        tid = current_tenant_id(tenant_id)
+        if not self.limiter.allow(f"mcp:{tid}:{server_name}"):
             return {"error": f"MCP gateway rate limit exceeded for server '{server_name}'"}
 
         safe_args, _out_pii = self.redact_value(args or {})

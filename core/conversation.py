@@ -75,7 +75,7 @@ class ConversationControl:
         self._stopped = True
 
     def add_interjection(self, text: str) -> None:
-        if text and text.strip():
+        if text and text.strip() and len(self._interjections) < 20:
             self._interjections.append(text.strip())
 
     def pop_interjection(self) -> str | None:
@@ -378,6 +378,7 @@ class ConversationOrchestrator:
                 await _q.put(item)
 
             self.event_bus.subscribe("conversation.agent_event", _on_agent_event)
+            run_task = None
             try:
                 run_task = asyncio.create_task(
                     self._run_agent_turn(role, turn_input, ti, totals, queue)
@@ -387,11 +388,6 @@ class ConversationOrchestrator:
                     if item is None:  # sentinel: giliran ini selesai mem-publish
                         break
                     _role, _ti, ev = item
-                    # Usage TIDAK di-yield sebagai ConversationEvent ke caller —
-                    # sama seperti perilaku sebelum refactor (diakumulasi diam-diam
-                    # ke `totals` di _run_agent_turn, ditampilkan hanya di
-                    # conversation_end). Publish ke event_bus tetap terjadi (observer
-                    # eksternal bisa subscribe raw AgentEvent termasuk usage).
                     if ev.type == "usage":
                         continue
                     yield ConversationEvent(
@@ -405,6 +401,12 @@ class ConversationOrchestrator:
                     )
                 collected, stopped_mid = await run_task
             finally:
+                if run_task is not None and not run_task.done():
+                    run_task.cancel()
+                    try:
+                        await run_task
+                    except BaseException:  # noqa: BLE001 — cleanup on stream abort
+                        pass
                 self.event_bus.unsubscribe("conversation.agent_event", _on_agent_event)
 
             if stopped_mid:

@@ -437,14 +437,17 @@ CREATE INDEX IF NOT EXISTS idx_user_model_tenant_role_user ON user_model(tenant_
 
 CREATE TABLE IF NOT EXISTS mcp_servers (
     id BIGSERIAL PRIMARY KEY,
-    name TEXT NOT NULL UNIQUE,
+    tenant_id TEXT NOT NULL DEFAULT 'default',
+    name TEXT NOT NULL,
     transport TEXT NOT NULL,
     command TEXT,
     url TEXT,
     env TEXT,
     enabled INTEGER NOT NULL DEFAULT 1,
-    created_at TIMESTAMPTZ DEFAULT NOW()
+    created_at TIMESTAMPTZ DEFAULT NOW(),
+    UNIQUE(tenant_id, name)
 );
+CREATE INDEX IF NOT EXISTS idx_mcp_servers_tenant ON mcp_servers(tenant_id, id DESC);
 
 CREATE TABLE IF NOT EXISTS agent_events (
     id BIGSERIAL PRIMARY KEY,
@@ -472,7 +475,8 @@ CREATE INDEX IF NOT EXISTS idx_users_tenant ON users(tenant_id);
 
 CREATE TABLE IF NOT EXISTS custom_tools (
     id BIGSERIAL PRIMARY KEY,
-    name TEXT NOT NULL UNIQUE,
+    tenant_id TEXT NOT NULL DEFAULT 'default',
+    name TEXT NOT NULL,
     description TEXT NOT NULL,
     method TEXT NOT NULL DEFAULT 'GET',
     url_template TEXT NOT NULL,
@@ -484,8 +488,10 @@ CREATE TABLE IF NOT EXISTS custom_tools (
     requires_approval INTEGER NOT NULL DEFAULT 1,
     enabled INTEGER NOT NULL DEFAULT 1,
     created_at TIMESTAMPTZ DEFAULT NOW(),
-    updated_at TIMESTAMPTZ DEFAULT NOW()
+    updated_at TIMESTAMPTZ DEFAULT NOW(),
+    UNIQUE(tenant_id, name)
 );
+CREATE INDEX IF NOT EXISTS idx_custom_tools_tenant ON custom_tools(tenant_id, id DESC);
 
 CREATE TABLE IF NOT EXISTS vault_secrets (
     tenant_id TEXT NOT NULL DEFAULT 'default',

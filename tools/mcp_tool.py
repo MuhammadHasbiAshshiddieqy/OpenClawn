@@ -13,6 +13,7 @@ asalnya bagi user yang meng-approve.
 
 from core.mcp_client import MCPClient, MCPToolSpec
 from core.mcp_gateway import MCP_GATEWAY
+from infra.tenant import current_tenant_id
 from tools.base import Tool
 
 # Prefix nama agar tool MCP selalu dapat dibedakan dari 40 tool bawaan.
@@ -30,14 +31,15 @@ class MCPTool(Tool):
     # Server eksternal tak terkendali → wajib HITL. Tidak bisa di-override.
     requires_approval = True
 
-    def __init__(self, spec: MCPToolSpec, client: MCPClient):
+    def __init__(self, spec: MCPToolSpec, client: MCPClient, tenant_id: str = "default"):
         self._spec = spec
         self._client = client
+        self.tenant_id = (tenant_id or "default").strip() or "default"
         self.name = mcp_tool_name(spec.server, spec.name)
 
     async def execute(self, input_data: dict, vault, db=None) -> dict:
-        # Buang field internal (mis. _session_id) yang mungkin disuntik AgentLoop —
-        # tool MCP hanya menerima argumen yang dideklarasikan server.
+        if current_tenant_id(input_data.get("_tenant_id")) != self.tenant_id:
+            return {"error": f"MCP tool '{self.name}' bukan milik tenant aktif"}
         role = input_data.get("_role")
         policy_engine = input_data.get("_policy_engine")
         args = {k: v for k, v in input_data.items() if not k.startswith("_")}
@@ -49,6 +51,7 @@ class MCPTool(Tool):
             self._client,
             role=role,
             policy_engine=policy_engine,
+            tenant_id=self.tenant_id,
         )
 
     def schema(self) -> dict:

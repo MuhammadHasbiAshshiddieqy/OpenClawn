@@ -100,6 +100,7 @@ _CSRF_EXEMPT_PATHS = {
 _RATE_LIMITED_PATHS = {
     "/chat/stream",
     "/converse/stream",
+    "/converse/interject",
     "/a2a/tasks/send",
     "/v1/chat/completions",
     "/bots/generate",
@@ -114,6 +115,7 @@ question_gate = QuestionGate(CONFIG)
 
 _conversations: dict[str, ConversationControl] = {}
 _conversation_owners: dict[str, str | None] = {}
+_conversation_tenants: dict[str, str] = {}
 
 
 async def _run_autopilot(ap: dict) -> int:
@@ -139,6 +141,7 @@ async def _run_autopilot(ap: dict) -> int:
                 role=ap["role"],
                 session_id=session_id,
                 autopilot=True,
+                persist_history=False,
                 tenant_id=ap_tenant,
             ),
             db=db,
@@ -233,6 +236,11 @@ async def _with_heartbeat(
         except BaseException as exc:  # noqa: BLE001 — teruskan ke consumer
             await queue.put(("err", exc))
         finally:
+            if hasattr(events, "aclose"):
+                try:
+                    await events.aclose()
+                except Exception:  # noqa: BLE001 — cleanup saat disconnect
+                    pass
             await queue.put(("done", None))
 
     task = asyncio.create_task(_pump())

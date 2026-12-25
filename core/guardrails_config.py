@@ -12,6 +12,7 @@ import json
 
 from infra.database import DatabaseManager
 from infra.logging import log
+from infra.settings import SettingsStore
 from security.guardrails import BUILTIN_RAILS, DEFAULT_ENABLED
 
 GUARDRAILS_KEY = "guardrails_enabled"
@@ -27,15 +28,13 @@ class GuardrailConfigStore:
         """Peta aktif rail. Rail tak dikenal di config diabaikan; rail yang hilang
         dari config dianggap AKTIF (fail-safe: keamanan default-on)."""
         enabled = dict(DEFAULT_ENABLED)
-        row = await self.db.fetchone(
-            "SELECT value FROM app_settings WHERE key=?", (GUARDRAILS_KEY,)
-        )
-        if not row or not row["value"]:
+        raw_val = await SettingsStore(self.db).get(GUARDRAILS_KEY)
+        if not raw_val:
             return enabled
         try:
-            raw = json.loads(row["value"])
+            raw = json.loads(raw_val)
         except (json.JSONDecodeError, TypeError):
-            log.warning("guardrails_config_corrupt", value=row["value"][:80])
+            log.warning("guardrails_config_corrupt", value=raw_val[:80])
             return enabled
         for name in BUILTIN_RAILS:
             if name in raw:
@@ -45,14 +44,9 @@ class GuardrailConfigStore:
     async def set_enabled(self, mapping: dict[str, bool]) -> dict:
         """Simpan on/off. Hanya rail yang dikenal disimpan. Return ringkasan."""
         clean = {name: bool(mapping[name]) for name in BUILTIN_RAILS if name in mapping}
-        await self.db.execute(
-            """INSERT INTO app_settings (key, value) VALUES (?, ?)
-               ON CONFLICT(key) DO UPDATE SET value=excluded.value,
-               updated_at=CURRENT_TIMESTAMP""",
-            (GUARDRAILS_KEY, json.dumps(clean)),
-        )
+        await SettingsStore(self.db).set(GUARDRAILS_KEY, json.dumps(clean))
         return {"saved": clean}
 
     async def reset(self) -> None:
         """Hapus config → semua rail kembali aktif (default)."""
-        await self.db.execute("DELETE FROM app_settings WHERE key=?", (GUARDRAILS_KEY,))
+        await SettingsStore(self.db).set(GUARDRAILS_KEY, None)

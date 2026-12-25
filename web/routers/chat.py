@@ -36,9 +36,25 @@ from web.runtime import get_main
 
 router = APIRouter()
 
+_RESERVED_SESSION_PREFIXES = ("autopilot-", "a2a-", "hook-", "mcp-")
+
 
 def _req_tenant(request: Request) -> str:
     return current_tenant_id(getattr(request.state, "tenant_id", None))
+
+
+def _clean_session_id(raw: object) -> str:
+    if isinstance(raw, str):
+        cleaned = raw.strip()
+        if cleaned:
+            return cleaned
+    return str(uuid.uuid4())
+
+
+async def _is_reserved_orphan(store: ChatSessionStore, session_id: str) -> bool:
+    if not session_id.startswith(_RESERVED_SESSION_PREFIXES):
+        return False
+    return await store.get_meta(session_id) is None
 
 
 @router.get("/", response_class=HTMLResponse)
@@ -99,10 +115,12 @@ async def chat_stream(request: Request):
     m = get_main()
     m._require_role(request, "member")
     form = await request.form()
-    message = (form.get("message") or "").strip()
+    message = (form.get("message") or "").strip() if isinstance(form.get("message"), str) else ""
     role = form.get("role", "pm")
-    session_id = form.get("session_id", str(uuid.uuid4()))
-    images_json = (form.get("images_json") or "").strip()
+    session_id = _clean_session_id(form.get("session_id"))
+    images_json = (
+        (form.get("images_json") or "").strip() if isinstance(form.get("images_json"), str) else ""
+    )
     images: list[dict] = []
     if images_json:
         try:
@@ -119,6 +137,8 @@ async def chat_stream(request: Request):
     req_tenant = _req_tenant(request)
     session_store = ChatSessionStore(m.db, tenant_id=req_tenant)
     if not await session_store.belongs_to_tenant(session_id):
+        raise StarletteHTTPException(status_code=403, detail="forbidden")
+    if await _is_reserved_orphan(session_store, session_id):
         raise StarletteHTTPException(status_code=403, detail="forbidden")
     existing_owner = await session_store.get_owner(session_id)
     if not m._can_access_owned_resource(request, existing_owner):
@@ -152,50 +172,50 @@ async def chat_stream(request: Request):
         try:
             if workdir_err:
                 yield f"event: error\ndata: {json.dumps({'text': workdir_err})}\n\n"
-                return
-            await ChatSessionStore(m.db, tenant_id=req_tenant).ensure_created(
-                session_id, role, owner_user_id=owner_user_id
-            )
-            run_stream = agent.run(message, images=images) if images else agent.run(message)
-            async for event in run_stream:
-                if event.type == "token":
-                    yield f"event: token\ndata: {json.dumps(event.text)}\n\n"
-                elif event.type == "thinking":
-                    yield f"event: thinking\ndata: {json.dumps(event.text)}\n\n"
-                elif event.type == "status":
-                    payload = json.dumps(
-                        {
-                            "text": event.text,
-                            "detail": event.detail,
-                            "approval_id": event.approval_id,
-                            "preview": event.preview,
-                        }
-                    )
-                    yield f"event: status\ndata: {payload}\n\n"
-                elif event.type == "usage":
-                    yield f"event: usage\ndata: {json.dumps(event.usage)}\n\n"
-                elif event.type == "guardrail":
-                    payload = json.dumps({"text": event.text, "detail": event.detail})
-                    yield f"event: guardrail\ndata: {payload}\n\n"
-                elif event.type == "subagent":
-                    payload = json.dumps(
-                        {
-                            "text": event.text,
-                            "detail": event.detail,
-                            "preview": event.preview,
-                            "data": event.usage,
-                        }
-                    )
-                    yield f"event: subagent\ndata: {payload}\n\n"
-                elif event.type == "file_created":
-                    yield f"event: file_created\ndata: {json.dumps(event.text)}\n\n"
+            else:
+                await ChatSessionStore(m.db, tenant_id=req_tenant).ensure_created(
+                    session_id, role, owner_user_id=owner_user_id
+                )
+                run_stream = agent.run(message, images=images) if images else agent.run(message)
+                async for event in run_stream:
+                    if event.type == "token":
+                        yield f"event: token\ndata: {json.dumps(event.text)}\n\n"
+                    elif event.type == "thinking":
+                        yield f"event: thinking\ndata: {json.dumps(event.text)}\n\n"
+                    elif event.type == "status":
+                        payload = json.dumps(
+                            {
+                                "text": event.text,
+                                "detail": event.detail,
+                                "approval_id": event.approval_id,
+                                "preview": event.preview,
+                            }
+                        )
+                        yield f"event: status\ndata: {payload}\n\n"
+                    elif event.type == "usage":
+                        yield f"event: usage\ndata: {json.dumps(event.usage)}\n\n"
+                    elif event.type == "guardrail":
+                        payload = json.dumps({"text": event.text, "detail": event.detail})
+                        yield f"event: guardrail\ndata: {payload}\n\n"
+                    elif event.type == "subagent":
+                        payload = json.dumps(
+                            {
+                                "text": event.text,
+                                "detail": event.detail,
+                                "preview": event.preview,
+                                "data": event.usage,
+                            }
+                        )
+                        yield f"event: subagent\ndata: {payload}\n\n"
+                    elif event.type == "file_created":
+                        yield f"event: file_created\ndata: {json.dumps(event.text)}\n\n"
         except Exception as exc:  # noqa: BLE001 — laporkan ke UI, jangan diam saat macet
             log.error("chat_stream_failed", session=session_id, error=str(exc))
             msg = json.dumps({"text": str(exc)})
             yield f"event: error\ndata: {msg}\n\n"
         finally:
             CURRENT_TENANT_ID.reset(tenant_tok)
-            yield "event: done\ndata: [DONE]\n\n"
+        yield "event: done\ndata: [DONE]\n\n"
 
     return StreamingResponse(
         m._with_heartbeat(generate()),
@@ -245,7 +265,9 @@ async def update_chat_session(request: Request, session_id: str):
     m = get_main()
     m._require_role(request, "member")
     store = ChatSessionStore(m.db, tenant_id=_req_tenant(request))
-    if not await store.belongs_to_tenant(session_id):
+    if not await store.belongs_to_tenant(session_id) or await _is_reserved_orphan(
+        store, session_id
+    ):
         raise StarletteHTTPException(status_code=403, detail="forbidden")
     owner = await store.get_owner(session_id)
     if not m._can_access_owned_resource(request, owner):
@@ -277,7 +299,9 @@ async def update_chat_session(request: Request, session_id: str):
 async def export_chat_session(request: Request, session_id: str, format: str = "md"):
     m = get_main()
     store = ChatSessionStore(m.db, tenant_id=_req_tenant(request))
-    if not await store.belongs_to_tenant(session_id):
+    if not await store.belongs_to_tenant(session_id) or await _is_reserved_orphan(
+        store, session_id
+    ):
         raise StarletteHTTPException(status_code=403, detail="forbidden")
     owner = await store.get_owner(session_id)
     if not m._can_access_owned_resource(request, owner):
@@ -323,7 +347,9 @@ async def export_chat_session(request: Request, session_id: str, format: str = "
 async def get_chat_session_turns(request: Request, session_id: str):
     m = get_main()
     store = ChatSessionStore(m.db, tenant_id=_req_tenant(request))
-    if not await store.belongs_to_tenant(session_id):
+    if not await store.belongs_to_tenant(session_id) or await _is_reserved_orphan(
+        store, session_id
+    ):
         raise StarletteHTTPException(status_code=403, detail="forbidden")
     owner = await store.get_owner(session_id)
     if not m._can_access_owned_resource(request, owner):
@@ -337,7 +363,9 @@ async def delete_chat_session(request: Request, session_id: str):
     m = get_main()
     m._require_role(request, "member")
     store = ChatSessionStore(m.db, tenant_id=_req_tenant(request))
-    if not await store.belongs_to_tenant(session_id):
+    if not await store.belongs_to_tenant(session_id) or await _is_reserved_orphan(
+        store, session_id
+    ):
         raise StarletteHTTPException(status_code=403, detail="forbidden")
     owner = await store.get_owner(session_id)
     if not m._can_access_owned_resource(request, owner):
@@ -352,9 +380,13 @@ async def converse_stream(request: Request):
     m = get_main()
     m._require_role(request, "member")
     form = await request.form()
-    message = (form.get("message") or "").strip()
-    pattern = (form.get("pattern") or "pipeline").strip()
-    session_id = form.get("session_id", str(uuid.uuid4()))
+    message = (form.get("message") or "").strip() if isinstance(form.get("message"), str) else ""
+    pattern = (
+        (form.get("pattern") or "pipeline").strip()
+        if isinstance(form.get("pattern"), str)
+        else "pipeline"
+    )
+    session_id = _clean_session_id(form.get("session_id"))
     try:
         rounds = max(0, min(10, int(form.get("rounds") or 0)))
     except (ValueError, TypeError):
@@ -384,14 +416,23 @@ async def converse_stream(request: Request):
     current_user = getattr(request.state, "user", None)
     owner_user_id = str(current_user.id) if current_user else None
 
+    session_store = ChatSessionStore(m.db, tenant_id=req_tenant)
+    if not await session_store.belongs_to_tenant(session_id) or await _is_reserved_orphan(
+        session_store, session_id
+    ):
+        raise StarletteHTTPException(status_code=403, detail="forbidden")
+    existing_owner = await session_store.get_owner(session_id)
+    if not m._can_access_owned_resource(request, existing_owner):
+        raise StarletteHTTPException(status_code=403, detail="forbidden")
+
+    if session_id in m._conversation_tenants and m._conversation_tenants[session_id] != req_tenant:
+        raise StarletteHTTPException(status_code=403, detail="forbidden")
     if session_id in m._conversation_owners and not m._can_access_owned_resource(
         request, m._conversation_owners[session_id]
     ):
         raise StarletteHTTPException(status_code=403, detail="forbidden")
 
     control = ConversationControl(disconnect_check=request.is_disconnected)
-    m._conversations[session_id] = control
-    m._conversation_owners[session_id] = owner_user_id
 
     def agent_factory(role: str):
         return m.AgentLoop(
@@ -425,6 +466,9 @@ async def converse_stream(request: Request):
 
     async def generate():
         tenant_tok = CURRENT_TENANT_ID.set(req_tenant)
+        m._conversations[session_id] = control
+        m._conversation_owners[session_id] = owner_user_id
+        m._conversation_tenants[session_id] = req_tenant
         try:
             async for ev in orch.run(message):
                 if ev.type == "turn":
@@ -447,6 +491,9 @@ async def converse_stream(request: Request):
                         }
                     )
                     yield f"event: status\ndata: {payload}\n\n"
+                elif ev.type == "guardrail":
+                    payload = json.dumps({"role": ev.role, "text": ev.text, "detail": ev.detail})
+                    yield f"event: guardrail\ndata: {payload}\n\n"
                 elif ev.type == "conversation_end":
                     end = {"reason": ev.detail, "usage": ev.usage}
                     yield f"event: conversation_end\ndata: {json.dumps(end)}\n\n"
@@ -461,7 +508,8 @@ async def converse_stream(request: Request):
             if m._conversations.get(session_id) is control:
                 m._conversations.pop(session_id, None)
                 m._conversation_owners.pop(session_id, None)
-            yield "event: done\ndata: [DONE]\n\n"
+                m._conversation_tenants.pop(session_id, None)
+        yield "event: done\ndata: [DONE]\n\n"
 
     return StreamingResponse(
         m._with_heartbeat(generate()),
@@ -480,6 +528,8 @@ async def converse_interject(request: Request):
     control = m._conversations.get(session_id)
     if not control or not message:
         return {"ok": False, "error": "sesi tidak aktif atau pesan kosong"}
+    if (m._conversation_tenants.get(session_id) or "default") != _req_tenant(request):
+        return JSONResponse({"ok": False, "error": "forbidden"}, status_code=403)
     if not m._can_access_owned_resource(request, m._conversation_owners.get(session_id)):
         return JSONResponse({"ok": False, "error": "forbidden"}, status_code=403)
     control.add_interjection(message)
@@ -495,6 +545,8 @@ async def converse_stop(request: Request):
     control = m._conversations.get(session_id)
     if not control:
         return {"ok": False, "error": "sesi tidak aktif"}
+    if (m._conversation_tenants.get(session_id) or "default") != _req_tenant(request):
+        return JSONResponse({"ok": False, "error": "forbidden"}, status_code=403)
     if not m._can_access_owned_resource(request, m._conversation_owners.get(session_id)):
         return JSONResponse({"ok": False, "error": "forbidden"}, status_code=403)
     control.stop()
@@ -515,10 +567,17 @@ async def workdir_check(request: Request, path: str = ""):
 @router.get("/workspace/download")
 async def workspace_download(request: Request, path: str, session_id: str = ""):
     m = get_main()
+    req_tenant = _req_tenant(request)
+    if m.CONFIG.auth_active:
+        m._require_role(request, "member")
+        if not session_id and req_tenant != "default":
+            raise StarletteHTTPException(status_code=403, detail="forbidden")
     root = m.CONFIG.workspace_root
     if session_id:
-        store = ChatSessionStore(m.db, tenant_id=_req_tenant(request))
-        if not await store.belongs_to_tenant(session_id):
+        store = ChatSessionStore(m.db, tenant_id=req_tenant)
+        if not await store.belongs_to_tenant(session_id) or await _is_reserved_orphan(
+            store, session_id
+        ):
             raise StarletteHTTPException(status_code=403, detail="forbidden")
         owner = await store.get_owner(session_id)
         if not m._can_access_owned_resource(request, owner):
@@ -546,11 +605,20 @@ async def answer(request: Request):
     text = (form.get("answer") or "").strip()
     if not session_id or not text:
         return {"ok": False, "error": "session_id dan answer wajib"}
-    store = ChatSessionStore(m.db, tenant_id=_req_tenant(request))
-    if not await store.belongs_to_tenant(session_id):
+    req_tenant = _req_tenant(request)
+    store = ChatSessionStore(m.db, tenant_id=req_tenant)
+    if not await store.belongs_to_tenant(session_id) or await _is_reserved_orphan(
+        store, session_id
+    ):
         return JSONResponse({"ok": False, "error": "forbidden"}, status_code=403)
     owner = await store.get_owner(session_id)
     if not m._can_access_owned_resource(request, owner):
         return JSONResponse({"ok": False, "error": "forbidden"}, status_code=403)
-    resolved = m.question_gate.resolve_by_session(session_id, text)
+    resolved = m.question_gate.resolve_by_session(
+        session_id,
+        text,
+        tenant_id=req_tenant,
+        owner_user_id=m._session_owner_filter(request),
+        strict_ownership=m.CONFIG.strict_ownership,
+    )
     return {"ok": resolved}
