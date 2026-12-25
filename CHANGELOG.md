@@ -7,6 +7,20 @@ pre-release (`-alpha`) menjadi rilis stabil pertama.
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-25
+
+### Added & Improved
+- **Self-service UI Management Suite:**
+  - **Tools Hub (`/tools`):** SSRF-guarded Custom HTTP Tools CRUD with DNS pinning, `vault:KEY` masking, taint protection, dry-run tester, and searchable 41 built-in tools catalog.
+  - **Skill CRUD (`/skills`):** direct create/edit/activate/archive/delete forms guarded by `Shield` and `skill_scanner`.
+  - **Settings 3-Tab (`/settings`):** live Guardrails toggles (`prompt_injection`, `prompt_leak`, `pii`), runtime Daily Cost Budget guardrails, and Fernet-encrypted Vault & Secrets Manager (`vault_secrets`, never exposing secret values).
+  - **Model & Provider Registry (`/router`):** one-click Ollama model sync (`/models/sync-ollama`), custom & OpenAI-compatible model registration (`openai`, `openai_compat`), and raw-httpx SSE streaming with tool call parsing.
+- **Native Subagent Delegation (`spawn_subagent`, 40 → 41 built-in tools):** single & parallel (max 4) isolated `AgentLoop` subagents with `MAX_SUBAGENT_DEPTH = 2`, `autopilot=True`, `trust_mode=False`, `read_only=True` default (forced for `security`), and live collapsible SSE `subagent` trace cards in chat.
+- **Orca-style Prompt Bot Builder & Platform Features:** `/bots` (create/clone/edit/export `soul.toml`/prompt-to-bot), Task Graph DAG UI, Approval & Proposal Center, Policy Engine UI & Dry-Run Simulator, Soul & Role Studio (built-in vs MCP tool counter), per-user Memory L2, CLI runner, OTel GenAI `/metrics/otel`, A2A Gateway, and PostgreSQL adapter + migrations.
+- **UI/UX Redesign & Performance:** T3 Code clean Dark/Light theme parity with zero-FOUC init, global `⌘K` / `Ctrl+K` Command Palette, custom confirm modal (`data-confirm`), hash-synced tabs, improved Light Theme contrast, pre-compressed `/bundle.css`, `_SseSafeGZipMiddleware`, SQLite turbo pragmas, KV/soul/health caches, 60fps `requestAnimationFrame` streaming, `scripts/bench_perf.py`, and README demo walkthrough (`assets/demo.mp4` + `assets/demo.gif`).
+- **Tools (30 → 41 built-in) & Hardening:** added `file_delete`, `file_move`, `file_info`, `dir_tree`, `doc_read`, `csv_query`, `memory_write`, `calc`, `diff_text`, `datetime_now`, and `spawn_subagent`; fixed 9 tool bugs, modularized `web/routers/*` and `core/tool_dispatch.py`, hardened CSRF (`X-CSRF-Token`), and fixed `_with_heartbeat` `ContextVar` SSE leak via single producer task + queue.
+- **Verification:** `1360` pytest passing, `ruff` clean (`217` files), and 3-scenario live E2E harness (`scripts/e2e_live_test.py`) green.
+
 ### Fixed — Cross-layer audit (TODO.md § 17)
 
 A whole-codebase pass focused on the seams *between* modules — issues that the earlier per-layer audits couldn't see. Every critical/high finding was reproduced in isolation before the fix, and the same reproduction scripts were re-run afterwards.
