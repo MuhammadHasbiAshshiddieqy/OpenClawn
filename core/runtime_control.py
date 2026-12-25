@@ -122,25 +122,31 @@ class RuntimeControl:
             run.tokens_in = tokens_in
             run.tokens_out = tokens_out
 
-    def pause_run(self, run_id: str) -> bool:
+    def pause_run(self, run_id: str, *, tenant_id: str | None = None) -> bool:
         run = self._runs.get(run_id)
         if run is None or run.status == "aborted":
+            return False
+        if tenant_id is not None and run.tenant_id != tenant_id:
             return False
         run.status = "paused"
         run.pause_event.clear()
         return True
 
-    def resume_run(self, run_id: str) -> bool:
+    def resume_run(self, run_id: str, *, tenant_id: str | None = None) -> bool:
         run = self._runs.get(run_id)
         if run is None or run.status == "aborted":
+            return False
+        if tenant_id is not None and run.tenant_id != tenant_id:
             return False
         run.status = "running"
         run.pause_event.set()
         return True
 
-    def abort_run(self, run_id: str) -> bool:
+    def abort_run(self, run_id: str, *, tenant_id: str | None = None) -> bool:
         run = self._runs.get(run_id)
         if run is None:
+            return False
+        if tenant_id is not None and run.tenant_id != tenant_id:
             return False
         run.status = "aborted"
         run.abort_event.set()

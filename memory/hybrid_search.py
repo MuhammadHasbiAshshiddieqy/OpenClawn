@@ -15,8 +15,6 @@ import math
 import re
 from typing import Sequence
 
-import httpx
-
 from infra.config import CONFIG, AppConfig
 from infra.database import DatabaseManager
 from infra.tenant import current_tenant_id
@@ -79,12 +77,15 @@ async def embed_text(
     try_ollama = config.hybrid_retrieval_enabled if force_ollama is None else force_ollama
     if try_ollama and config.ollama_base:
         try:
+            from core.llm_client import get_shared_http_client
+
             url = config.ollama_base.rstrip("/") + "/api/embeddings"
-            async with httpx.AsyncClient(timeout=2.0) as client:
-                resp = await client.post(
-                    url,
-                    json={"model": config.embed_model, "prompt": (text or "")[:2000]},
-                )
+            client = get_shared_http_client()
+            resp = await client.post(
+                url,
+                json={"model": config.embed_model, "prompt": (text or "")[:2000]},
+                timeout=2.0,
+            )
             if resp.status_code == 200:
                 emb = (resp.json() or {}).get("embedding")
                 if isinstance(emb, list) and emb and all(isinstance(x, (int, float)) for x in emb):

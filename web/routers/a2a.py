@@ -9,6 +9,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from core.a2a import build_agent_card, extract_a2a_request, format_a2a_task
 from core.agent_loop import AgentConfig
 from infra.logging import log
+from infra.tenant import current_tenant_id
 from web.runtime import get_main
 
 router = APIRouter()
@@ -62,6 +63,19 @@ async def a2a_send_task(request: Request):
         )
 
     task_id = req_task_id or f"a2a-{uuid.uuid4().hex[:12]}"
+    existing = await m.db.fetchone("SELECT id FROM task_graphs WHERE id=?", (task_id,))
+    if existing is not None:
+        if is_jsonrpc:
+            return JSONResponse(
+                {
+                    "jsonrpc": "2.0",
+                    "id": rpc_id,
+                    "error": {"code": -32602, "message": "task_id already exists"},
+                },
+                status_code=409,
+            )
+        return JSONResponse({"ok": False, "error": "task_id already exists"}, status_code=409)
+
     session_id = f"a2a-{task_id}"
     current_user = getattr(request.state, "user", None)
     owner_user_id = (
@@ -93,6 +107,7 @@ async def a2a_send_task(request: Request):
             task_id=task_id,
             node_id="a2a",
             allowed_tools_override=allowed_override,
+            tenant_id=current_tenant_id(),
         ),
         db=m.db,
         approval=m.approval_gate,
@@ -143,12 +158,18 @@ async def a2a_get_task(request: Request, task_id: str):
     )
     if task_row is None:
         raise StarletteHTTPException(status_code=404, detail="task not found")
-    if not a2a_authed and not m._can_access_owned_resource(request, task_row["owner_user_id"]):
-        raise StarletteHTTPException(status_code=403, detail="forbidden")
     node_row = await m.db.fetchone(
         "SELECT role, result_summary, error FROM task_nodes WHERE task_id=? ORDER BY id LIMIT 1",
         (task_id,),
     )
+    claims = getattr(request.state, "agent_token_claims", None)
+    if claims is not None:
+        if task_row["owner_user_id"] and task_row["owner_user_id"] != claims.user_id:
+            raise StarletteHTTPException(status_code=403, detail="forbidden")
+        if claims.role and node_row and node_row["role"] and node_row["role"] != claims.role:
+            raise StarletteHTTPException(status_code=403, detail="forbidden")
+    elif not a2a_authed and not m._can_access_owned_resource(request, task_row["owner_user_id"]):
+        raise StarletteHTTPException(status_code=403, detail="forbidden")
     role = node_row["role"] if node_row else "pm"
     text = (node_row["result_summary"] or "") if node_row else ""
     error = node_row["error"] if node_row else None

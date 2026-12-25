@@ -1,6 +1,7 @@
 """Operations routes: /conversations, /activity, /blockers/resolve, /autopilots*, /mcp*."""
 
 import json
+import shlex
 
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
@@ -9,6 +10,7 @@ from core.activity import OWNED_SESSIONS_SQL, ActivityTimeline
 from core.mcp_registry import MCPRegistry
 from core.runtime_control import RUNTIME_CONTROL
 from infra.logging import log
+from infra.tenant import current_tenant_id
 from web.runtime import get_main
 
 router = APIRouter()
@@ -65,7 +67,7 @@ async def activity_page(request: Request, role: str | None = None):
             "roles": roles,
             "active_role": active_role,
             "open_blockers": open_blockers,
-            "control": await RUNTIME_CONTROL.snapshot(m.db),
+            "control": await RUNTIME_CONTROL.snapshot(m.db, tenant_id=current_tenant_id()),
             **await m._ui_ctx("activity", request),
         },
     )
@@ -74,7 +76,7 @@ async def activity_page(request: Request, role: str | None = None):
 @router.get("/control/status")
 async def control_status():
     m = get_main()
-    return await RUNTIME_CONTROL.snapshot(m.db)
+    return await RUNTIME_CONTROL.snapshot(m.db, tenant_id=current_tenant_id())
 
 
 @router.post("/control/kill-switch")
@@ -118,12 +120,13 @@ async def control_run_action(request: Request, run_id: str, action: str):
     m = get_main()
     m._require_role(request, "admin")
     want_json = "application/json" in (request.headers.get("accept") or "")
+    tid = current_tenant_id()
     if action == "pause":
-        ok = RUNTIME_CONTROL.pause_run(run_id)
+        ok = RUNTIME_CONTROL.pause_run(run_id, tenant_id=tid)
     elif action == "resume":
-        ok = RUNTIME_CONTROL.resume_run(run_id)
+        ok = RUNTIME_CONTROL.resume_run(run_id, tenant_id=tid)
     elif action == "abort":
-        ok = RUNTIME_CONTROL.abort_run(run_id)
+        ok = RUNTIME_CONTROL.abort_run(run_id, tenant_id=tid)
     else:
         return JSONResponse({"ok": False, "error": "invalid action"}, status_code=400)
     if want_json:
@@ -164,28 +167,33 @@ async def autopilots_page(request: Request):
     m = get_main()
     autopilots = await m.autopilot_store.list_all()
     runs = await m.autopilot_store.recent_runs()
+    tid = current_tenant_id()
     owner_filter = m._session_owner_filter(request)
     if owner_filter is None:
         proposals = await m.db.fetchall(
             """SELECT id, session_id, tool_name, tool_input, created_at
                FROM approval_log WHERE decision='proposal:pending'
-               ORDER BY id DESC LIMIT 30"""
+                 AND (tenant_id=? OR (?='default' AND tenant_id IS NULL))
+               ORDER BY id DESC LIMIT 30""",
+            (tid, tid),
         )
     elif m.CONFIG.strict_ownership:
         proposals = await m.db.fetchall(
             """SELECT id, session_id, tool_name, tool_input, created_at
                FROM approval_log WHERE decision='proposal:pending'
+                 AND (tenant_id=? OR (?='default' AND tenant_id IS NULL))
                  AND owner_user_id = ?
                ORDER BY id DESC LIMIT 30""",
-            (owner_filter,),
+            (tid, tid, owner_filter),
         )
     else:
         proposals = await m.db.fetchall(
             """SELECT id, session_id, tool_name, tool_input, created_at
                FROM approval_log WHERE decision='proposal:pending'
+                 AND (tenant_id=? OR (?='default' AND tenant_id IS NULL))
                  AND (owner_user_id IS NULL OR owner_user_id = ?)
                ORDER BY id DESC LIMIT 30""",
-            (owner_filter,),
+            (tid, tid, owner_filter),
         )
     return m.templates.TemplateResponse(
         request,
@@ -273,7 +281,13 @@ async def mcp_add(request: Request):
     transport = (form.get("transport") or "stdio").strip()
     command_raw = (form.get("command") or "").strip()
     url = (form.get("url") or "").strip()
-    command = command_raw.split() if command_raw else []
+    if command_raw:
+        try:
+            command = shlex.split(command_raw)
+        except ValueError:
+            command = command_raw.split()
+    else:
+        command = []
     reg = MCPRegistry(m.db)
     result = await reg.add_server(name, transport, command=command, url=url)
     if result.get("ok"):

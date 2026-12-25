@@ -64,6 +64,8 @@ class MCPRegistry:
             return {"error": "transport stdio butuh command"}
         if transport == "http" and not url.strip():
             return {"error": "transport http butuh url"}
+        if transport == "http" and not url.strip().startswith(("http://", "https://")):
+            return {"error": "transport http butuh url http:// atau https://"}
         env_value = json.dumps({})
         if env:
             # Audit 2026-07-28: env var subprocess MCP bisa berisi API key/token —
