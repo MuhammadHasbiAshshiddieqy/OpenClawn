@@ -13,6 +13,11 @@
         <div>{{ t('mcp.safety_note')|safe }}</div>
     </div>
 
+    {% if not is_admin %}
+    <div class="banner-warn" style="margin-bottom:14px;">{{ t('common.admin_only_readonly') }}</div>
+    {% endif %}
+
+    {% if is_admin %}
     <section class="page-section">
         <h2>{{ t('mcp.add_server') }}</h2>
         <div class="card">
@@ -45,6 +50,7 @@
             </form>
         </div>
     </section>
+    {% endif %}
 
     <section class="page-section">
         <h2>{{ t('mcp.registered_servers') }}</h2>
@@ -64,6 +70,7 @@
                     </div>
                     <div class="ap-prompt mono-text">{% if s.transport == 'stdio' %}{{ s.command }}{% else %}{{ s.url }}{% endif %}</div>
                 </div>
+                {% if is_admin %}
                 <div class="ap-actions">
                     <form method="post" action="/mcp/toggle" class="inline-form">
                         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
@@ -77,6 +84,7 @@
                         <button type="submit" class="btn-ghost btn-sm danger">{{ t('mcp.delete') }}</button>
                     </form>
                 </div>
+                {% endif %}
             </div>
             {% endfor %}
         </div>

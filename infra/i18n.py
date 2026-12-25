@@ -1475,6 +1475,27 @@ STRINGS: dict[str, dict[str, str]] = {
         "en": "Export EU AI Act Report (MD)",
         "id": "Ekspor Laporan EU AI Act (MD)",
     },
+    # ── UI/UX Wave 1 (Command Palette, Read-Only RBAC, Autopilots) ──────────
+    "cmd.confirm_killswitch_on": {
+        "en": "Engage Global Kill-Switch? All active and new agent turns will be halted immediately.",
+        "id": "Aktifkan Global Kill-Switch? Semua giliran agent yang berjalan maupun baru akan langsung dihentikan.",
+    },
+    "cmd.confirm_killswitch_off": {
+        "en": "Release Global Kill-Switch and resume normal agent execution?",
+        "id": "Nonaktifkan Global Kill-Switch dan lanjutkan eksekusi agent normal?",
+    },
+    "common.admin_only_readonly": {
+        "en": "Read-only view — administrator role is required to modify these settings.",
+        "id": "Mode baca-saja — peran administrator diperlukan untuk mengubah pengaturan ini.",
+    },
+    "bots.admin_only_create": {
+        "en": "Administrator role is required to create or edit bots. You can chat with or export any installed bot below.",
+        "id": "Peran administrator diperlukan untuk membuat atau mengedit bot. Anda tetap bisa chat atau ekspor bot yang terpasang di bawah.",
+    },
+    "autopilots.review_proposals_btn": {
+        "en": "Review in Approvals Center",
+        "id": "Tinjau di Pusat Persetujuan",
+    },
 }
 
 

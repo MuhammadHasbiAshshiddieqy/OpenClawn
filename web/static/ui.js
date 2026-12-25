@@ -211,21 +211,47 @@
     const confirmOk = document.getElementById('confirm-modal-ok');
     const confirmCancel = document.getElementById('confirm-modal-cancel');
     let pendingConfirmForm = null;
+    let pendingConfirmResolve = null;
+    let lastConfirmFocus = null;
 
-    function closeConfirm() {
+    function closeConfirm(result) {
         if (confirmModal) confirmModal.hidden = true;
         pendingConfirmForm = null;
+        const resolve = pendingConfirmResolve;
+        pendingConfirmResolve = null;
+        const prev = lastConfirmFocus;
+        lastConfirmFocus = null;
+        if (prev && typeof prev.focus === 'function') {
+            try { prev.focus(); } catch (_) {}
+        }
+        if (resolve) resolve(!!result);
     }
-    if (confirmCancel) confirmCancel.addEventListener('click', closeConfirm);
+
+    function openclawnConfirm(message) {
+        if (!confirmModal || !confirmMsg) {
+            return Promise.resolve(window.confirm(String(message || '')));
+        }
+        if (pendingConfirmResolve) closeConfirm(false);
+        lastConfirmFocus = document.activeElement;
+        return new Promise(function (resolve) {
+            pendingConfirmResolve = resolve;
+            confirmMsg.textContent = String(message || '');
+            confirmModal.hidden = false;
+            if (confirmOk) confirmOk.focus();
+        });
+    }
+    window.openclawnConfirm = openclawnConfirm;
+
+    if (confirmCancel) confirmCancel.addEventListener('click', function () { closeConfirm(false); });
     if (confirmModal) {
         confirmModal.addEventListener('click', function (e) {
-            if (e.target === confirmModal) closeConfirm();
+            if (e.target === confirmModal) closeConfirm(false);
         });
     }
     if (confirmOk) {
         confirmOk.addEventListener('click', function () {
             const target = pendingConfirmForm;
-            closeConfirm();
+            closeConfirm(true);
             if (target) {
                 target.dataset.confirmed = '1';
                 if (typeof target.requestSubmit === 'function') target.requestSubmit();
@@ -248,6 +274,7 @@
             }
             return;
         }
+        lastConfirmFocus = document.activeElement;
         pendingConfirmForm = form;
         confirmMsg.textContent = form.dataset.confirm;
         confirmModal.hidden = false;
@@ -260,41 +287,58 @@
     const cmdList = document.getElementById('cmd-list');
     const cmdEmpty = document.getElementById('cmd-empty');
     const cmdTrigger = document.getElementById('cmd-trigger-btn');
-    const cmdData = window.OPENCLAWN_CMD || { roles: [], labels: {} };
+    const cmdData = window.OPENCLAWN_CMD || { roles: [], labels: {}, pageLabels: {} };
     const L = cmdData.labels || {};
 
     function buildCommands() {
+        const isAdmin = !!cmdData.isAdmin;
+        const P = cmdData.pageLabels || {};
         const items = [
             { group: L.actions || 'Actions', title: L.actTheme || 'Toggle Dark / Light theme', hint: 'theme', run: function () { if (themeBtn) themeBtn.click(); } },
-            { group: L.actions || 'Actions', title: L.actNewBot || 'Create a new Bot', hint: '/bots', href: '/bots' },
-            { group: L.actions || 'Actions', title: L.actNewTool || 'Create a Custom HTTP Tool', hint: '/tools', href: '/tools#custom' },
-            { group: L.actions || 'Actions', title: L.actNewSkill || 'Create a new Skill', hint: '/skills', href: '/skills#create-skill' },
-            { group: L.actions || 'Actions', title: L.actVault || 'Open Vault & Secrets', hint: '/settings#vault', href: '/settings#vault' },
             { group: L.actions || 'Actions', title: L.actPolicy || 'Simulate Tool Policy', hint: '/policy', href: '/policy' },
-            { group: L.actions || 'Actions', title: L.actKillSwitch || 'Toggle Global Kill-Switch', hint: cmdData.killSwitchActive ? 'ON' : 'OFF', run: function () {
-                const headers = { 'Accept': 'application/json', 'Content-Type': 'application/json' };
-                if (cmdData.csrf) headers['X-CSRF-Token'] = cmdData.csrf;
-                fetch('/control/kill-switch', { method: 'POST', headers: headers, body: JSON.stringify({ toggle: true }) })
-                    .then(function () { window.location.reload(); }).catch(function () {});
-            } },
-            { group: L.pages || 'Pages', title: 'Chat', hint: '/', href: '/' },
-            { group: L.pages || 'Pages', title: 'Bots', hint: '/bots', href: '/bots' },
-            { group: L.pages || 'Pages', title: 'Conversations', hint: '/conversations', href: '/conversations' },
-            { group: L.pages || 'Pages', title: 'Autopilots', hint: '/autopilots', href: '/autopilots' },
-            { group: L.pages || 'Pages', title: 'Triggers', hint: '/triggers', href: '/triggers' },
-            { group: L.pages || 'Pages', title: 'Approvals', hint: '/approvals/center', href: '/approvals/center' },
-            { group: L.pages || 'Pages', title: 'Activity', hint: '/activity', href: '/activity' },
-            { group: L.pages || 'Pages', title: 'Task Graphs', hint: '/tasks', href: '/tasks' },
-            { group: L.pages || 'Pages', title: 'Metrics', hint: '/metrics', href: '/metrics' },
-            { group: L.pages || 'Pages', title: 'Evals', hint: '/evals', href: '/evals' },
-            { group: L.pages || 'Pages', title: 'Skills & Memory', hint: '/skills', href: '/skills' },
-            { group: L.pages || 'Pages', title: 'Tools Hub', hint: '/tools', href: '/tools' },
-            { group: L.pages || 'Pages', title: 'MCP Registry', hint: '/mcp', href: '/mcp' },
-            { group: L.pages || 'Pages', title: 'Router & Models', hint: '/router', href: '/router' },
-            { group: L.pages || 'Pages', title: 'Policy Engine', hint: '/policy', href: '/policy' },
-            { group: L.pages || 'Pages', title: 'Role Studio', hint: '/studio', href: '/studio' },
-            { group: L.pages || 'Pages', title: 'Settings', hint: '/settings', href: '/settings' },
         ];
+        if (isAdmin) {
+            items.push(
+                { group: L.actions || 'Actions', title: L.actNewBot || 'Create a new Bot', hint: '/bots', href: '/bots' },
+                { group: L.actions || 'Actions', title: L.actNewTool || 'Create a Custom HTTP Tool', hint: '/tools', href: '/tools#custom' },
+                { group: L.actions || 'Actions', title: L.actNewSkill || 'Create a new Skill', hint: '/skills', href: '/skills#create-skill' },
+                { group: L.actions || 'Actions', title: L.actVault || 'Open Vault & Secrets', hint: '/settings#vault', href: '/settings#vault' },
+                { group: L.actions || 'Actions', title: L.actKillSwitch || 'Toggle Global Kill-Switch', hint: cmdData.killSwitchActive ? 'ON' : 'OFF', run: function () {
+                    const msg = cmdData.killSwitchActive
+                        ? (L.confirmKillSwitchOff || 'Release Global Kill-Switch?')
+                        : (L.confirmKillSwitchOn || 'Engage Global Kill-Switch?');
+                    openclawnConfirm(msg).then(function (ok) {
+                        if (!ok) return;
+                        const headers = { 'Accept': 'application/json', 'Content-Type': 'application/json' };
+                        if (cmdData.csrf) headers['X-CSRF-Token'] = cmdData.csrf;
+                        fetch('/control/kill-switch', { method: 'POST', headers: headers, body: JSON.stringify({ toggle: true }) })
+                            .then(function () { window.location.reload(); }).catch(function () {});
+                    });
+                } }
+            );
+        }
+        items.push(
+            { group: L.pages || 'Pages', title: P.chat || 'Chat', hint: '/', href: '/' },
+            { group: L.pages || 'Pages', title: P.bots || 'Bots', hint: '/bots', href: '/bots' },
+            { group: L.pages || 'Pages', title: P.conversations || 'Conversations', hint: '/conversations', href: '/conversations' },
+            { group: L.pages || 'Pages', title: P.autopilots || 'Autopilots', hint: '/autopilots', href: '/autopilots' },
+            { group: L.pages || 'Pages', title: P.triggers || 'Triggers', hint: '/triggers', href: '/triggers' },
+            { group: L.pages || 'Pages', title: P.approvals || 'Approvals', hint: '/approvals/center', href: '/approvals/center' },
+            { group: L.pages || 'Pages', title: P.activity || 'Activity', hint: '/activity', href: '/activity' },
+            { group: L.pages || 'Pages', title: P.tasks || 'Task Graphs', hint: '/tasks', href: '/tasks' },
+            { group: L.pages || 'Pages', title: P.metrics || 'Metrics', hint: '/metrics', href: '/metrics' },
+            { group: L.pages || 'Pages', title: P.evals || 'Evals', hint: '/evals', href: '/evals' },
+            { group: L.pages || 'Pages', title: P.skills || 'Skills & Memory', hint: '/skills', href: '/skills' },
+            { group: L.pages || 'Pages', title: P.tools || 'Tools Hub', hint: '/tools', href: '/tools' },
+            { group: L.pages || 'Pages', title: P.mcp || 'MCP Registry', hint: '/mcp', href: '/mcp' },
+            { group: L.pages || 'Pages', title: P.router || 'Router & Models', hint: '/router', href: '/router' },
+            { group: L.pages || 'Pages', title: P.policy || 'Policy Engine', hint: '/policy', href: '/policy' },
+            { group: L.pages || 'Pages', title: P.studio || 'Role Studio', hint: '/studio', href: '/studio' },
+            { group: L.pages || 'Pages', title: P.settings || 'Settings', hint: '/settings', href: '/settings' }
+        );
+        if (isAdmin && cmdData.authEnabled) {
+            items.push({ group: L.pages || 'Pages', title: P.adminUsers || 'Users', hint: '/admin/users', href: '/admin/users' });
+        }
         (cmdData.roles || []).forEach(function (r) {
             items.push({
                 group: L.roles || 'Agents',

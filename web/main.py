@@ -244,6 +244,8 @@ async def _ui_ctx(page: str = "", request: Request | None = None) -> dict:
         "csrf_token": csrf,
         "auth_enabled": CONFIG.auth_active,
         "is_admin": is_admin,
+        "current_user": user,
+        "app_version": APP_VERSION,
         "connector_url": CONFIG.connector_url,
         "asset_v": _build_css_bundle()[0].strip('"'),
         "cmd_roles": cmd_roles,

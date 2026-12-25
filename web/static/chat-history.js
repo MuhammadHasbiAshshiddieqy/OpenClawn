@@ -1,12 +1,14 @@
 // ── Chat history & per-role active session persistence ───────────────────
-const LS_SESSION_KEY = 'openclawn_active_session_' + SINGLE_ROLE;
+function lsSessionKey(roleOverride) {
+    return 'openclawn_active_session_' + (roleOverride || activeRole || SINGLE_ROLE);
+}
 const historyListEl = document.getElementById('chat-history-list');
 const newChatBtn = document.getElementById('new-chat-btn');
 
 function currentSessionId() { return form.session_id.value; }
-function setSessionId(id) {
+function setSessionId(id, roleOverride) {
     form.session_id.value = id;
-    try { localStorage.setItem(LS_SESSION_KEY, id); } catch (_) { /* incognito: no-op */ }
+    try { localStorage.setItem(lsSessionKey(roleOverride), id); } catch (_) { /* incognito: no-op */ }
 }
 
 function generateClientSessionId() {
@@ -14,7 +16,9 @@ function generateClientSessionId() {
 }
 function startNewChat() {
     setSessionId(generateClientSessionId());
-    location.reload();
+    if (typeof resetChatToEmpty === 'function') resetChatToEmpty();
+    highlightActiveHistoryItem();
+    loadPendingApprovals();
 }
 if (newChatBtn) newChatBtn.addEventListener('click', startNewChat);
 
@@ -41,7 +45,7 @@ async function loadChatSession(sessionId, opts) {
         highlightActiveHistoryItem();
         return true;
     }
-    if (emptyState && emptyState.parentElement) emptyState.remove();
+    if (emptyState) emptyState.hidden = true;
     chatBox.querySelectorAll('.msg, .action, .tool-card').forEach(function (el) { el.remove(); });
     turns.forEach(function (turn) {
         if (turn.role === 'user') {
@@ -53,14 +57,20 @@ async function loadChatSession(sessionId, opts) {
             finalizeBody(body);
         }
     });
-    setSessionId(sessionId);
+    if (opts && opts.role && opts.role !== activeRole && typeof setActiveRole === 'function') {
+        setActiveRole(opts.role);
+    }
+    setSessionId(sessionId, turnRole);
     highlightActiveHistoryItem();
     smartScroll();
     return true;
 }
 
 async function deleteChatSession(sessionId, itemEl) {
-    if (!confirm(T.historyDeleteConfirm)) return;
+    const confirmed = typeof window.openclawnConfirm === 'function'
+        ? await window.openclawnConfirm(T.historyDeleteConfirm)
+        : window.confirm(T.historyDeleteConfirm);
+    if (!confirmed) return;
     try {
         const resp = await fetch('/chat-sessions/' + encodeURIComponent(sessionId), {
             method: 'DELETE',
@@ -143,8 +153,8 @@ function renderChatHistory(sessions) {
 (function restoreActiveSession() {
     let saved = null;
     try {
-        saved = localStorage.getItem(LS_SESSION_KEY);
-        if (!saved) localStorage.setItem(LS_SESSION_KEY, form.session_id.value);
+        saved = localStorage.getItem(lsSessionKey(SINGLE_ROLE));
+        if (!saved) localStorage.setItem(lsSessionKey(SINGLE_ROLE), form.session_id.value);
     } catch (_) { /* incognito: keep server uuid */ }
     if (saved) {
         form.session_id.value = saved;

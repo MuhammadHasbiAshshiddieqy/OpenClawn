@@ -27,6 +27,10 @@
     <div class="audit-result is-bad" style="margin-bottom:14px;">{{ error }}</div>
     {% endif %}
 
+    {% if not is_admin %}
+    <div class="banner-warn" style="margin-bottom:14px;">{{ t('common.admin_only_readonly') }}</div>
+    {% endif %}
+
     <div class="tabs-bar" role="tablist">
         <button type="button" class="tab-btn active" role="tab" data-tab="general" aria-selected="true">{{ t('settings.tab_general') }}</button>
         <button type="button" class="tab-btn" role="tab" data-tab="guardrails" aria-selected="false">{{ t('settings.tab_guardrails') }}</button>
@@ -41,7 +45,7 @@
 
                 <div class="field">
                     <label for="model_choice"><strong>{{ t('settings.active_model') }}</strong></label>
-                    <select name="model_choice" id="model_choice">
+                    <select name="model_choice" id="model_choice" {{ 'disabled' if not is_admin else '' }}>
                         <option value="auto" {{ 'selected' if not current else '' }}>
                             {{ t('settings.auto_recommended') }}
                         </option>
@@ -56,7 +60,7 @@
 
                 <div class="field">
                     <label for="compaction_mode"><strong>{{ t('settings.compaction') }}</strong></label>
-                    <select name="compaction_mode" id="compaction_mode">
+                    <select name="compaction_mode" id="compaction_mode" {{ 'disabled' if not is_admin else '' }}>
                         <option value="off" {{ 'selected' if compaction == 'off' else '' }}>{{ t('settings.compaction_off') }}</option>
                         <option value="local" {{ 'selected' if compaction == 'local' else '' }}>{{ t('settings.compaction_local') }}</option>
                         <option value="cloud" {{ 'selected' if compaction == 'cloud' else '' }}>{{ t('settings.compaction_cloud') }}</option>
@@ -65,7 +69,7 @@
 
                 <div class="field">
                     <label for="ui_locale"><strong>{{ t('settings.ui_language') }}</strong></label>
-                    <select name="ui_locale" id="ui_locale">
+                    <select name="ui_locale" id="ui_locale" {{ 'disabled' if not is_admin else '' }}>
                         {% for loc in locales %}
                         <option value="{{ loc }}" {{ 'selected' if loc == locale else '' }}>{{ loc|upper }}</option>
                         {% endfor %}
@@ -76,15 +80,17 @@
                 <div class="field">
                     <input type="hidden" name="hybrid_retrieval_present" value="1">
                     <label class="inline-check">
-                        <input type="checkbox" name="hybrid_retrieval" value="1" {{ 'checked' if hybrid_retrieval else '' }}>
+                        <input type="checkbox" name="hybrid_retrieval" value="1" {{ 'checked' if hybrid_retrieval else '' }} {{ 'disabled' if not is_admin else '' }}>
                         <span><strong>{{ t('settings.hybrid_label') }}</strong></span>
                     </label>
                     <p class="field-hint muted">{{ t('settings.hybrid_hint') }}</p>
                 </div>
 
+                {% if is_admin %}
                 <div class="form-actions">
                     <button type="submit" class="btn-primary">{{ t('settings.save') }}</button>
                 </div>
+                {% endif %}
             </form>
         </div>
 

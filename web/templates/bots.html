@@ -23,6 +23,7 @@
                 <h2>{{ t('bots.prompt_title') }}</h2>
                 <span class="muted">{{ t('bots.prompt_hint') }}</span>
             </div>
+            {% if is_admin %}
             <form method="post" action="/bots/quick-create" id="quick-bot-form" class="field-stack">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                 <textarea id="bot-prompt-input" name="prompt" rows="3"
@@ -34,16 +35,18 @@
                     </label>
                     <div class="bot-hero-btns">
                         <button type="button" id="btn-generate-preview" class="btn-ghost">{{ t('bots.generate_btn') }}</button>
-                        {% if is_admin %}
                         <button type="submit" class="btn-primary">{{ t('bots.quick_create_btn') }}</button>
-                        {% endif %}
                     </div>
                 </div>
                 <div id="bot-gen-status" class="muted" hidden aria-live="polite"></div>
             </form>
+            {% else %}
+            <p class="muted">{{ t('bots.admin_only_create') }}</p>
+            {% endif %}
         </div>
     </section>
 
+    {% if is_admin %}
     <section class="page-section">
         <h2>{{ t('bots.templates_title') }}</h2>
         <div class="template-grid" id="starter-templates">
@@ -58,6 +61,7 @@
             {% endfor %}
         </div>
     </section>
+    {% endif %}
 
     {% if is_admin %}
     <section class="page-section" id="bot-builder-section">
@@ -187,7 +191,7 @@
                     <button type="button" class="btn-ghost btn-sm btn-edit-bot" data-bot='{{ bot|tojson }}'>{{ t('bots.edit_btn') }}</button>
                     {% if not bot.is_builtin %}
                     <form method="post" action="/bots/{{ bot.slug }}/delete" class="inline-form"
-                          onsubmit="return confirm({{ t('bots.delete_confirm')|tojson }});">
+                          data-confirm="{{ t('bots.delete_confirm') }}">
                         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                         <button type="submit" class="btn-ghost btn-sm btn-danger-text">{{ t('bots.delete_btn') }}</button>
                     </form>

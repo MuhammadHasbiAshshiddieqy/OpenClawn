@@ -21,6 +21,10 @@
     <div class="audit-result is-bad" style="margin-bottom:14px;">{{ error }}</div>
     {% endif %}
 
+    {% if not is_admin %}
+    <div class="banner-warn" style="margin-bottom:14px;">{{ t('common.admin_only_readonly') }}</div>
+    {% endif %}
+
     <p class="muted section-lead">
         {% set tier_b = '<b>tier</b>'|safe %}
         {% set model_b = '<b>model</b>'|safe %}
@@ -52,7 +56,7 @@
                             {% if tier.is_default %}<span class="tag default-tag">default</span>{% endif %}
                         </td>
                         <td>
-                            <select name="tier_{{ tier.key }}">
+                            <select name="tier_{{ tier.key }}" {{ 'disabled' if not is_admin else '' }}>
                                 {% for prov, model, label in known_models %}
                                 <option value="{{ prov }}|{{ model }}"
                                     {{ 'selected' if (prov == tier.provider and model == tier.model) else '' }}>
@@ -66,10 +70,12 @@
                 </tbody>
             </table>
         </div>
+        {% if is_admin %}
         <div class="router-actions">
             <button type="submit" class="btn-primary">{{ t('router.save_map') }}</button>
             <button type="submit" name="action" value="reset" class="btn-ghost">{{ t('common.reset_default') }}</button>
         </div>
+        {% endif %}
     </form>
 
     <hr style="margin:26px 0; border-color:var(--border);">

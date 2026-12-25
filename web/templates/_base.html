@@ -98,8 +98,30 @@
 <script>
     window.OPENCLAWN_CMD = {
         csrf: {{ (csrf_token or '')|tojson }},
+        isAdmin: {{ (is_admin or false)|tojson }},
+        authEnabled: {{ (auth_enabled or false)|tojson }},
         killSwitchActive: {{ (kill_switch_active or false)|tojson }},
         roles: {{ (cmd_roles or [])|tojson }},
+        pageLabels: {
+            chat: {{ t('nav.chat')|tojson }},
+            bots: {{ t('nav.bots')|tojson }},
+            conversations: {{ t('nav.conversations')|tojson }},
+            autopilots: {{ t('nav.autopilots')|tojson }},
+            triggers: {{ t('nav.triggers')|tojson }},
+            approvals: {{ t('nav.approvals')|tojson }},
+            activity: {{ t('nav.activity')|tojson }},
+            tasks: {{ t('nav.tasks')|tojson }},
+            metrics: {{ t('nav.metrics')|tojson }},
+            evals: {{ t('nav.evals')|tojson }},
+            skills: {{ t('nav.skills')|tojson }},
+            tools: {{ t('nav.tools')|tojson }},
+            mcp: {{ t('nav.mcp')|tojson }},
+            router: {{ t('nav.router')|tojson }},
+            policy: {{ t('nav.policy')|tojson }},
+            studio: {{ t('nav.studio')|tojson }},
+            settings: {{ t('nav.settings')|tojson }},
+            adminUsers: {{ t('nav.admin_users')|tojson }},
+        },
         labels: {
             pages: {{ t('cmd.group_pages')|tojson }},
             roles: {{ t('cmd.group_roles')|tojson }},
@@ -111,6 +133,8 @@
             actVault: {{ t('cmd.act_vault')|tojson }},
             actPolicy: {{ t('cmd.act_policy')|tojson }},
             actKillSwitch: {{ t('cmd.act_killswitch')|tojson }},
+            confirmKillSwitchOn: {{ t('cmd.confirm_killswitch_on')|tojson }},
+            confirmKillSwitchOff: {{ t('cmd.confirm_killswitch_off')|tojson }},
         }
     };
 </script>

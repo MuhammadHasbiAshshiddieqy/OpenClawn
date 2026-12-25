@@ -1,6 +1,8 @@
 // OpenCLAWN Chat Client — single-agent & multi-agent SSE streaming, history,
 // interactive HITL approvals, file drag-drop, and offline-safe markdown rendering.
 const { T, SINGLE_ROLE, SINGLE_TITLE, ROLES_META_BE, ROLES_COLORS_BE = {}, CSRF_TOKEN = '', fillT } = window.OPENCLAWN_DATA;
+let activeRole = SINGLE_ROLE;
+let activeTitle = Array.isArray(SINGLE_TITLE) ? SINGLE_TITLE.slice() : [SINGLE_ROLE.toUpperCase(), ''];
 const BUILTIN_ROLE_SET = new Set(['pm', 'dev', 'qa', 'data', 'security']);
 const HEX_COLOR_RE = /^#[0-9a-f]{6}$/i;
 function customRoleColor(role) {
@@ -213,6 +215,39 @@ function singleAgentHeading(name) {
     return /\bagent$/i.test(s) ? s : (s + ' ' + T.agentSuffix);
 }
 
+function setActiveRole(nextRole) {
+    if (!nextRole) return;
+    activeRole = nextRole;
+    const meta = (ROLES_META_BE && ROLES_META_BE[nextRole]) || [nextRole.toUpperCase(), ''];
+    activeTitle = [meta[0] || nextRole.toUpperCase(), meta[1] || ''];
+    form.role.value = nextRole;
+    if (typeof syncModeUI === 'function') syncModeUI();
+    document.querySelectorAll('.role-link').forEach(function (link) {
+        link.classList.toggle('active', link.getAttribute('href') === '/?role=' + nextRole);
+    });
+    try { history.replaceState(null, '', '/?role=' + encodeURIComponent(nextRole)); } catch (_) {}
+}
+
+function resetChatToEmpty() {
+    if (activeSingle) {
+        try { activeSingle.abort(); } catch (_) {}
+        activeSingle = null;
+    }
+    if (activeConvo) {
+        try { activeConvo.abort(); } catch (_) {}
+        activeConvo = null;
+    }
+    if (stopBtn) stopBtn.hidden = true;
+    if (sendBtn) { sendBtn.hidden = false; sendBtn.disabled = false; }
+    chatBox.querySelectorAll('.msg, .action, .tool-card').forEach(function (el) { el.remove(); });
+    if (emptyState) emptyState.hidden = false;
+    hideStatus();
+    if (budgetMeter) budgetMeter.hidden = true;
+    userScrolledUp = false;
+    endAnswerMode();
+    if (textarea) textarea.focus();
+}
+
 function syncModeUI() {
     const mode = modeSelect.value;
     const isConvo = mode !== 'single';
@@ -225,10 +260,18 @@ function syncModeUI() {
         mode === 'orchestrator' ? T.leadWorkersLabel : T.participantsLabel;
     document.body.classList.toggle('mode-convo', isConvo);
     if (topbarTitle) {
-        topbarTitle.textContent = isConvo ? MODE_TITLE[mode][0] : singleAgentHeading(SINGLE_TITLE[0]);
-        topbarSub.textContent   = isConvo ? MODE_TITLE[mode][1] : SINGLE_TITLE[1];
-        rolePill.textContent    = isConvo ? mode.toUpperCase() : SINGLE_ROLE.toUpperCase();
-        rolePill.className      = isConvo ? 'role-pill is-convo' : ('role-pill role-' + SINGLE_ROLE);
+        topbarTitle.textContent = isConvo ? MODE_TITLE[mode][0] : singleAgentHeading(activeTitle[0]);
+        topbarSub.textContent   = isConvo ? MODE_TITLE[mode][1] : activeTitle[1];
+        rolePill.textContent    = isConvo ? mode.toUpperCase() : activeRole.toUpperCase();
+        rolePill.className      = isConvo ? 'role-pill is-convo' : ('role-pill role-' + activeRole);
+        const c = !isConvo ? customRoleColor(activeRole) : '';
+        if (c) {
+            rolePill.style.color = c;
+            rolePill.style.borderColor = c;
+        } else {
+            rolePill.style.color = '';
+            rolePill.style.borderColor = '';
+        }
     }
     refreshLeadMarker();
 }
@@ -611,7 +654,7 @@ async function sendMessage() {
     if (!message) return;
 
     if (awaitingAnswer) {
-        if (emptyState) emptyState.remove();
+        if (emptyState) emptyState.hidden = true;
         textarea.value = ''; autoGrow();
         userBubble(message);
         endAnswerMode();
@@ -622,7 +665,7 @@ async function sendMessage() {
     }
 
     if (activeConvo) {
-        if (emptyState) emptyState.remove();
+        if (emptyState) emptyState.hidden = true;
         textarea.value = ''; autoGrow();
         userBubble(message);
         const body = new URLSearchParams({ session_id: form.session_id.value, message });
@@ -648,7 +691,7 @@ async function sendMessage() {
         }
     }
 
-    if (emptyState) emptyState.remove();
+    if (emptyState) emptyState.hidden = true;
     textarea.value = ''; autoGrow();
     sendBtn.disabled = true;
     smartScroll();

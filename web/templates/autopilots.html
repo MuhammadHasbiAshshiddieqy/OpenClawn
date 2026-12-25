@@ -13,6 +13,11 @@
         <div>{{ t('autopilots.safety_note')|safe }}</div>
     </div>
 
+    {% if not is_admin %}
+    <div class="banner-warn" style="margin-bottom:14px;">{{ t('common.admin_only_readonly') }}</div>
+    {% endif %}
+
+    {% if is_admin %}
     <section class="page-section">
         <h2>{{ t('autopilots.new_schedule') }}</h2>
         <div class="card">
@@ -47,6 +52,7 @@
             </form>
         </div>
     </section>
+    {% endif %}
 
     <section class="page-section">
         <h2>{{ t('autopilots.active_schedules') }}</h2>
@@ -67,6 +73,7 @@
                     <div class="ap-prompt">{{ a.prompt }}</div>
                     <div class="ap-meta muted">{{ t('autopilots.meta', interval=a.interval_sec, last=(a.last_run_at or t('autopilots.never')), next=(a.next_run_at or '—')) }}</div>
                 </div>
+                {% if is_admin %}
                 <div class="ap-actions">
                     <form method="post" action="/autopilots/toggle" class="inline-form">
                         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
@@ -80,6 +87,7 @@
                         <button type="submit" class="btn-ghost btn-sm danger">{{ t('autopilots.delete') }}</button>
                     </form>
                 </div>
+                {% endif %}
             </div>
             {% endfor %}
         </div>
@@ -88,7 +96,10 @@
 
     {% if proposals %}
     <section class="page-section">
-        <h2>{{ t('autopilots.proposals_pending', n=proposals|length) }}</h2>
+        <div class="section-head-row">
+            <h2>{{ t('autopilots.proposals_pending', n=proposals|length) }}</h2>
+            <a href="/approvals/center" class="btn-ghost btn-sm">{{ t('autopilots.review_proposals_btn') }}</a>
+        </div>
         <p class="muted section-lead">{{ t('autopilots.proposals_hint') }}</p>
         <div class="proposal-list">
             {% for p in proposals %}

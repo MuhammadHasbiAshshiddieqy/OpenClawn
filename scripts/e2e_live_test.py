@@ -149,6 +149,7 @@ def _stop_server(proc: subprocess.Popen[str]) -> None:
 
 def _assert_clean_html(route: str, text: str) -> None:
     assert "fonts.googleapis.com" not in text, f"{route} still links fonts.googleapis.com"
+    assert "cdn.jsdelivr.net" not in text, f"{route} still links cdn.jsdelivr.net"
     assert "/static/style.css" not in text, f"{route} still links /static/style.css"
     assert "/bundle.css" in text, f"{route} missing /bundle.css"
     leaks = RAW_I18N_KEY_RE.findall(text)
@@ -210,13 +211,15 @@ async def run_scenario_a(tmp_dir: str) -> None:
             css_304 = await client.get("/bundle.css", headers={"If-None-Match": etag})
             assert css_304.status_code == 304
 
-            js_resp = await client.get("/static/chat.js")
-            assert js_resp.status_code == 200
-            assert "max-age=3600" in js_resp.headers.get("cache-control", "")
-
-            hist_js = await client.get("/static/chat-history.js")
-            assert hist_js.status_code == 200
-            assert "max-age=3600" in hist_js.headers.get("cache-control", "")
+            for static_js in (
+                "/static/chat.js",
+                "/static/chat-history.js",
+                "/static/marked.min.js",
+                "/static/purify.min.js",
+            ):
+                js_resp = await client.get(static_js)
+                assert js_resp.status_code == 200, f"{static_js} returned {js_resp.status_code}"
+                assert "max-age=3600" in js_resp.headers.get("cache-control", "")
 
             # 3. Full route sweep + HTML/i18n audit
             for route in GET_200_ROUTES:
