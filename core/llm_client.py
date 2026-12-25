@@ -277,9 +277,29 @@ def to_anthropic_messages(messages: list) -> list:
             }
         else:
             content = m.get("content")
-            if not content:
+            images = m.get("images") or []
+            if not content and not images:
                 continue
-            entry = {"role": "assistant" if role == "assistant" else "user", "content": content}
+            if images:
+                blocks: list[dict] = [
+                    {
+                        "type": "image",
+                        "source": {
+                            "type": "base64",
+                            "media_type": img["mime_type"],
+                            "data": img["data"],
+                        },
+                    }
+                    for img in images
+                ]
+                if content:
+                    blocks.extend(_as_blocks(content))
+                entry = {
+                    "role": "assistant" if role == "assistant" else "user",
+                    "content": blocks,
+                }
+            else:
+                entry = {"role": "assistant" if role == "assistant" else "user", "content": content}
         if out and out[-1]["role"] == entry["role"]:
             out[-1]["content"] = _as_blocks(out[-1]["content"]) + _as_blocks(entry["content"])
         else:
@@ -322,11 +342,27 @@ def to_gemini_contents(messages: list) -> list:
                 ],
             }
         else:
-            if not m.get("content"):
+            content = m.get("content")
+            images = m.get("images") or []
+            if not content and not images:
                 continue
+            if images:
+                parts = [
+                    {
+                        "inlineData": {
+                            "mimeType": img["mime_type"],
+                            "data": img["data"],
+                        }
+                    }
+                    for img in images
+                ]
+                if content:
+                    parts.append({"text": content})
+            else:
+                parts = [{"text": content}]
             entry = {
                 "role": "model" if role == "assistant" else "user",
-                "parts": [{"text": m["content"]}],
+                "parts": parts,
             }
         if out and out[-1]["role"] == entry["role"]:
             out[-1]["parts"] = out[-1]["parts"] + entry["parts"]
@@ -378,7 +414,11 @@ def to_ollama_messages(messages: list) -> list:
         elif role == "system":
             out.append({"role": "system", "content": _plain_system(m.get("content") or "")})
         else:
-            out.append({"role": role, "content": m.get("content") or ""})
+            entry = {"role": role, "content": m.get("content") or ""}
+            images = m.get("images") or []
+            if images:
+                entry["images"] = [img["data"] for img in images]
+            out.append(entry)
     return out
 
 
@@ -443,7 +483,21 @@ def to_openai_messages(messages: list) -> list:
         elif role == "system":
             out.append({"role": "system", "content": _plain_system(m.get("content") or "")})
         else:
-            out.append({"role": role, "content": m.get("content") or ""})
+            images = m.get("images") or []
+            if images:
+                parts: list[dict] = []
+                if m.get("content"):
+                    parts.append({"type": "text", "text": m["content"]})
+                for img in images:
+                    parts.append(
+                        {
+                            "type": "image_url",
+                            "image_url": {"url": f"data:{img['mime_type']};base64,{img['data']}"},
+                        }
+                    )
+                out.append({"role": role, "content": parts})
+            else:
+                out.append({"role": role, "content": m.get("content") or ""})
     return out
 
 

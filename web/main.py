@@ -67,6 +67,7 @@ from web.routers import (
     chat,
     evals,
     metrics,
+    openai_compat,
     ops,
     prompts,
     settings,
@@ -87,7 +88,12 @@ _CSRF_EXEMPT_PATHS = {
     "/approve",
     "/a2a/tasks/send",
 }
-_RATE_LIMITED_PATHS = {"/chat/stream", "/converse/stream", "/a2a/tasks/send"}
+_RATE_LIMITED_PATHS = {
+    "/chat/stream",
+    "/converse/stream",
+    "/a2a/tasks/send",
+    "/v1/chat/completions",
+}
 _rate_limiter = RateLimiter()
 
 db = create_database_manager(CONFIG)
@@ -491,8 +497,9 @@ async def auth_and_csrf_middleware(request: Request, call_next):
     request.state.a2a_authenticated = False
     request.state.agent_token_claims = None
 
-    # Dukungan Bearer token opsional atau Scoped NHI Agent Token (agt_...) di /a2a/*.
-    if path.startswith("/a2a/"):
+    # Dukungan Bearer token opsional atau Scoped NHI Agent Token (agt_...) di /a2a/* dan /v1/*.
+    is_v1_path = path.startswith("/v1/")
+    if path.startswith("/a2a/") or is_v1_path:
         supplied = request.headers.get("authorization", "")
         if supplied.startswith("Bearer agt_"):
             claims = verify_agent_token(supplied[7:].strip(), CONFIG.session_secret)
@@ -502,6 +509,10 @@ async def auth_and_csrf_middleware(request: Request, call_next):
         elif CONFIG.a2a_token:
             expected = f"Bearer {CONFIG.a2a_token}"
             if supplied and hmac.compare_digest(supplied.encode(), expected.encode()):
+                request.state.a2a_authenticated = True
+        if is_v1_path and not request.state.a2a_authenticated and CONFIG.auth_token:
+            expected_auth = f"Bearer {CONFIG.auth_token}"
+            if supplied and hmac.compare_digest(supplied.encode(), expected_auth.encode()):
                 request.state.a2a_authenticated = True
 
     is_hook_path = path.startswith("/hooks/")
@@ -527,6 +538,17 @@ async def auth_and_csrf_middleware(request: Request, call_next):
             max_age_sec=effective_max_age,
         )
         if not session_valid:
+            if is_v1_path:
+                return JSONResponse(
+                    {
+                        "error": {
+                            "message": "Authentication required",
+                            "type": "authentication_error",
+                            "code": "unauthorized",
+                        }
+                    },
+                    status_code=401,
+                )
             if request.method == "GET":
                 nxt = quote(str(request.url.path))
                 return RedirectResponse(url=f"/login?next={nxt}", status_code=303)
@@ -734,3 +756,4 @@ app.include_router(a2a.router)
 app.include_router(evals.router)
 app.include_router(triggers.router)
 app.include_router(prompts.router)
+app.include_router(openai_compat.router)

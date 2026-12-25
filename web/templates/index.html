@@ -118,11 +118,12 @@
     </div>
 
     <div id="slash-menu" class="slash-menu" hidden role="listbox"></div>
+    <div id="image-preview-bar" class="image-preview-bar" hidden></div>
     <form id="chat-form" class="composer">
         <input type="hidden" name="role" value="{{ role }}">
         <input type="hidden" name="session_id" value="{{ session_id }}">
         <input type="hidden" name="workdir" id="workdir-hidden" value="">
-        <input type="file" id="attach-file-input" hidden>
+        <input type="file" id="attach-file-input" multiple hidden>
         <button type="button" id="attach-file-btn" class="attach-btn" title="{{ t('index.attach_title') }}" aria-label="{{ t('index.attach_title') }}">
             <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 9.5l-5.8 5.8a3.2 3.2 0 01-4.5-4.5l6.5-6.5a2.1 2.1 0 013 3l-6.5 6.5a1 1 0 01-1.4-1.4l5.8-5.8"/></svg>
         </button>
@@ -262,6 +263,11 @@
             slashRole: {{ t('index.slash_role')|tojson }},
             slashMode: {{ t('index.slash_mode')|tojson }},
             slashTrust: {{ t('index.slash_trust')|tojson }},
+            imageTooLarge: {{ t('index.image_too_large', mb='__D__')|tojson }},
+            imageLimit: {{ t('index.image_limit', max='__D__')|tojson }},
+            imageUnsupported: {{ t('index.image_unsupported')|tojson }},
+            imageAttached: {{ t('index.image_attached', name='__D__')|tojson }},
+            imageRemove: {{ t('index.image_remove')|tojson }},
         },
         CSRF_TOKEN: {{ csrf_token|tojson }},
         fillT: function (template, value) {

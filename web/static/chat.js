@@ -244,6 +244,7 @@ function resetChatToEmpty() {
     hideStatus();
     if (budgetMeter) budgetMeter.hidden = true;
     userScrolledUp = false;
+    if (typeof clearPendingImages === 'function') clearPendingImages();
     endAnswerMode();
     if (textarea) textarea.focus();
 }
@@ -319,20 +320,34 @@ Object.keys(ROLES_META_BE).forEach(r => {
     };
 });
 
-function userBubble(message) {
+function userBubble(message, images) {
     const el = document.createElement('div');
     el.className = 'msg user';
-    el.dataset.rawMessage = message;
-    const textSpan = document.createElement('span');
-    textSpan.className = 'msg-user-text';
-    textSpan.textContent = message;
-    el.appendChild(textSpan);
+    el.dataset.rawMessage = message || '';
+    if (Array.isArray(images) && images.length > 0) {
+        const imgRow = document.createElement('div');
+        imgRow.className = 'msg-user-images';
+        images.forEach(function (img) {
+            const node = document.createElement('img');
+            node.className = 'msg-user-thumb';
+            node.src = 'data:' + img.mime_type + ';base64,' + img.data;
+            node.alt = img.name || 'image';
+            imgRow.appendChild(node);
+        });
+        el.appendChild(imgRow);
+    }
+    if (message) {
+        const textSpan = document.createElement('span');
+        textSpan.className = 'msg-user-text';
+        textSpan.textContent = message;
+        el.appendChild(textSpan);
+    }
     const editBtn = document.createElement('button');
     editBtn.type = 'button';
     editBtn.className = 'msg-user-edit';
     editBtn.textContent = T.editPrompt || 'Edit';
     editBtn.addEventListener('click', function () {
-        textarea.value = el.dataset.rawMessage || message;
+        textarea.value = el.dataset.rawMessage || message || '';
         autoGrow();
         textarea.focus();
     });
@@ -456,16 +471,20 @@ function flushMarkdownRender(bodyEl) {
     }
 }
 
-async function runSingle(message) {
-    userBubble(message);
+async function runSingle(message, images) {
+    const attached = Array.isArray(images) ? images : [];
+    userBubble(message, attached);
     showStatus('<span class="status-tag think">' + T.statusWait + '</span> ' + T.statusSending);
     const params = new URLSearchParams({
-        message,
+        message: message || '',
         role: form.role.value,
         session_id: form.session_id.value,
         workdir: currentWorkdir(),
         trust_mode: currentTrustMode(),
     });
+    if (attached.length > 0) {
+        params.set('images_json', JSON.stringify(attached));
+    }
 
     const controller = new AbortController();
     activeSingle = controller;
@@ -665,9 +684,12 @@ async function readSSE(resp, onFrame) {
 
 async function sendMessage() {
     const message = textarea.value.trim();
-    if (!message) return;
+    const mode = modeSelect.value;
+    const hasImages = mode === 'single' && pendingImages.length > 0;
+    if (!message && !hasImages) return;
 
     if (awaitingAnswer) {
+        if (!message) return;
         if (emptyState) emptyState.hidden = true;
         textarea.value = ''; autoGrow();
         userBubble(message);
@@ -679,6 +701,7 @@ async function sendMessage() {
     }
 
     if (activeConvo) {
+        if (!message) return;
         if (emptyState) emptyState.hidden = true;
         textarea.value = ''; autoGrow();
         userBubble(message);
@@ -688,7 +711,6 @@ async function sendMessage() {
         return;
     }
 
-    const mode = modeSelect.value;
     if (mode !== 'single') {
         const n = activeRoles().length;
         if (mode === 'debate' && n < 2) {
@@ -705,12 +727,14 @@ async function sendMessage() {
         }
     }
 
+    const imagesSnapshot = hasImages ? pendingImages.slice() : [];
+    if (hasImages) clearPendingImages();
     if (emptyState) emptyState.hidden = true;
     textarea.value = ''; autoGrow();
     sendBtn.disabled = true;
     smartScroll();
     try {
-        if (mode === 'single') await runSingle(message);
+        if (mode === 'single') await runSingle(message, imagesSnapshot);
         else await runConversation(message, mode);
     } finally {
         sendBtn.disabled = false;
@@ -1353,12 +1377,92 @@ document.addEventListener('keydown', function (e) {
     }
 });
 
-// ── Drag & drop + button attach text file into composer ──────────────────
+// ── Drag & drop + button + paste attach text/image files ─────────────────
 const DROP_MAX_BYTES = 256 * 1024;
+const IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
+const IMAGE_MAX_BYTES = 4 * 1024 * 1024;
+const IMAGE_MAX_COUNT = 4;
+let pendingImages = [];
+const imagePreviewBar = document.getElementById('image-preview-bar');
+
 const dropIndicator = document.createElement('div');
 dropIndicator.className = 'drop-indicator';
 dropIndicator.innerHTML = '<div>' + escapeHtml(T.dropHint) + '</div>';
 document.body.appendChild(dropIndicator);
+
+function renderImagePreviews() {
+    if (!imagePreviewBar) return;
+    imagePreviewBar.innerHTML = '';
+    if (!pendingImages.length) {
+        imagePreviewBar.hidden = true;
+        return;
+    }
+    pendingImages.forEach(function (img, idx) {
+        const chip = document.createElement('div');
+        chip.className = 'image-preview-chip';
+        const thumb = document.createElement('img');
+        thumb.src = 'data:' + img.mime_type + ';base64,' + img.data;
+        thumb.alt = img.name || 'image';
+        const nameEl = document.createElement('span');
+        nameEl.className = 'image-preview-name';
+        nameEl.textContent = img.name || 'image';
+        const rm = document.createElement('button');
+        rm.type = 'button';
+        rm.className = 'image-preview-remove';
+        rm.textContent = '×';
+        rm.title = T.imageRemove || 'Remove image';
+        rm.setAttribute('aria-label', T.imageRemove || 'Remove image');
+        rm.addEventListener('click', function () {
+            pendingImages.splice(idx, 1);
+            renderImagePreviews();
+        });
+        chip.appendChild(thumb);
+        chip.appendChild(nameEl);
+        chip.appendChild(rm);
+        imagePreviewBar.appendChild(chip);
+    });
+    imagePreviewBar.hidden = false;
+}
+
+function clearPendingImages() {
+    pendingImages = [];
+    renderImagePreviews();
+}
+
+function addImageAttachment(file) {
+    if (!file) return;
+    const mime = (file.type || '').toLowerCase();
+    if (!IMAGE_MIMES.has(mime)) {
+        toast(T.imageUnsupported || 'Unsupported image type', 'error');
+        return;
+    }
+    if (pendingImages.length >= IMAGE_MAX_COUNT) {
+        toast(fillT(T.imageLimit || 'Max __D__ images per turn', IMAGE_MAX_COUNT), 'error');
+        return;
+    }
+    if (file.size > IMAGE_MAX_BYTES) {
+        toast(fillT(T.imageTooLarge || 'Image too large (max __D__ MB)', IMAGE_MAX_BYTES / (1024 * 1024)), 'error');
+        return;
+    }
+    const reader = new FileReader();
+    reader.onload = function () {
+        const result = String(reader.result || '');
+        const commaIdx = result.indexOf(',');
+        const b64 = commaIdx >= 0 ? result.slice(commaIdx + 1) : result;
+        if (!b64) { toast(T.fileReadFailed, 'error'); return; }
+        if (pendingImages.length >= IMAGE_MAX_COUNT) {
+            toast(fillT(T.imageLimit || 'Max __D__ images per turn', IMAGE_MAX_COUNT), 'error');
+            return;
+        }
+        const name = file.name || ('pasted-' + (pendingImages.length + 1) + '.' + (mime.split('/')[1] || 'png'));
+        pendingImages.push({ mime_type: mime, data: b64, name: name });
+        renderImagePreviews();
+        textarea.focus();
+        toast(fillT(T.imageAttached || 'Image "__D__" attached', name), 'success');
+    };
+    reader.onerror = function () { toast(T.fileReadFailed, 'error'); };
+    reader.readAsDataURL(file);
+}
 
 function insertTextFile(file) {
     if (!file) return;
@@ -1379,15 +1483,42 @@ function insertTextFile(file) {
     reader.readAsText(file);
 }
 
+function handleSelectedFiles(fileList) {
+    if (!fileList || !fileList.length) return;
+    Array.from(fileList).forEach(function (file) {
+        if (file && file.type && IMAGE_MIMES.has(file.type.toLowerCase())) {
+            addImageAttachment(file);
+        } else {
+            insertTextFile(file);
+        }
+    });
+}
+
 const attachBtn = document.getElementById('attach-file-btn');
 const attachInput = document.getElementById('attach-file-input');
 if (attachBtn && attachInput) {
     attachBtn.addEventListener('click', function () { attachInput.click(); });
     attachInput.addEventListener('change', function () {
-        if (attachInput.files && attachInput.files[0]) insertTextFile(attachInput.files[0]);
+        handleSelectedFiles(attachInput.files);
         attachInput.value = '';
     });
 }
+
+textarea.addEventListener('paste', function (e) {
+    const items = e.clipboardData && e.clipboardData.items;
+    if (!items) return;
+    let handledImage = false;
+    Array.from(items).forEach(function (item) {
+        if (item.kind === 'file' && item.type && IMAGE_MIMES.has(item.type.toLowerCase())) {
+            const f = item.getAsFile();
+            if (f) {
+                addImageAttachment(f);
+                handledImage = true;
+            }
+        }
+    });
+    if (handledImage) e.preventDefault();
+});
 
 function dragHasFiles(e) {
     const t = e.dataTransfer;
@@ -1409,5 +1540,5 @@ document.addEventListener('drop', function (e) {
     e.preventDefault();
     dragCounter = 0;
     dropIndicator.classList.remove('show');
-    insertTextFile(e.dataTransfer.files[0]);
+    handleSelectedFiles(e.dataTransfer.files);
 });

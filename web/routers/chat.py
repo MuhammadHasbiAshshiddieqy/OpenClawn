@@ -18,6 +18,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from core.agent_loop import AgentConfig
 from core.conversation import ConversationControl, make_strategy
 from core.llm_client import check_ollama_reachable
+from core.vision import normalize_images
 from infra.chat_sessions import ChatSessionStore
 from infra.logging import log
 from infra.settings import SettingsStore
@@ -101,8 +102,18 @@ async def chat_stream(request: Request):
     message = (form.get("message") or "").strip()
     role = form.get("role", "pm")
     session_id = form.get("session_id", str(uuid.uuid4()))
-    if not message:
+    images_json = (form.get("images_json") or "").strip()
+    images: list[dict] = []
+    if images_json:
+        try:
+            raw_images = json.loads(images_json)
+            images = normalize_images(raw_images)
+        except (json.JSONDecodeError, ValueError) as exc:
+            raise StarletteHTTPException(status_code=400, detail=str(exc)) from exc
+    if not message and not images:
         return HTMLResponse("")
+    if not message and images:
+        message = "Analyze the attached image(s)."
     if role not in m.available_roles():
         raise StarletteHTTPException(status_code=400, detail="role tidak dikenal")
     req_tenant = _req_tenant(request)
@@ -145,7 +156,8 @@ async def chat_stream(request: Request):
             await ChatSessionStore(m.db, tenant_id=req_tenant).ensure_created(
                 session_id, role, owner_user_id=owner_user_id
             )
-            async for event in agent.run(message):
+            run_stream = agent.run(message, images=images) if images else agent.run(message)
+            async for event in run_stream:
                 if event.type == "token":
                     yield f"event: token\ndata: {json.dumps(event.text)}\n\n"
                 elif event.type == "thinking":

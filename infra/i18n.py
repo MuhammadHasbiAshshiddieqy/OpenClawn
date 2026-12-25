@@ -244,8 +244,8 @@ STRINGS: dict[str, dict[str, str]] = {
     "index.copied": {"en": "Copied!", "id": "Copied!"},
     "index.copy_failed": {"en": "Failed", "id": "Gagal"},
     "index.drop_hint": {
-        "en": "Drop a text file to insert it",
-        "id": "Lepas file teks untuk disisipkan",
+        "en": "Drop a text file or image to attach it",
+        "id": "Lepas file teks atau gambar untuk dilampirkan",
     },
     "index.file_too_large": {
         "en": "File too large (max {kib} KiB)",
@@ -1506,8 +1506,8 @@ STRINGS: dict[str, dict[str, str]] = {
         "id": "Control Plane",
     },
     "index.attach_title": {
-        "en": "Attach text/code file (max 256 KB)",
-        "id": "Lampirkan file teks/kode (maks 256 KB)",
+        "en": "Attach text/code file (256 KB) or image (4 MB)",
+        "id": "Lampirkan file teks/kode (256 KB) atau gambar (4 MB)",
     },
     "index.scroll_bottom": {
         "en": "Jump to bottom",
@@ -1630,6 +1630,23 @@ STRINGS: dict[str, dict[str, str]] = {
     },
     "prompts.msg_created": {"en": "Prompt template saved.", "id": "Template prompt tersimpan."},
     "prompts.msg_deleted": {"en": "Prompt template deleted.", "id": "Template prompt dihapus."},
+    "index.image_too_large": {
+        "en": "Image too large (max {mb} MB)",
+        "id": "Gambar terlalu besar (maks {mb} MB)",
+    },
+    "index.image_limit": {
+        "en": "Maximum {max} images per turn",
+        "id": "Maksimal {max} gambar per pesan",
+    },
+    "index.image_unsupported": {
+        "en": "Unsupported image type (use PNG, JPEG, WebP, or GIF)",
+        "id": "Tipe gambar tidak didukung (gunakan PNG, JPEG, WebP, atau GIF)",
+    },
+    "index.image_attached": {
+        "en": 'Image "{name}" attached',
+        "id": 'Gambar "{name}" dilampirkan',
+    },
+    "index.image_remove": {"en": "Remove image", "id": "Hapus gambar"},
 }
 
 

@@ -41,9 +41,17 @@ def _skill_body(content: str) -> str:
     return body[:MAX_SKILL_CHARS]
 
 
-def _estimate_tokens(text: str) -> int:
+def _estimate_tokens(text) -> int:
     """Heuristik: ~4 karakter per token. Cukup akurat untuk gating, tanpa dependency tiktoken."""
-    return len(text) // 4
+    if not text:
+        return 0
+    if isinstance(text, list):
+        total = 0
+        for part in text:
+            if isinstance(part, dict) and part.get("type") == "text":
+                total += len(str(part.get("text") or ""))
+        return total // 4
+    return len(str(text)) // 4
 
 
 class ContextCompactor:
@@ -140,7 +148,10 @@ class ContextCompactor:
         Token-first (§1.4): dipakai untuk meter budget di UI agar target < max_tokens
         terukur, bukan ditebak. Heuristik sama dengan trimming agar konsisten.
         """
-        return sum(_estimate_tokens(m.get("content", "")) for m in messages)
+        return sum(
+            _estimate_tokens(m.get("content", "")) + 256 * len(m.get("images") or [])
+            for m in messages
+        )
 
     def _build_system(self, soul: str, memory: dict) -> str:
         parts: list[str] = []

@@ -29,6 +29,7 @@ from core.checkpoint import RunCheckpointer, make_idempotency_key
 from core.crystallizer import ConfidenceCrystallizer
 from core.llm_client import LLMClient
 from core.runtime_control import RUNTIME_CONTROL
+from core.vision import normalize_images
 from infra.tenant import current_tenant_id
 from memory.layers import MemoryManager, load_workspace_knowledge
 from memory.skill_decay import SkillDecayManager
@@ -327,12 +328,16 @@ class AgentLoop:
             log.warning("compaction_failed", session=self.cfg.session_id, error=str(e))
             return self.history
 
-    async def run(self, user_message: str) -> AsyncGenerator[AgentEvent, None]:
+    async def run(
+        self, user_message: str, *, images: list[dict] | None = None
+    ) -> AsyncGenerator[AgentEvent, None]:
         async with session_runtime_context(self.cfg, self.db):
-            async for ev in self._run(user_message):
+            async for ev in self._run(user_message, images=images):
                 yield ev
 
-    async def _run(self, user_message: str) -> AsyncGenerator[AgentEvent, None]:
+    async def _run(
+        self, user_message: str, *, images: list[dict] | None = None
+    ) -> AsyncGenerator[AgentEvent, None]:
         start = time.monotonic()
         self._private_data_read = False
 
@@ -385,6 +390,7 @@ class AgentLoop:
                 checkpoint_enabled=checkpoint_enabled,
                 resumed_messages=resumed_messages,
                 resumed_turn_meta=resumed_turn_meta,
+                images=images,
             ):
                 yield ev
         finally:
@@ -399,7 +405,18 @@ class AgentLoop:
         checkpoint_enabled: bool,
         resumed_messages: list | None = None,
         resumed_turn_meta: dict | None = None,
+        images: list[dict] | None = None,
     ) -> AsyncGenerator[AgentEvent, None]:
+        try:
+            normalized_images = normalize_images(images)
+        except ValueError as exc:
+            yield AgentEvent(type="error", text=str(exc))
+            return
+        persisted_user_message = (
+            f"{user_message}\n[Attached images: {', '.join(i['name'] for i in normalized_images)}]"
+            if normalized_images
+            else user_message
+        )
 
         # 0. Guardrails — INPUT rails (ala NeMo). Lapisan kosmetik, BUKAN pertahanan
         # utama (container isolation tetap utama, §17). Engine dibangun per-turn dari
@@ -482,6 +499,8 @@ class AgentLoop:
                 history=history_for_build,
                 user_message=user_message,
             )
+            if normalized_images and messages and messages[-1].get("role") == "user":
+                messages[-1]["images"] = normalized_images
         # Token-first (§1.4): ukur context window terpakai untuk meter budget di UI.
         context_tokens = self.compactor.estimate_context_tokens(messages)
 
@@ -601,14 +620,14 @@ class AgentLoop:
         # 7. Finalize
         turn.latency_ms = int((time.monotonic() - start) * 1000)
         turn.cost_usd = route.cost_per_1k * (turn.tokens_in + turn.tokens_out) / 1000
-        self.history.append(Turn(role="user", content=user_message))
+        self.history.append(Turn(role="user", content=persisted_user_message))
         self.history.append(turn)
         # Persist giliran sesi INI ke DB agar request BERIKUTNYA (AgentLoop baru)
         # dapat memuatnya kembali (§ user report: konteks percakapan hilang). Simpan
         # setelah guardrail OUTPUT agar transkrip = versi teredaksi, bukan teks asli.
         # Hanya single-agent (persist_history); multi-agent kelola transkrip sendiri.
         if self.cfg.persist_history:
-            await self.memory.append_turn("user", user_message)
+            await self.memory.append_turn("user", persisted_user_message)
             await self.memory.append_turn("assistant", turn.content)
 
         # Evidence-Based Response (TODO.md § Prioritas 2): snapshot policy/skill/
@@ -692,10 +711,11 @@ class AgentLoop:
         while hop <= self.config.max_tool_hops:
             if run_id and await RUNTIME_CONTROL.check_gate(run_id, self.db) == "aborted":
                 if checkpoint_enabled:
+                    cp_messages = [{k: v for k, v in m.items() if k != "images"} for m in messages]
                     await self.checkpointer.save_hop(
                         run_id,
                         hop,
-                        messages,
+                        cp_messages,
                         self._idempotency_results,
                         {
                             "content": turn.content,
@@ -1066,10 +1086,11 @@ class AgentLoop:
                 break
             hop += 1
             if checkpoint_enabled and run_id:
+                cp_messages = [{k: v for k, v in m.items() if k != "images"} for m in messages]
                 await self.checkpointer.save_hop(
                     run_id,
                     hop,
-                    messages,
+                    cp_messages,
                     self._idempotency_results,
                     {
                         "content": turn.content,

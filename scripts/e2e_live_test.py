@@ -75,6 +75,7 @@ GET_200_ROUTES = (
     "/router",
     "/settings",
     "/.well-known/agent.json",
+    "/v1/models",
 )
 
 RAW_I18N_KEY_RE = re.compile(
