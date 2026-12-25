@@ -389,6 +389,7 @@
         items.push(
             { group: L.pages || 'Pages', title: P.chat || 'Chat', hint: '/', href: '/' },
             { group: L.pages || 'Pages', title: P.bots || 'Bots', hint: '/bots', href: '/bots' },
+            { group: L.pages || 'Pages', title: P.prompts || 'Prompts', hint: '/prompts', href: '/prompts' },
             { group: L.pages || 'Pages', title: P.conversations || 'Conversations', hint: '/conversations', href: '/conversations' },
             { group: L.pages || 'Pages', title: P.autopilots || 'Autopilots', hint: '/autopilots', href: '/autopilots' },
             { group: L.pages || 'Pages', title: P.triggers || 'Triggers', hint: '/triggers', href: '/triggers' },

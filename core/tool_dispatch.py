@@ -45,6 +45,33 @@ _PRIVATE_DATA_TOOLS = frozenset(
 )
 _EXFIL_TOOLS = frozenset({"web_fetch"})
 
+# Read-only, side-effect-free tools safe to execute concurrently within a single
+# LLM hop when policy allows and no approval/taint boundary is crossed.
+_PARALLEL_SAFE_TOOLS = frozenset(
+    {
+        "file_read",
+        "read_many",
+        "file_info",
+        "list_dir",
+        "dir_tree",
+        "glob",
+        "grep",
+        "pdf_read",
+        "doc_read",
+        "csv_query",
+        "json_query",
+        "diff_text",
+        "datetime_now",
+        "calc",
+        "memory_search",
+        "git_status",
+        "git_diff",
+        "git_log",
+        "web_search",
+        "web_fetch",
+    }
+)
+
 # Audit 2026-09-26: batas pratinjau input tool di kartu approval.
 APPROVAL_PREVIEW_MAX_CHARS = 4000
 _LOOP_THRESHOLD = 2
@@ -52,6 +79,32 @@ _LOOP_THRESHOLD = 2
 
 def _reads_private_data(name: str) -> bool:
     return name in _PRIVATE_DATA_TOOLS or name.startswith("mcp__")
+
+
+def can_parallelize_tool_batch(
+    names: list[str],
+    policy_actions: list[str],
+    requires_approval_flags: list[bool],
+) -> bool:
+    """Return True only when an entire multi-tool hop can safely run in parallel.
+
+    Preserves the lethal-trifecta taint guard: if a batch mixes any private-data
+    reader with any outbound exfil tool (e.g. `file_read` + `web_fetch`), keep it
+    sequential so taint marks the turn before `web_fetch` runs.
+    """
+    if len(names) < 2:
+        return False
+    if len(policy_actions) != len(names) or len(requires_approval_flags) != len(names):
+        return False
+    if any(n not in _PARALLEL_SAFE_TOOLS for n in names):
+        return False
+    if any(requires_approval_flags):
+        return False
+    if any(act != "allow" for act in policy_actions):
+        return False
+    if any(_reads_private_data(n) for n in names) and any(n in _EXFIL_TOOLS for n in names):
+        return False
+    return True
 
 
 def _trust_mode_exempt(name: str, tool_input: dict) -> bool:

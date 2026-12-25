@@ -95,10 +95,70 @@ function highlightActiveHistoryItem() {
     });
 }
 
-const BUCKET_LABELS = { today: 'bucketToday', yesterday: 'bucketYesterday', '7d': 'bucket7d', '30d': 'bucket30d', older: 'bucketOlder' };
-const BUCKET_ORDER = ['today', 'yesterday', '7d', '30d', 'older'];
+const BUCKET_LABELS = { pinned: 'bucketPinned', today: 'bucketToday', yesterday: 'bucketYesterday', '7d': 'bucket7d', '30d': 'bucket30d', older: 'bucketOlder' };
+const BUCKET_ORDER = ['pinned', 'today', 'yesterday', '7d', '30d', 'older'];
+const historySearchEl = document.getElementById('chat-history-search');
+const exportChatBtn = document.getElementById('export-chat-btn');
+let historySearchTimer = null;
 
-function renderChatHistory(sessions) {
+if (exportChatBtn) {
+    exportChatBtn.addEventListener('click', function () {
+        const sid = currentSessionId();
+        if (!sid) return;
+        window.location.href = '/chat-sessions/' + encodeURIComponent(sid) + '/export?format=md';
+    });
+}
+
+async function patchChatSession(sessionId, payload) {
+    const headers = { 'Content-Type': 'application/json', 'Accept': 'application/json' };
+    if (CSRF_TOKEN) headers['X-CSRF-Token'] = CSRF_TOKEN;
+    const resp = await fetch('/chat-sessions/' + encodeURIComponent(sessionId), {
+        method: 'PATCH',
+        headers: headers,
+        body: JSON.stringify(payload),
+    });
+    if (!resp.ok) throw new Error('HTTP ' + resp.status);
+    return await resp.json();
+}
+
+function beginInlineRename(itemEl, session) {
+    const titleEl = itemEl.querySelector('.history-title');
+    if (!titleEl || itemEl.querySelector('.history-rename-input')) return;
+    const orig = session.title || '';
+    const inp = document.createElement('input');
+    inp.type = 'text';
+    inp.className = 'history-rename-input';
+    inp.value = orig;
+    inp.maxLength = 60;
+    titleEl.hidden = true;
+    titleEl.parentNode.insertBefore(inp, titleEl.nextSibling);
+    inp.focus();
+    inp.select();
+
+    let finished = false;
+    async function finish(save) {
+        if (finished) return;
+        finished = true;
+        const nextTitle = inp.value.trim();
+        inp.remove();
+        titleEl.hidden = false;
+        if (!save || !nextTitle || nextTitle === orig) return;
+        try {
+            await patchChatSession(session.session_id, { title: nextTitle });
+            renderChatHistory(null, historySearchEl ? historySearchEl.value : '');
+        } catch (_) {
+            toast(T.errorDisconnected, 'error');
+        }
+    }
+    inp.addEventListener('click', function (e) { e.stopPropagation(); });
+    inp.addEventListener('keydown', function (e) {
+        if (e.key === 'Enter') { e.preventDefault(); finish(true); }
+        else if (e.key === 'Escape') { e.preventDefault(); finish(false); }
+    });
+    inp.addEventListener('blur', function () { finish(true); });
+}
+
+function renderChatHistory(sessions, queryOverride) {
     if (!historyListEl) return;
     const render = function (list) {
         historyListEl.innerHTML = '';
@@ -110,13 +170,16 @@ function renderChatHistory(sessions) {
             return;
         }
         const byBucket = {};
-        list.forEach(function (s) { (byBucket[s.bucket] = byBucket[s.bucket] || []).push(s); });
+        list.forEach(function (s) {
+            const key = s.pinned ? 'pinned' : s.bucket;
+            (byBucket[key] = byBucket[key] || []).push(s);
+        });
         BUCKET_ORDER.forEach(function (bucket) {
             const items = byBucket[bucket];
             if (!items || !items.length) return;
             const heading = document.createElement('div');
             heading.className = 'history-bucket-label';
-            heading.textContent = T[BUCKET_LABELS[bucket]];
+            heading.textContent = T[BUCKET_LABELS[bucket]] || bucket;
             historyListEl.appendChild(heading);
             items.forEach(function (s) {
                 const item = document.createElement('div');
@@ -125,15 +188,34 @@ function renderChatHistory(sessions) {
                 item.classList.add('role-' + s.role);
                 const histColor = customRoleColor(s.role);
                 const histDotStyle = histColor ? ' style="background:' + histColor + ';"' : '';
+                const pinTitle = s.pinned ? (T.historyUnpin || 'Unpin') : (T.historyPin || 'Pin');
+                const renameTitle = T.historyRename || 'Rename';
                 item.innerHTML =
                     '<span class="history-role-dot"' + histDotStyle + ' title="' + escapeHtml(s.role.toUpperCase()) + '"></span>' +
                     '<span class="history-title">' + escapeHtml(s.title) + '</span>' +
+                    '<span class="history-actions">' +
+                    '<button type="button" class="history-pin' + (s.pinned ? ' is-pinned' : '') + '" title="' + escapeHtml(pinTitle) + '" aria-label="' + escapeHtml(pinTitle) + '">' + (s.pinned ? '★' : '☆') + '</button>' +
+                    '<button type="button" class="history-rename" title="' + escapeHtml(renameTitle) + '" aria-label="' + escapeHtml(renameTitle) + '">✎</button>' +
                     '<button type="button" class="history-delete" title="' + escapeHtml(T.historyDelete) + '" aria-label="' + escapeHtml(T.historyDelete) + '">' +
                     '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M3 4.5h10M6.5 4.5V3a1 1 0 011-1h1a1 1 0 011 1v1.5M4.5 4.5l.6 8.4a1 1 0 001 .9h3.8a1 1 0 001-.9l.6-8.4"/></svg>' +
-                    '</button>';
+                    '</button>' +
+                    '</span>';
                 item.addEventListener('click', function (e) {
-                    if (e.target.closest('.history-delete')) return;
+                    if (e.target.closest('.history-actions') || e.target.closest('.history-rename-input')) return;
                     loadChatSession(s.session_id, { role: s.role });
+                });
+                item.querySelector('.history-pin').addEventListener('click', async function (e) {
+                    e.stopPropagation();
+                    try {
+                        await patchChatSession(s.session_id, { pinned: !s.pinned });
+                        renderChatHistory(null, historySearchEl ? historySearchEl.value : '');
+                    } catch (_) {
+                        toast(T.errorDisconnected, 'error');
+                    }
+                });
+                item.querySelector('.history-rename').addEventListener('click', function (e) {
+                    e.stopPropagation();
+                    beginInlineRename(item, s);
                 });
                 item.querySelector('.history-delete').addEventListener('click', function (e) {
                     e.stopPropagation();
@@ -144,9 +226,20 @@ function renderChatHistory(sessions) {
         });
     };
     if (sessions) { render(sessions); return; }
-    fetch('/chat-sessions').then(function (r) { return r.json(); }).then(function (data) {
+    const q = (queryOverride != null ? queryOverride : (historySearchEl ? historySearchEl.value : '')).trim();
+    const url = q ? ('/chat-sessions?q=' + encodeURIComponent(q)) : '/chat-sessions';
+    fetch(url).then(function (r) { return r.json(); }).then(function (data) {
         render(data.sessions || []);
     }).catch(function () { /* optional history sidebar */ });
+}
+
+if (historySearchEl) {
+    historySearchEl.addEventListener('input', function () {
+        clearTimeout(historySearchTimer);
+        historySearchTimer = setTimeout(function () {
+            renderChatHistory(null, historySearchEl.value);
+        }, 220);
+    });
 }
 
 // Restore active session for the current role and load its turns if present.

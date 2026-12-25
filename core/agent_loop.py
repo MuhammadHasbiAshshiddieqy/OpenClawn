@@ -43,6 +43,7 @@ from core.tool_dispatch import (
     _PRIVATE_DATA_TOOLS,
     _TRUST_MODE_EXEMPT,
     _format_tool_params,
+    can_parallelize_tool_batch,
     _format_tool_result,
     _reads_private_data,
     _soul_allows_tool,
@@ -751,7 +752,102 @@ class AgentLoop:
 
             executed: list[tuple] = []  # (chunk, call_id, result)
             stop = False
-            for pending_tool in pending_tools:
+            # Fast path: concurrently execute read-only tool batches when safe
+            # (all allow, no approval/ask_user/subagent, no mixed private+exfil taint).
+            ran_parallel = False
+            if len(pending_tools) >= 2:
+                batch_names = [pt.tool_name for pt in pending_tools]
+                batch_decisions = [
+                    self.policy_engine.evaluate(pt.tool_name, pt.tool_input) for pt in pending_tools
+                ]
+                batch_actions = [d.action for d in batch_decisions]
+                batch_req_appr = [
+                    bool(
+                        (
+                            TOOL_REGISTRY.get(pt.tool_name)
+                            and TOOL_REGISTRY[pt.tool_name].requires_approval
+                        )
+                        or dec.action == "require_approval"
+                        or self._taint_requires_approval(pt.tool_name)
+                    )
+                    for pt, dec in zip(pending_tools, batch_decisions)
+                ]
+                batch_replayed = [
+                    bool(
+                        self.cfg.resume_from_run_id
+                        and make_idempotency_key(hop, pt.tool_name, pt.tool_input)
+                        in self._idempotency_results
+                    )
+                    for pt in pending_tools
+                ]
+                if not any(batch_replayed) and can_parallelize_tool_batch(
+                    batch_names, batch_actions, batch_req_appr
+                ):
+                    if run_id and await RUNTIME_CONTROL.check_gate(run_id, self.db) == "aborted":
+                        if checkpoint_enabled:
+                            await self.checkpointer.save_hop(
+                                run_id,
+                                hop,
+                                messages,
+                                self._idempotency_results,
+                                {
+                                    "content": turn.content,
+                                    "tokens_in": turn.tokens_in,
+                                    "tokens_out": turn.tokens_out,
+                                    "model_used": turn.model_used,
+                                },
+                                status="aborted",
+                            )
+                        yield AgentEvent(type="status", text="aborted", detail=run_id)
+                        return
+                    for pt in pending_tools:
+                        loop_reason, loop_count = loop_detector.check(pt.tool_name, pt.tool_input)
+                        if loop_reason:
+                            log.warning(
+                                loop_reason,
+                                tool=pt.tool_name,
+                                repeat=loop_count,
+                                session=self.cfg.session_id,
+                            )
+                            yield AgentEvent(
+                                type="status", text="loop_stopped", detail=pt.tool_name
+                            )
+                            stop = True
+                            break
+                    if not stop:
+                        for pt in pending_tools:
+                            yield AgentEvent(
+                                type="status",
+                                text="tool",
+                                detail=_format_tool_params(pt.tool_name, pt.tool_input),
+                            )
+                        sem = asyncio.Semaphore(4)
+
+                        async def _run_parallel_tool(pt_item):
+                            async with sem:
+                                return await self._execute_tool(
+                                    pt_item.tool_name,
+                                    pt_item.tool_input,
+                                    approval_id=None,
+                                    bypass_approval=False,
+                                )
+
+                        batch_results = await asyncio.gather(
+                            *[_run_parallel_tool(pt) for pt in pending_tools]
+                        )
+                        for pt, res in zip(pending_tools, batch_results):
+                            if checkpoint_enabled:
+                                ik = make_idempotency_key(hop, pt.tool_name, pt.tool_input)
+                                self._idempotency_results[ik] = (
+                                    res if isinstance(res, dict) else {"result": str(res)}
+                                )
+                            turn.tool_calls.append({"name": pt.tool_name, "input": pt.tool_input})
+                            executed.append(
+                                (pt, pt.tool_id or f"call_{uuid.uuid4().hex[:12]}", res)
+                            )
+                        ran_parallel = True
+
+            for pending_tool in [] if (ran_parallel or stop) else pending_tools:
                 if run_id and await RUNTIME_CONTROL.check_gate(run_id, self.db) == "aborted":
                     if checkpoint_enabled:
                         await self.checkpointer.save_hop(

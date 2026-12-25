@@ -43,6 +43,9 @@
             <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M8 3v10M3 8h10"/></svg>
             {{ t('index.new_chat') }}
         </button>
+        <input type="search" id="chat-history-search" class="history-search-input"
+               placeholder="{{ t('index.history_search_ph') }}"
+               aria-label="{{ t('index.history_search_ph') }}">
         <div class="side-label">{{ t('index.history') }}</div>
         <div id="chat-history-list" class="chat-history-list"></div>
     </div>
@@ -59,6 +62,10 @@
                 <a href="/bots" class="nav-link {{ 'active' if page == 'bots' else '' }}" {{ 'aria-current="page"'|safe if page == 'bots' else '' }}>
                     <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="10" height="8" rx="2"/><path d="M8 2.5V5M6 9h.01M10 9h.01M6 11h4"/></svg>
                     <span>{{ t('nav.bots') }}</span>
+                </a>
+                <a href="/prompts" class="nav-link {{ 'active' if page == 'prompts' else '' }}" {{ 'aria-current="page"'|safe if page == 'prompts' else '' }}>
+                    <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 2.5h8a1 1 0 011 1v10l-5-3-5 3v-10a1 1 0 011-1z"/></svg>
+                    <span>{{ t('nav.prompts') }}</span>
                 </a>
                 <a href="/conversations" class="nav-link {{ 'active' if page == 'conversations' else '' }}" {{ 'aria-current="page"'|safe if page == 'conversations' else '' }}>
                     <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2 3h8.5v6H5.5L3 11V9H2V3z"/><path d="M12.5 6H14v6h-1v2l-2.5-2H7.5v-1"/></svg>

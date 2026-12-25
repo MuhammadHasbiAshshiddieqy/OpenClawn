@@ -1,0 +1,109 @@
+{% extends "_base.html" %}
+{% block title %}OpenCLAWN · Prompts{% endblock %}
+
+{% block topbar_title %}
+    <h1>{{ t('prompts.title') }}</h1>
+    <div class="sub">{{ t('prompts.subtitle') }}</div>
+{% endblock %}
+
+{% block content %}
+<div class="page page-wide">
+    {% if msg == 'created' %}
+    <div class="banner banner-safe saved-banner">{{ t('prompts.msg_created') }}</div>
+    {% elif msg == 'deleted' %}
+    <div class="banner banner-safe saved-banner">{{ t('prompts.msg_deleted') }}</div>
+    {% endif %}
+    {% if error %}
+    <div class="audit-result is-bad" style="margin-bottom:14px;">{{ error }}</div>
+    {% endif %}
+
+    <section class="page-section">
+        <h2>{{ t('prompts.create_title') }}</h2>
+        <div class="card">
+            <form method="post" action="/prompts/create" id="prompt-create-form" class="field-stack">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <div class="sim-grid">
+                    <div class="field">
+                        <label for="pr-title">{{ t('prompts.field_title') }}</label>
+                        <input type="text" id="pr-title" name="title" maxlength="80" placeholder="Weekly PR Security Audit" required>
+                    </div>
+                    <div class="field">
+                        <label for="pr-slug">{{ t('prompts.field_slug') }}</label>
+                        <input type="text" id="pr-slug" name="slug" maxlength="40" pattern="[a-z0-9][a-z0-9_-]{1,39}" placeholder="pr-security-audit" required>
+                    </div>
+                    <div class="field">
+                        <label for="pr-role">{{ t('prompts.field_role') }}</label>
+                        <select id="pr-role" name="role">
+                            <option value="">{{ t('prompts.any_role') }}</option>
+                            {% for r in roles %}
+                            <option value="{{ r }}">{{ r|upper }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                </div>
+                <div class="field">
+                    <label for="pr-content">{{ t('prompts.field_content') }}</label>
+                    <textarea id="pr-content" name="content" rows="4" maxlength="8000" placeholder="Review the current diff for OWASP risks, auth bypasses, and missing tests." required></textarea>
+                </div>
+                <div class="form-actions">
+                    <button type="submit" class="btn-primary">{{ t('prompts.save_btn') }}</button>
+                </div>
+            </form>
+        </div>
+    </section>
+
+    <section class="page-section">
+        <h2>{{ t('prompts.list_title') }} ({{ prompts|length }})</h2>
+        {% if not prompts %}
+        <div class="empty-state muted">{{ t('prompts.empty') }}</div>
+        {% else %}
+        <div class="autopilot-list">
+            {% for p in prompts %}
+            <div class="autopilot-row on">
+                <div class="ap-main">
+                    <div class="ap-head">
+                        <strong>{{ p.title }}</strong>
+                        <code>/prompt {{ p.slug }}</code>
+                        {% if p.role %}
+                        <span class="tag">{{ p.role|upper }}</span>
+                        {% endif %}
+                    </div>
+                    <div class="ap-prompt" style="white-space:pre-wrap;">{{ p.content[:320] }}{% if p.content|length > 320 %}…{% endif %}</div>
+                </div>
+                <div class="ap-actions action-group-inline">
+                    <a href="/?{% if p.role %}role={{ p.role|urlencode }}&{% endif %}prompt={{ p.content|urlencode }}" class="btn-primary btn-sm">{{ t('prompts.use_btn') }}</a>
+                    <button type="button" class="btn-ghost btn-sm"
+                            data-copy-text="{{ p.content }}"
+                            data-copied-label="{{ t('common.copied') }}">{{ t('common.copy') }}</button>
+                    <form method="post" action="/prompts/{{ p.id }}/delete" class="inline-form" data-confirm="{{ t('prompts.delete_confirm') }}">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                        <button type="submit" class="btn-ghost btn-sm danger">{{ t('common.delete') }}</button>
+                    </form>
+                </div>
+            </div>
+            {% endfor %}
+        </div>
+        {% endif %}
+    </section>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+    'use strict';
+    const titleEl = document.getElementById('pr-title');
+    const slugEl = document.getElementById('pr-slug');
+    let edited = false;
+    function slugify(s) {
+        return String(s || '').toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/-{2,}/g, '-').replace(/^[-_]+|[-_]+$/g, '').slice(0, 40);
+    }
+    if (titleEl && slugEl) {
+        titleEl.addEventListener('input', function () {
+            if (!edited) slugEl.value = slugify(titleEl.value);
+        });
+        slugEl.addEventListener('input', function () { edited = true; });
+    }
+})();
+</script>
+{% endblock %}

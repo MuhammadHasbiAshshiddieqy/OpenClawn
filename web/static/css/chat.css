@@ -703,3 +703,35 @@
 .slash-item.active { background: var(--accent-soft); color: var(--text); }
 .slash-item code { font-weight: 600; }
 .slash-desc { color: var(--text-faint); font-size: .74rem; }
+
+.msg.user { position: relative; }
+.msg-user-edit {
+    opacity: 0;
+    margin-left: 8px;
+    padding: 1px 7px;
+    border-radius: 999px;
+    border: 1px solid var(--border-2);
+    background: var(--panel);
+    color: var(--text-dim);
+    font-family: inherit;
+    font-size: .68rem;
+    cursor: pointer;
+    vertical-align: middle;
+    transition: opacity .12s, color .12s;
+}
+.msg.user:hover .msg-user-edit,
+.msg.user:focus-within .msg-user-edit { opacity: 1; }
+.msg-user-edit:hover { color: var(--text); border-color: var(--accent-border); }
+
+.msg-regen-btn {
+    background: none;
+    border: 1px solid var(--border);
+    color: var(--text-dim);
+    padding: 3px 9px;
+    border-radius: 999px;
+    font-family: inherit;
+    font-size: .72rem;
+    cursor: pointer;
+    transition: color .12s, border-color .12s, background .12s;
+}
+.msg-regen-btn:hover { color: var(--text); border-color: var(--accent-border); background: var(--surface-hover); }

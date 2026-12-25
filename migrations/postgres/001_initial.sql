@@ -61,6 +61,7 @@ CREATE TABLE IF NOT EXISTS chat_sessions (
     session_id TEXT PRIMARY KEY,
     role TEXT NOT NULL,
     title TEXT,
+    pinned INTEGER NOT NULL DEFAULT 0,
     tenant_id TEXT DEFAULT 'default',
     owner_user_id TEXT,
     created_at TIMESTAMPTZ DEFAULT NOW(),
@@ -589,3 +590,19 @@ CREATE INDEX IF NOT EXISTS idx_task_graphs_owner_created
     ON task_graphs(owner_user_id, created_at DESC, id DESC);
 CREATE INDEX IF NOT EXISTS idx_conversations_owner_id
     ON conversations(owner_user_id, id DESC);
+
+-- ===================== SAVED PROMPT TEMPLATES (v1.1) =====================
+CREATE TABLE IF NOT EXISTS prompt_templates (
+    id BIGSERIAL PRIMARY KEY,
+    tenant_id TEXT NOT NULL DEFAULT 'default',
+    owner_user_id TEXT,
+    slug TEXT NOT NULL,
+    title TEXT NOT NULL,
+    role TEXT NOT NULL DEFAULT '',
+    content TEXT NOT NULL,
+    created_at TIMESTAMPTZ DEFAULT NOW(),
+    updated_at TIMESTAMPTZ DEFAULT NOW(),
+    UNIQUE(tenant_id, slug)
+);
+CREATE INDEX IF NOT EXISTS idx_prompt_templates_tenant
+    ON prompt_templates(tenant_id, updated_at DESC);

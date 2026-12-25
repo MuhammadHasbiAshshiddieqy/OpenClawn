@@ -14,6 +14,7 @@
 {% endblock %}
 
 {% block topbar_actions %}
+    <button type="button" id="export-chat-btn" class="btn-ghost btn-sm" title="{{ t('index.export_chat_title') }}">{{ t('index.export_chat') }}</button>
     <span class="role-pill role-{{ role }}" id="role-pill">{{ role.upper() }}</span>
 {% endblock %}
 
@@ -177,6 +178,14 @@
             bucket7d: {{ t('index.bucket_7d')|tojson }},
             bucket30d: {{ t('index.bucket_30d')|tojson }},
             bucketOlder: {{ t('index.bucket_older')|tojson }},
+            bucketPinned: {{ t('index.bucket_pinned')|tojson }},
+            historyPin: {{ t('index.history_pin')|tojson }},
+            historyUnpin: {{ t('index.history_unpin')|tojson }},
+            historyRename: {{ t('index.history_rename')|tojson }},
+            historyRenameSave: {{ t('index.history_rename_save')|tojson }},
+            editPrompt: {{ t('index.edit_prompt')|tojson }},
+            regenerateBtn: {{ t('index.regenerate_btn')|tojson }},
+            slashPrompt: {{ t('index.slash_prompt')|tojson }},
             statusFall: {{ t('index.status_fall')|tojson }},
             statusFallbackTo: {{ t('index.status_fallback_to', detail='__D__')|tojson }},
             statusBudget: {{ t('index.status_budget')|tojson }},

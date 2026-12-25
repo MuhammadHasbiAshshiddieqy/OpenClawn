@@ -1590,6 +1590,46 @@ STRINGS: dict[str, dict[str, str]] = {
     "tools.dry_run_ok": {"en": "Dry-run OK:", "id": "Dry-run OK:"},
     "tools.dry_run_err": {"en": "Blocked/Error:", "id": "Diblokir/Error:"},
     "vault.keygen_hint": {"en": "Generate key:", "id": "Buat kunci:"},
+    # ── Package 1 (Chat search/pin/rename/export/regen + Prompt Library) ────
+    "nav.prompts": {"en": "Prompts", "id": "Prompt"},
+    "index.history_search_ph": {"en": "Search chats…", "id": "Cari obrolan…"},
+    "index.bucket_pinned": {"en": "Pinned", "id": "Disematkan"},
+    "index.history_pin": {"en": "Pin chat", "id": "Sematkan obrolan"},
+    "index.history_unpin": {"en": "Unpin chat", "id": "Lepas sematan"},
+    "index.history_rename": {"en": "Rename chat", "id": "Ubah judul obrolan"},
+    "index.history_rename_save": {"en": "Save", "id": "Simpan"},
+    "index.export_chat": {"en": "Export MD", "id": "Ekspor MD"},
+    "index.export_chat_title": {
+        "en": "Export current chat transcript as Markdown",
+        "id": "Ekspor transkrip obrolan ini ke Markdown",
+    },
+    "index.edit_prompt": {"en": "Edit", "id": "Edit"},
+    "index.regenerate_btn": {"en": "Regenerate", "id": "Ulangi"},
+    "index.slash_prompt": {"en": "Saved prompt", "id": "Prompt tersimpan"},
+    "prompts.title": {"en": "Prompt Library", "id": "Pustaka Prompt"},
+    "prompts.subtitle": {
+        "en": "Reusable, Shield-checked prompts callable from chat via /prompt <slug>.",
+        "id": "Template prompt terverifikasi Shield yang bisa dipanggil lewat /prompt <slug>.",
+    },
+    "prompts.create_title": {"en": "Save a Prompt Template", "id": "Simpan Template Prompt"},
+    "prompts.list_title": {"en": "Saved Templates", "id": "Template Tersimpan"},
+    "prompts.field_title": {"en": "Title", "id": "Judul"},
+    "prompts.field_slug": {"en": "Slug", "id": "Slug"},
+    "prompts.field_role": {"en": "Default Role", "id": "Peran Default"},
+    "prompts.field_content": {"en": "Prompt Content", "id": "Isi Prompt"},
+    "prompts.any_role": {"en": "Any role", "id": "Semua peran"},
+    "prompts.save_btn": {"en": "Save Prompt", "id": "Simpan Prompt"},
+    "prompts.use_btn": {"en": "Use in Chat", "id": "Pakai di Chat"},
+    "prompts.delete_confirm": {
+        "en": "Delete this saved prompt template?",
+        "id": "Hapus template prompt tersimpan ini?",
+    },
+    "prompts.empty": {
+        "en": "No saved prompts yet. Create one above to reuse it in chat.",
+        "id": "Belum ada prompt tersimpan. Buat di atas untuk dipakai ulang di chat.",
+    },
+    "prompts.msg_created": {"en": "Prompt template saved.", "id": "Template prompt tersimpan."},
+    "prompts.msg_deleted": {"en": "Prompt template deleted.", "id": "Template prompt dihapus."},
 }
 
 

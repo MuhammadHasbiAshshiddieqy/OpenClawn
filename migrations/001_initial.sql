@@ -92,6 +92,7 @@ CREATE TABLE IF NOT EXISTS chat_sessions (
     session_id TEXT PRIMARY KEY,
     role TEXT NOT NULL,
     title TEXT,
+    pinned INTEGER NOT NULL DEFAULT 0,
     tenant_id TEXT DEFAULT 'default',  -- [Multi-Tenant, TODO.md § Prioritas 5] wired penuh — lihat ChatSessionStore
     owner_user_id TEXT,                -- [Audit produksi 2026-07-29] user yang membuat sesi ini — GET /chat-sessions* & DELETE digerbangi ini agar user lain (di tenant sama) tak bisa baca/hapus chat orang lain. NULL = tak tercatat (auth nonaktif, atau sesi dibuat sebelum fitur ini) — tetap terlihat semua secara graceful.
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
@@ -697,3 +698,19 @@ CREATE TABLE IF NOT EXISTS revoked_agent_tokens (
 );
 CREATE INDEX IF NOT EXISTS idx_revoked_agent_tokens_tenant
     ON revoked_agent_tokens(tenant_id, revoked_at DESC);
+
+-- ===================== SAVED PROMPT TEMPLATES (v1.1) =====================
+CREATE TABLE IF NOT EXISTS prompt_templates (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    tenant_id TEXT NOT NULL DEFAULT 'default',
+    owner_user_id TEXT,
+    slug TEXT NOT NULL,
+    title TEXT NOT NULL,
+    role TEXT NOT NULL DEFAULT '',
+    content TEXT NOT NULL,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(tenant_id, slug)
+);
+CREATE INDEX IF NOT EXISTS idx_prompt_templates_tenant
+    ON prompt_templates(tenant_id, updated_at DESC);

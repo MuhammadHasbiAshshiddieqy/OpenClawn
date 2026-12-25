@@ -230,14 +230,48 @@ body.mode-convo .role-group .role-link.active {
     flex: 1; min-width: 0; font-size: .79rem;
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
+.history-search-input {
+    width: 100%;
+    margin-bottom: 6px;
+    padding: 5px 9px;
+    border-radius: 7px;
+    border: 1px solid var(--border);
+    background: var(--bg);
+    color: var(--text);
+    font-family: inherit;
+    font-size: .76rem;
+    flex: none;
+}
+.history-search-input:focus { border-color: var(--accent-border); outline: none; }
+.history-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 1px;
+    flex: none;
+}
+.history-pin,
+.history-rename,
 .history-delete {
-    flex: none; opacity: 0; padding: 3px; border: none; background: transparent;
+    flex: none; opacity: 0; padding: 2px 3px; border: none; background: transparent;
     color: var(--text-faint); cursor: pointer; border-radius: 5px;
+    font-size: .75rem; line-height: 1;
     transition: opacity .12s, color .12s, background .12s;
 }
+.history-pin.is-pinned { opacity: .95; color: var(--amber); }
+.history-rename-input {
+    flex: 1; min-width: 0; padding: 1px 5px;
+    border: 1px solid var(--accent-border); border-radius: 4px;
+    background: var(--bg); color: var(--text); font-family: inherit; font-size: .78rem;
+}
 .history-delete svg { width: 13px; height: 13px; display: block; }
+.history-item:hover .history-pin,
+.history-item:hover .history-rename,
 .history-item:hover .history-delete,
+.history-item:focus-within .history-pin,
+.history-item:focus-within .history-rename,
 .history-item:focus-within .history-delete { opacity: 1; }
+.history-pin:hover { color: var(--amber); }
+.history-rename:hover { color: var(--text); background: var(--surface-hover); }
 .history-delete:hover { color: var(--red-soft); background: rgba(225, 29, 72, .16); }
 
 /* ── Grouped workspace navigation ───────────────────────────────────────── */

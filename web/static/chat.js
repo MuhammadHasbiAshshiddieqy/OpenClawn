@@ -322,7 +322,21 @@ Object.keys(ROLES_META_BE).forEach(r => {
 function userBubble(message) {
     const el = document.createElement('div');
     el.className = 'msg user';
-    el.textContent = message;
+    el.dataset.rawMessage = message;
+    const textSpan = document.createElement('span');
+    textSpan.className = 'msg-user-text';
+    textSpan.textContent = message;
+    el.appendChild(textSpan);
+    const editBtn = document.createElement('button');
+    editBtn.type = 'button';
+    editBtn.className = 'msg-user-edit';
+    editBtn.textContent = T.editPrompt || 'Edit';
+    editBtn.addEventListener('click', function () {
+        textarea.value = el.dataset.rawMessage || message;
+        autoGrow();
+        textarea.focus();
+    });
+    el.appendChild(editBtn);
     chatBox.appendChild(el);
     smartScroll();
 }
@@ -797,6 +811,28 @@ const slashMenu = document.getElementById('slash-menu');
 let slashItems = [];
 let slashIdx = 0;
 
+let savedPrompts = [];
+fetch('/prompts/list')
+    .then(function (r) { return r.ok ? r.json() : null; })
+    .then(function (d) { if (d && Array.isArray(d.prompts)) savedPrompts = d.prompts; })
+    .catch(function () {});
+
+// Prefill composer when arriving from /prompts?prompt=...
+(function prefillFromUrl() {
+    try {
+        const params = new URLSearchParams(window.location.search);
+        const pre = params.get('prompt');
+        if (pre) {
+            textarea.value = pre;
+            autoGrow();
+            textarea.focus();
+            params.delete('prompt');
+            const qs = params.toString();
+            history.replaceState(null, '', window.location.pathname + (qs ? '?' + qs : ''));
+        }
+    } catch (_) {}
+})();
+
 function buildSlashCommands() {
     const items = [
         { cmd: '/new', desc: T.slashNew || 'Start a fresh chat session', run: function () { if (typeof startNewChat === 'function') startNewChat(); else resetChatToEmpty(); } },
@@ -806,8 +842,24 @@ function buildSlashCommands() {
         { cmd: '/mode debate', desc: T.slashMode || 'Switch mode', run: function () { modeSelect.value = 'debate'; syncModeUI(); } },
         { cmd: '/mode orchestrator', desc: T.slashMode || 'Switch mode', run: function () { modeSelect.value = 'orchestrator'; syncModeUI(); } },
         { cmd: '/bots', desc: 'Open Bot Builder', run: function () { window.location.href = '/bots'; } },
+        { cmd: '/prompts', desc: 'Open Prompt Library', run: function () { window.location.href = '/prompts'; } },
         { cmd: '/approvals', desc: 'Open Approvals Center', run: function () { window.location.href = '/approvals/center'; } },
     ];
+    savedPrompts.forEach(function (p) {
+        items.push({
+            cmd: '/prompt ' + p.slug,
+            desc: (T.slashPrompt || 'Saved prompt') + ' — ' + p.title,
+            run: function () {
+                if (p.role) {
+                    modeSelect.value = 'single';
+                    setActiveRole(p.role);
+                }
+                textarea.value = p.content || '';
+                autoGrow();
+                textarea.focus();
+            },
+        });
+    });
     Object.keys(ROLES_META_BE || {}).forEach(function (slug) {
         items.push({
             cmd: '/role ' + slug,
@@ -921,6 +973,22 @@ function finalizeBody(bodyEl) {
             });
         });
         actions.appendChild(copyBtn);
+
+        const regenBtn = document.createElement('button');
+        regenBtn.type = 'button';
+        regenBtn.className = 'msg-regen-btn';
+        regenBtn.textContent = T.regenerateBtn || 'Regenerate';
+        regenBtn.addEventListener('click', function () {
+            if (activeSingle || activeConvo || modeSelect.value !== 'single') return;
+            let prev = wrap.previousElementSibling;
+            while (prev && !prev.classList.contains('user')) prev = prev.previousElementSibling;
+            const rawPrompt = prev ? (prev.dataset.rawMessage || '') : '';
+            if (!rawPrompt) return;
+            textarea.value = rawPrompt;
+            autoGrow();
+            sendMessage();
+        });
+        actions.appendChild(regenBtn);
 
         const eventId = bodyEl.dataset.eventId;
         if (eventId) {

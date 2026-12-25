@@ -6,7 +6,13 @@ import uuid
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, Request
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
+from fastapi.responses import (
+    FileResponse,
+    HTMLResponse,
+    JSONResponse,
+    PlainTextResponse,
+    StreamingResponse,
+)
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from core.agent_loop import AgentConfig
@@ -204,19 +210,101 @@ def _time_bucket(updated_at: str, now: datetime) -> str:
 
 
 @router.get("/chat-sessions")
-async def list_chat_sessions(request: Request):
+async def list_chat_sessions(request: Request, q: str = ""):
     m = get_main()
     req_tenant = _req_tenant(request)
     sessions = await ChatSessionStore(m.db, tenant_id=req_tenant).list_active(
         owner_user_id=m._session_owner_filter(request),
         strict_ownership=m.CONFIG.strict_ownership,
+        query=q,
     )
     now = datetime.now(UTC)
     for s in sessions:
         s["bucket"] = _time_bucket(s["updated_at"], now)
+        s["pinned"] = bool(s.get("pinned"))
         if not s.get("title"):
             s["title"] = "New chat"
     return {"sessions": sessions}
+
+
+@router.patch("/chat-sessions/{session_id}")
+@router.post("/chat-sessions/{session_id}/update")
+async def update_chat_session(request: Request, session_id: str):
+    m = get_main()
+    m._require_role(request, "member")
+    store = ChatSessionStore(m.db, tenant_id=_req_tenant(request))
+    if not await store.belongs_to_tenant(session_id):
+        raise StarletteHTTPException(status_code=403, detail="forbidden")
+    owner = await store.get_owner(session_id)
+    if not m._can_access_owned_resource(request, owner):
+        raise StarletteHTTPException(status_code=403, detail="forbidden")
+    ctype = (request.headers.get("content-type") or "").lower()
+    if "application/json" in ctype:
+        try:
+            body = await request.json()
+        except Exception:  # noqa: BLE001
+            return JSONResponse({"ok": False, "error": "invalid json"}, status_code=400)
+        data = body if isinstance(body, dict) else {}
+    else:
+        form = await request.form()
+        data = dict(form)
+    if "title" in data and data["title"] is not None:
+        ok = await store.rename(session_id, str(data["title"]))
+        if not ok:
+            return JSONResponse({"ok": False, "error": "invalid title"}, status_code=400)
+    if "pinned" in data and data["pinned"] is not None:
+        raw_pin = data["pinned"]
+        pin_val = (
+            raw_pin if isinstance(raw_pin, bool) else str(raw_pin).lower() in ("1", "true", "on")
+        )
+        await store.set_pinned(session_id, pin_val)
+    return {"ok": True, "session": await store.get_meta(session_id)}
+
+
+@router.get("/chat-sessions/{session_id}/export")
+async def export_chat_session(request: Request, session_id: str, format: str = "md"):
+    m = get_main()
+    store = ChatSessionStore(m.db, tenant_id=_req_tenant(request))
+    if not await store.belongs_to_tenant(session_id):
+        raise StarletteHTTPException(status_code=403, detail="forbidden")
+    owner = await store.get_owner(session_id)
+    if not m._can_access_owned_resource(request, owner):
+        raise StarletteHTTPException(status_code=403, detail="forbidden")
+    meta = await store.get_meta(session_id) or {
+        "session_id": session_id,
+        "role": "",
+        "title": "Chat Export",
+    }
+    turns = await MemoryManager(role="", session_id=session_id, db=m.db).load_turns(limit=500)
+    safe_id = "".join(ch for ch in session_id if ch.isalnum() or ch in ("-", "_"))[:40] or "chat"
+    fmt = (format or "md").strip().lower()
+    if fmt == "json":
+        return JSONResponse(
+            {"session": meta, "turns": turns},
+            headers={"Content-Disposition": f'attachment; filename="openclawn-{safe_id}.json"'},
+        )
+    title = meta.get("title") or "Chat Export"
+    role_name = meta.get("role") or "agent"
+    lines = [
+        f"# {title}",
+        "",
+        f"- **Role:** `{role_name}`",
+        f"- **Session:** `{session_id}`",
+        "",
+        "---",
+        "",
+    ]
+    for turn in turns:
+        speaker = "User" if turn.get("role") == "user" else f"Assistant ({role_name})"
+        lines.append(f"## {speaker}")
+        lines.append("")
+        lines.append(str(turn.get("content") or ""))
+        lines.append("")
+    return PlainTextResponse(
+        "\n".join(lines),
+        media_type="text/markdown; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="openclawn-{safe_id}.md"'},
+    )
 
 
 @router.get("/chat-sessions/{session_id}/turns")

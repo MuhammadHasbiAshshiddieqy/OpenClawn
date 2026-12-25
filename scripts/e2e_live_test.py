@@ -37,6 +37,8 @@ GET_200_ROUTES = (
     "/",
     "/bots",
     "/bots/list",
+    "/prompts",
+    "/prompts/list",
     "/tasks",
     "/tasks/list",
     "/approvals/center",

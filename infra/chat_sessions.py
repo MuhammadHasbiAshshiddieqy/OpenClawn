@@ -96,39 +96,68 @@ class ChatSessionStore:
         limit: int = 200,
         owner_user_id: str | None = None,
         strict_ownership: bool = False,
+        query: str = "",
     ) -> list[dict]:
-        """Sesi belum dihapus MILIK TENANT INI, terbaru dulu — mentah untuk sidebar
-        mengelompokkan sendiri (per-waktu DAN per-role, § user request keduanya).
-        Isolasi tenant: sesi tenant lain tak pernah muncul di sidebar ini.
-
-        `owner_user_id` (audit produksi 2026-07-29): bila diisi, HANYA sesi
-        milik user ini ATAU sesi tanpa owner tercatat (`NULL` — kecuali
-        `strict_ownership=True`) yang dikembalikan. None (default, dipakai
-        admin/auth nonaktif) = tanpa filter kepemilikan."""
-        if owner_user_id is None:
-            rows = await self.db.fetchall(
-                """SELECT session_id, role, title, created_at, updated_at
-                   FROM chat_sessions WHERE deleted_at IS NULL AND tenant_id=?
-                   ORDER BY updated_at DESC LIMIT ?""",
-                (self.tenant_id, limit),
+        """Sesi belum dihapus MILIK TENANT INI, pinned dulu lalu terbaru."""
+        clauses = ["deleted_at IS NULL", "tenant_id=?"]
+        params: list[object] = [self.tenant_id]
+        if owner_user_id is not None:
+            if strict_ownership:
+                clauses.append("owner_user_id=?")
+                params.append(owner_user_id)
+            else:
+                clauses.append("(owner_user_id IS NULL OR owner_user_id=?)")
+                params.append(owner_user_id)
+        q = (query or "").strip().lower()
+        if q:
+            like_pat = f"%{q}%"
+            clauses.append(
+                "(LOWER(COALESCE(title, '')) LIKE ? OR EXISTS ("
+                "SELECT 1 FROM session_turns st "
+                "WHERE st.session_id = chat_sessions.session_id AND LOWER(st.content) LIKE ?))"
             )
-        elif strict_ownership:
-            rows = await self.db.fetchall(
-                """SELECT session_id, role, title, created_at, updated_at
-                   FROM chat_sessions WHERE deleted_at IS NULL AND tenant_id=?
-                   AND owner_user_id=?
-                   ORDER BY updated_at DESC LIMIT ?""",
-                (self.tenant_id, owner_user_id, limit),
-            )
-        else:
-            rows = await self.db.fetchall(
-                """SELECT session_id, role, title, created_at, updated_at
-                   FROM chat_sessions WHERE deleted_at IS NULL AND tenant_id=?
-                   AND (owner_user_id IS NULL OR owner_user_id=?)
-                   ORDER BY updated_at DESC LIMIT ?""",
-                (self.tenant_id, owner_user_id, limit),
-            )
+            params.extend([like_pat, like_pat])
+        params.append(limit)
+        sql = (
+            "SELECT session_id, role, title, COALESCE(pinned, 0) AS pinned, created_at, updated_at "
+            f"FROM chat_sessions WHERE {' AND '.join(clauses)} "
+            "ORDER BY COALESCE(pinned, 0) DESC, updated_at DESC LIMIT ?"
+        )
+        rows = await self.db.fetchall(sql, tuple(params))
         return [dict(r) for r in rows]
+
+    async def get_meta(self, session_id: str) -> dict | None:
+        row = await self.db.fetchone(
+            "SELECT session_id, role, title, COALESCE(pinned, 0) AS pinned, created_at, updated_at "
+            "FROM chat_sessions WHERE session_id=? AND tenant_id=? AND deleted_at IS NULL",
+            (session_id, self.tenant_id),
+        )
+        return dict(row) if row else None
+
+    async def rename(self, session_id: str, title: str) -> bool:
+        if not await self.belongs_to_tenant(session_id):
+            return False
+        clean = (title or "").strip().strip('"').strip("'")
+        if not clean:
+            return False
+        if len(clean) > MAX_TITLE_CHARS:
+            clean = clean[: MAX_TITLE_CHARS - 1].rstrip() + "…"
+        await self.db.execute(
+            "UPDATE chat_sessions SET title=?, updated_at=CURRENT_TIMESTAMP "
+            "WHERE session_id=? AND tenant_id=? AND deleted_at IS NULL",
+            (clean, session_id, self.tenant_id),
+        )
+        return True
+
+    async def set_pinned(self, session_id: str, pinned: bool) -> bool:
+        if not await self.belongs_to_tenant(session_id):
+            return False
+        await self.db.execute(
+            "UPDATE chat_sessions SET pinned=? "
+            "WHERE session_id=? AND tenant_id=? AND deleted_at IS NULL",
+            (1 if pinned else 0, session_id, self.tenant_id),
+        )
+        return True
 
     async def get_owner(self, session_id: str) -> str | None:
         """`owner_user_id` sesi ini, atau None bila sesi tak ada / tak punya owner
