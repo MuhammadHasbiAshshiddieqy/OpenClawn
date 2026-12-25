@@ -34,7 +34,7 @@ _CSS_BUNDLE_FILES = (
     "toast.css",
     "login.css",
 )
-_CSS_BUNDLE_CACHE: tuple[tuple[tuple[int, int], ...], str, bytes, bytes] | None = None
+_CSS_BUNDLE_CACHE: dict[Path, tuple[tuple[tuple[int, int], ...], str, bytes, bytes]] = {}
 
 
 def request_host(request: Request) -> str:
@@ -76,16 +76,16 @@ def is_secure_request(request: Request) -> bool:
 
 
 def build_css_bundle(css_dir: Path | None = None) -> tuple[str, bytes, bytes]:
-    global _CSS_BUNDLE_CACHE
-    target_dir = css_dir or Path("web/static/css")
+    target_dir = (css_dir or Path("web/static/css")).resolve()
     paths = [target_dir / name for name in _CSS_BUNDLE_FILES]
     sig = tuple((p.stat().st_mtime_ns, p.stat().st_size) for p in paths)
-    if _CSS_BUNDLE_CACHE is not None and _CSS_BUNDLE_CACHE[0] == sig:
-        return _CSS_BUNDLE_CACHE[1], _CSS_BUNDLE_CACHE[2], _CSS_BUNDLE_CACHE[3]
+    cached = _CSS_BUNDLE_CACHE.get(target_dir)
+    if cached is not None and cached[0] == sig:
+        return cached[1], cached[2], cached[3]
     data = b"\n".join(p.read_bytes() for p in paths)
     gz_data = gzip.compress(data, compresslevel=6)
     etag = '"' + hashlib.sha256(data).hexdigest()[:16] + '"'
-    _CSS_BUNDLE_CACHE = (sig, etag, data, gz_data)
+    _CSS_BUNDLE_CACHE[target_dir] = (sig, etag, data, gz_data)
     return etag, data, gz_data
 
 
@@ -225,12 +225,18 @@ class BodySizeLimitMiddleware:
         path = scope.get("path", "")
         max_bytes = _MAX_LARGE_BODY_BYTES if path in _LARGE_BODY_PATHS else _MAX_DEFAULT_BODY_BYTES
         headers = dict(scope.get("headers") or ())
+        from infra.logging import sanitize_request_id
+
+        raw_rid = headers.get(b"x-request-id")
+        req_id = sanitize_request_id(raw_rid.decode("latin1") if raw_rid else None)
         raw_cl = headers.get(b"content-length")
         if raw_cl:
             try:
                 if int(raw_cl.decode("ascii")) > max_bytes:
                     resp = JSONResponse(
-                        {"ok": False, "error": "payload_too_large"}, status_code=413
+                        {"ok": False, "error": "payload_too_large"},
+                        status_code=413,
+                        headers={"X-Request-ID": req_id},
                     )
                     await resp(scope, receive, send)
                     return
@@ -263,5 +269,9 @@ class BodySizeLimitMiddleware:
             if not (too_large or contains_payload_too_large(exc)):
                 raise
             if not started:
-                resp = JSONResponse({"ok": False, "error": "payload_too_large"}, status_code=413)
+                resp = JSONResponse(
+                    {"ok": False, "error": "payload_too_large"},
+                    status_code=413,
+                    headers={"X-Request-ID": req_id},
+                )
                 await resp(scope, receive, send)

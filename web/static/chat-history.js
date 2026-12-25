@@ -48,7 +48,12 @@ async function loadChatSession(sessionId, opts) {
     const turns = data.turns || [];
     if (!turns.length) {
         if (silent) return false;
-        setSessionId(sessionId);
+        chatBox.querySelectorAll('.msg, .action, .tool-card').forEach(function (el) { el.remove(); });
+        if (emptyState) emptyState.hidden = false;
+        if (opts && opts.role && opts.role !== activeRole && typeof setActiveRole === 'function') {
+            setActiveRole(opts.role);
+        }
+        setSessionId(sessionId, turnRole);
         highlightActiveHistoryItem();
         return true;
     }

@@ -6,8 +6,8 @@ from __future__ import annotations
 
 import dataclasses
 
+import httpx
 import pytest
-from fastapi.testclient import TestClient
 
 import web.main as wm
 from core.checkpoint import RunCheckpointer
@@ -148,8 +148,8 @@ async def test_tasks_resume_route_ownership_conflict_and_checkpoint_isolation(db
         tok = create_session_token(secret, user_id=uid)
         csrf = f"csrf-{uid}"
         return (
-            TestClient(
-                wm.app,
+            httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=wm.app),
                 base_url="http://localhost",
                 cookies={SESSION_COOKIE: tok, wm.CSRF_COOKIE: csrf},
             ),
@@ -181,36 +181,37 @@ async def test_tasks_resume_route_ownership_conflict_and_checkpoint_isolation(db
         (str(mem_a.id),),
     )
 
-    # Ownership check & running conflict check.
-    assert client_b.post("/tasks/tg-a/resume", headers=hdr_b).status_code == 403
-    assert client_a.post("/tasks/tg-busy/resume", headers=hdr_a).status_code == 409
+    async with client_a, client_b:
+        # Ownership check & running conflict check.
+        assert (await client_b.post("/tasks/tg-a/resume", headers=hdr_b)).status_code == 403
+        assert (await client_a.post("/tasks/tg-busy/resume", headers=hdr_a)).status_code == 409
 
-    # Resume partial graph via mocked AgentLoop.
-    class _RouteAgent:
-        def __init__(self, agent_cfg, db, approval, question_gate):
-            self.cfg = agent_cfg
-            self.history = []
+        # Resume partial graph via mocked AgentLoop.
+        class _RouteAgent:
+            def __init__(self, agent_cfg, db, approval, question_gate):
+                self.cfg = agent_cfg
+                self.history = []
 
-        async def run(self, prompt: str):
-            self.history.append(_Turn(f"resumed:{self.cfg.node_id}"))
-            yield
+            async def run(self, prompt: str):
+                self.history.append(_Turn(f"resumed:{self.cfg.node_id}"))
+                yield
 
-    monkeypatch.setattr(wm, "AgentLoop", _RouteAgent)
-    ok_res = client_a.post("/tasks/tg-a/resume", headers=hdr_a)
-    assert ok_res.status_code == 200
-    body = ok_res.json()
-    assert body["ok"] is True and body["status"] == "completed"
-    assert body["skipped_completed"] == 1 and body["resumed_nodes"] == 1
+        monkeypatch.setattr(wm, "AgentLoop", _RouteAgent)
+        ok_res = await client_a.post("/tasks/tg-a/resume", headers=hdr_a)
+        assert ok_res.status_code == 200
+        body = ok_res.json()
+        assert body["ok"] is True and body["status"] == "completed"
+        assert body["skipped_completed"] == 1 and body["resumed_nodes"] == 1
 
-    # Checkpoint owner isolation under strict_ownership=True.
-    cp = RunCheckpointer(db)
-    await cp.start_run("run-a", "sa", "pm", "secret A", user_id=str(mem_a.id))
-    await cp.start_run("run-b", "sb", "pm", "secret B", user_id=str(mem_b.id))
-    list_a = client_a.get("/tasks/checkpoints").json()["checkpoints"]
-    assert [r["run_id"] for r in list_a] == ["run-a"]
+        # Checkpoint owner isolation under strict_ownership=True.
+        cp = RunCheckpointer(db)
+        await cp.start_run("run-a", "sa", "pm", "secret A", user_id=str(mem_a.id))
+        await cp.start_run("run-b", "sb", "pm", "secret B", user_id=str(mem_b.id))
+        list_a = (await client_a.get("/tasks/checkpoints")).json()["checkpoints"]
+        assert [r["run_id"] for r in list_a] == ["run-a"]
 
-    # /tasks HTML renders resume button and no raw i18n keys.
-    page = client_a.get("/tasks")
+        # /tasks HTML renders resume button and no raw i18n keys.
+        page = await client_a.get("/tasks")
     assert page.status_code == 200
     assert 'id="task-resume-btn"' in page.text
     assert "tasks." not in page.text

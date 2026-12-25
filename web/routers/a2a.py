@@ -1,5 +1,6 @@
 """A2A Gateway routes: /.well-known/agent.json, /a2a/tasks/send, /a2a/tasks/{task_id}."""
 
+import asyncio
 import uuid
 
 from fastapi import APIRouter, Request
@@ -8,7 +9,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from core.a2a import build_agent_card, extract_a2a_request, format_a2a_task
 from core.agent_loop import AgentConfig
-from core.background_runner import wants_async_request
+from core.background_runner import BackgroundQueueFull, wants_async_request
 from infra.logging import log
 from infra.tenant import current_tenant_id
 from web.runtime import get_main
@@ -90,11 +91,22 @@ async def a2a_send_task(request: Request):
         frozenset(claims.allowed_tools) if (claims is not None and claims.allowed_tools) else None
     )
 
-    await m.db.execute(
-        """INSERT INTO task_graphs (id, tenant_id, goal, owner_user_id, session_id, status)
+    ins_cur = await m.db.execute(
+        """INSERT OR IGNORE INTO task_graphs (id, tenant_id, goal, owner_user_id, session_id, status)
            VALUES (?, ?, ?, ?, ?, 'running')""",
         (task_id, tid, prompt[:240], owner_user_id, session_id),
     )
+    if not ins_cur.rowcount:
+        if is_jsonrpc:
+            return JSONResponse(
+                {
+                    "jsonrpc": "2.0",
+                    "id": rpc_id,
+                    "error": {"code": -32602, "message": "task_id already exists"},
+                },
+                status_code=409,
+            )
+        return JSONResponse({"ok": False, "error": "task_id already exists"}, status_code=409)
     await m.db.execute(
         """INSERT INTO task_nodes (task_id, node_id, role, prompt, depends_on_json, status, session_id)
            VALUES (?, 'a2a', ?, ?, '[]', 'running', ?)""",
@@ -123,7 +135,18 @@ async def a2a_send_task(request: Request):
         question_gate=m.question_gate,
     )
 
-    async def _execute_a2a() -> dict:
+    async def _mark_a2a_terminal(status: str, result_text: str, error_msg: str | None) -> None:
+        await m.db.execute(
+            "UPDATE task_nodes SET status=?, attempt_count=1, result_summary=?, error=?, "
+            "updated_at=CURRENT_TIMESTAMP WHERE task_id=? AND node_id='a2a'",
+            (status, result_text[:2000] if result_text else None, error_msg, task_id),
+        )
+        await m.db.execute(
+            "UPDATE task_graphs SET status=?, finished_at=CURRENT_TIMESTAMP WHERE id=?",
+            (status, task_id),
+        )
+
+    async def _execute_a2a(*, compact: bool = False) -> dict:
         output_parts: list[str] = []
         error_msg: str | None = None
         final_status = "completed"
@@ -138,31 +161,37 @@ async def a2a_send_task(request: Request):
                     output_parts = [ev.replacement_text or ""]
                 elif ev.type == "guardrail" and ev.text == "blocked":
                     output_parts = [f"[blocked: {ev.detail or 'guardrail'}]"]
+        except asyncio.CancelledError:
+            await asyncio.shield(_mark_a2a_terminal("failed", "".join(output_parts), "cancelled"))
+            raise
         except Exception as exc:  # noqa: BLE001 — fail-safe task error reporting
             log.error("a2a_task_failed", task_id=task_id, role=role, error=str(exc))
             final_status = "failed"
             error_msg = str(exc)
 
         result_text = "".join(output_parts)
-        await m.db.execute(
-            "UPDATE task_nodes SET status=?, attempt_count=1, result_summary=?, error=?, "
-            "updated_at=CURRENT_TIMESTAMP WHERE task_id=? AND node_id='a2a'",
-            (final_status, result_text[:2000] if result_text else None, error_msg, task_id),
-        )
-        await m.db.execute(
-            "UPDATE task_graphs SET status=?, finished_at=CURRENT_TIMESTAMP WHERE id=?",
-            (final_status, task_id),
-        )
+        await _mark_a2a_terminal(final_status, result_text, error_msg)
+        if compact:
+            return {"task_id": task_id, "status": final_status, "role": role}
         return format_a2a_task(task_id, final_status, role, text=result_text, error=error_msg)
 
     if wants_async_request(request, payload):
-        job = m.bg_runner.submit(
-            "a2a_task",
-            _execute_a2a,
-            tenant_id=tid,
-            owner_user_id=owner_user_id,
-            meta={"task_id": task_id, "role": role},
-        )
+
+        async def _on_cancel_a2a() -> None:
+            await _mark_a2a_terminal("failed", "", "cancelled")
+
+        try:
+            job = m.bg_runner.submit(
+                "a2a_task",
+                lambda: _execute_a2a(compact=True),
+                tenant_id=tid,
+                owner_user_id=owner_user_id,
+                meta={"task_id": task_id, "role": role},
+                on_cancel=_on_cancel_a2a,
+            )
+        except BackgroundQueueFull:
+            await _mark_a2a_terminal("failed", "", "queue_full")
+            return JSONResponse({"ok": False, "error": "queue_full"}, status_code=503)
         task_accepted = {
             **format_a2a_task(task_id, "running", role),
             "accepted": True,

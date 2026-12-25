@@ -66,7 +66,7 @@ async def skills_page(request: Request):
     skills = []
     counts = {"active": 0, "draft": 0, "archived": 0}
     for r in rows:
-        days = max(0.0, r["days_idle"] or 0.0)
+        days = max(0.0, float(r["days_idle"] or 0.0))
         if r["status"] == "active":
             projected = (r["decay_score"] or 0.0) * (base**days)
         else:

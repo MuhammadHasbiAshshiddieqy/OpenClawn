@@ -369,7 +369,7 @@ class AgentLoop:
         checkpoint_enabled = bool(
             self.cfg.persist_history or self.cfg.run_id or self.cfg.resume_from_run_id
         )
-        structlog.contextvars.bind_contextvars(run_id=run_id)
+        ctx_tokens = structlog.contextvars.bind_contextvars(run_id=run_id)
         try:
             if checkpoint_enabled:
                 await self.checkpointer.start_run(
@@ -390,7 +390,7 @@ class AgentLoop:
             ):
                 yield ev
         finally:
-            structlog.contextvars.unbind_contextvars("run_id")
+            structlog.contextvars.reset_contextvars(**ctx_tokens)
             RUNTIME_CONTROL.unregister_run(run_id)
 
     async def _run_inner(
@@ -527,10 +527,7 @@ class AgentLoop:
                         ((p, m) for p, m in self.config.fallback_chain if p == "ollama"),
                         ("ollama", "gemma4:e4b"),
                     )
-                    route.reason = f"[budget_downgrade→{local_prov}:{local_model}] {route.reason}"
-                    route.provider = local_prov
-                    route.model = local_model
-                    route.cost_per_1k = 0.0
+                    apply_budget_downgrade(route, budget_status, (local_prov, local_model))
                     yield AgentEvent(
                         type="status",
                         text="budget_downgrade",

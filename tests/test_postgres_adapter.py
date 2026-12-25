@@ -1,6 +1,7 @@
 """Test PostgreSQL dialect translator, adapter, factory, and DDL parity (P2 #11)."""
 
 import re
+import sys
 from pathlib import Path
 from unittest.mock import AsyncMock
 
@@ -27,7 +28,7 @@ def test_translate_sql_functions_and_insert_or_ignore():
     assert out.endswith("ON CONFLICT DO NOTHING")
 
     jd = translate_sql_to_postgres("SELECT julianday('now') - julianday(created_at) FROM skills")
-    assert "EXTRACT(EPOCH FROM (NOW() - created_at)) / 86400.0" in jd
+    assert "EXTRACT(EPOCH FROM (NOW() - created_at))::double precision / 86400.0" in jd
 
     sha = translate_sql_to_postgres("SELECT SHA256(payload_json) FROM audit_chain")
     assert "encode(digest(COALESCE(payload_json, ''), 'sha256'), 'hex')" in sha
@@ -58,8 +59,8 @@ async def test_postgres_adapter_with_mock_pool():
     assert one == {"id": 1, "role": "dev"}
 
     await mgr.run_migration("migrations/001_initial.sql")
-    # 1 UPDATE + 001_initial + schema_migrations ensure + 001 record + 2 forward migrations (SQL + record)
-    assert pool.execute.await_count == 8
+    # 1 UPDATE + 001_initial + schema_migrations ensure + 001 record + 3 forward migrations (SQL + record)
+    assert pool.execute.await_count == 10
     executed_sqls = [str(call.args[0]) for call in pool.execute.await_args_list]
     assert any("schema_migrations" in s for s in executed_sqls)
     assert any(
@@ -70,7 +71,8 @@ async def test_postgres_adapter_with_mock_pool():
 
 
 @pytest.mark.asyncio
-async def test_postgres_adapter_raises_helpful_error_without_asyncpg():
+async def test_postgres_adapter_raises_helpful_error_without_asyncpg(monkeypatch):
+    monkeypatch.setitem(sys.modules, "asyncpg", None)
     cfg = AppConfig(database_url="postgresql://user:pass@localhost/openclawn")
     mgr = PostgresDatabaseManager(cfg)
     with pytest.raises(RuntimeError, match="asyncpg"):

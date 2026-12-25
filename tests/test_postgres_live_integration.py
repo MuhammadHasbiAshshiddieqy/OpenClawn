@@ -81,6 +81,18 @@ async def test_postgres_live_migrations_crud_and_stores() -> None:
         skills = await decay.get_active_skills("testing")
         assert any(s["skill_name"] == "pg_live_skill" for s in skills)
     finally:
+        for stmt, params in (
+            ("DELETE FROM chat_sessions WHERE session_id=?", ("pg-sess-1",)),
+            ("DELETE FROM autopilots WHERE name=?", ("pg-ci-ap",)),
+            (
+                "DELETE FROM skills WHERE tenant_id=? AND skill_name=?",
+                ("pg-ci-tenant", "pg_live_skill"),
+            ),
+        ):
+            try:
+                await db.execute(stmt, params)
+            except Exception:  # noqa: BLE001 — best-effort CI cleanup
+                pass
         await db.close()
 
 

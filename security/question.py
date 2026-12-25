@@ -94,7 +94,7 @@ class QuestionGate:
             )
         return resolved
 
-    def resolve_by_session(
+    def resolve_by_session_local(
         self,
         session_id: str,
         answer: str,
@@ -103,7 +103,7 @@ class QuestionGate:
         owner_user_id: str | None = None,
         strict_ownership: bool = False,
     ) -> bool:
-        """Resolve pertanyaan pending TERTUA untuk sebuah session dalam tenant/owner yang cocok."""
+        """Resolve oldest pending question for a session in local memory only."""
         tid = current_tenant_id(tenant_id)
         for p in self._pending.values():
             if p.session_id != session_id or p.future.done():
@@ -122,6 +122,36 @@ class QuestionGate:
             p.future.set_result(answer)
             return True
         return False
+
+    def resolve_by_session(
+        self,
+        session_id: str,
+        answer: str,
+        *,
+        tenant_id: str | None = None,
+        owner_user_id: str | None = None,
+        strict_ownership: bool = False,
+    ) -> bool:
+        """Resolve pertanyaan pending TERTUA untuk sebuah session (relay lintas worker PG)."""
+        resolved = self.resolve_by_session_local(
+            session_id,
+            answer,
+            tenant_id=tenant_id,
+            owner_user_id=owner_user_id,
+            strict_ownership=strict_ownership,
+        )
+        if not resolved and self._coordinator is not None:
+            self._coordinator.publish_nowait(
+                "question_resolved_session",
+                {
+                    "session_id": session_id,
+                    "answer": answer,
+                    "tenant_id": current_tenant_id(tenant_id),
+                    "owner_user_id": owner_user_id,
+                    "strict_ownership": bool(strict_ownership),
+                },
+            )
+        return resolved
 
     def pending_list(
         self,

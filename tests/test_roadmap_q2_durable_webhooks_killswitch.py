@@ -7,8 +7,8 @@ import os
 from pathlib import Path
 from unittest.mock import patch
 
+import httpx
 import pytest
-from fastapi.testclient import TestClient
 
 from core.agent_loop import AgentConfig, AgentLoop
 from core.checkpoint import RunCheckpointer, make_idempotency_key
@@ -157,31 +157,32 @@ async def test_webhook_trigger_endpoint_fail_closed_and_runs_autopilot(q2_env):
             patch.object(wm, "CONFIG", cfg),
             patch.object(wm, "AgentLoop", _FakeAgent),
         ):
-            client = TestClient(wm.app, base_url="http://localhost")
-            assert client.get("/triggers").status_code == 200
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=wm.app), base_url="http://localhost"
+            ) as client:
+                assert (await client.get("/triggers")).status_code == 200
 
-            body = json.dumps({"title": "Security fix"}).encode()
-            # Missing signature -> 401
-            assert client.post("/hooks/gh-pr", content=body).status_code == 401
-            # Bad signature -> 401
-            assert (
-                client.post(
+                body = json.dumps({"title": "Security fix"}).encode()
+                # Missing signature -> 401
+                assert (await client.post("/hooks/gh-pr", content=body)).status_code == 401
+                # Bad signature -> 401
+                assert (
+                    await client.post(
+                        "/hooks/gh-pr",
+                        content=body,
+                        headers={"X-Hub-Signature-256": "sha256=wrong"},
+                    )
+                ).status_code == 401
+                # Valid signature -> 200 and autopilot=True
+                sig = "sha256=" + hmac.new(b"topsecret123", body, hashlib.sha256).hexdigest()
+                ok = await client.post(
                     "/hooks/gh-pr",
                     content=body,
-                    headers={"X-Hub-Signature-256": "sha256=wrong"},
-                ).status_code
-                == 401
-            )
-            # Valid signature -> 200 and autopilot=True
-            sig = "sha256=" + hmac.new(b"topsecret123", body, hashlib.sha256).hexdigest()
-            ok = client.post(
-                "/hooks/gh-pr",
-                content=body,
-                headers={"X-Hub-Signature-256": sig, "X-GitHub-Event": "pull_request"},
-            )
-            assert ok.status_code == 200
-            assert ok.json()["ok"] is True
-            assert captured_autopilot == [True]
+                    headers={"X-Hub-Signature-256": sig, "X-GitHub-Event": "pull_request"},
+                )
+                assert ok.status_code == 200
+                assert ok.json()["ok"] is True
+                assert captured_autopilot == [True]
     finally:
         os.environ.pop("OPENCLAWN_ENCRYPTION_KEY", None)
 
@@ -204,8 +205,10 @@ async def test_global_kill_switch_blocks_new_and_aborts_active_runs(q2_env):
     import web.main as wm
 
     with patch.object(wm, "db", db), patch.object(wm, "CONFIG", cfg):
-        client = TestClient(wm.app, base_url="http://localhost")
-        st = client.get("/control/status")
-        assert st.status_code == 200 and st.json()["kill_switch"] is True
-        off = client.post("/control/kill-switch", json={"enabled": False})
-        assert off.status_code == 200 and off.json()["kill_switch"] is False
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=wm.app), base_url="http://localhost"
+        ) as client:
+            st = await client.get("/control/status")
+            assert st.status_code == 200 and st.json()["kill_switch"] is True
+            off = await client.post("/control/kill-switch", json={"enabled": False})
+            assert off.status_code == 200 and off.json()["kill_switch"] is False

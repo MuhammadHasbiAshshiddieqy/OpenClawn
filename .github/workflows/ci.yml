@@ -127,7 +127,7 @@ jobs:
       - name: Install Playwright Chromium
         run: |
           uv pip install playwright
-          uv run playwright install --with-deps chromium
+          uv run --no-sync playwright install --with-deps chromium
 
       - name: Playwright browser E2E smoke test
-        run: uv run pytest tests/e2e/test_browser_playwright.py -q
+        run: uv run --no-sync pytest tests/e2e/test_browser_playwright.py -q

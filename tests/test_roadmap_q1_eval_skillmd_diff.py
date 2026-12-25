@@ -3,8 +3,8 @@
 from pathlib import Path
 from unittest.mock import patch
 
+import httpx
 import pytest
-from fastapi.testclient import TestClient
 
 from core.cli import main as cli_main
 from core.skill_pack import SkillPack, _parse_pack
@@ -171,12 +171,16 @@ async def test_evals_web_routes(tmp_path: Path):
     test_db = DatabaseManager(cfg)
     await test_db.run_migration("migrations/001_initial.sql")
     with patch.object(wm, "db", test_db), patch.object(wm, "CONFIG", cfg):
-        client = TestClient(wm.app, base_url="http://localhost")
-        assert client.get("/evals").status_code == 200
-        run_resp = client.post("/evals/run", json={}, headers={"Accept": "application/json"})
-        assert run_resp.status_code == 200
-        assert run_resp.json()["ok"] is True
-        runs_resp = client.get("/evals/runs")
-        assert runs_resp.status_code == 200
-        assert len(runs_resp.json()["runs"]) == 1
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=wm.app), base_url="http://localhost"
+        ) as client:
+            assert (await client.get("/evals")).status_code == 200
+            run_resp = await client.post(
+                "/evals/run", json={}, headers={"Accept": "application/json"}
+            )
+            assert run_resp.status_code == 200
+            assert run_resp.json()["ok"] is True
+            runs_resp = await client.get("/evals/runs")
+            assert runs_resp.status_code == 200
+            assert len(runs_resp.json()["runs"]) == 1
     await test_db.close()

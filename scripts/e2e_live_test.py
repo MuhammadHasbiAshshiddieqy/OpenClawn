@@ -22,6 +22,7 @@ import tempfile
 import threading
 import time
 import tomllib
+import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -582,6 +583,13 @@ async def run_scenario_b(tmp_dir: str) -> None:
                 ok_json = await client.post(route, json=payload, headers={"X-CSRF-Token": csrf})
                 assert ok_json.status_code == 200, f"{route} rejected valid X-CSRF-Token"
 
+            # Restore default English locale for shared PostgreSQL DB runs
+            await client.post(
+                "/settings",
+                data={"csrf_token": csrf, "ui_locale": "en"},
+                follow_redirects=False,
+            )
+
             # 5. Bearer-gated metrics endpoints
             for mroute in ("/metrics/otel", "/metrics/prometheus"):
                 unauth_m = await client.get(mroute)
@@ -882,7 +890,9 @@ async def run_scenario_c(tmp_dir: str) -> None:
             assert health["ok"] is True and health["ollama"] == "up", f"health={health}"
 
             # 2. Single-agent SSE + evidence + feedback + session history CRUD
-            sid1 = "e2e-sse-session-1"
+            run_sfx = uuid.uuid4().hex[:8]
+            sid1 = f"e2e-sse-session-{run_sfx}"
+            a2a_task_id = f"e2e-a2a-task-{run_sfx}"
             evs1 = await _consume_sse(
                 client,
                 "/chat/stream",
@@ -1014,7 +1024,7 @@ async def run_scenario_c(tmp_dir: str) -> None:
                     "id": 7,
                     "method": "tasks/send",
                     "params": {
-                        "id": "e2e-a2a-task-1",
+                        "id": a2a_task_id,
                         "role": "dev",
                         "message": {"parts": [{"type": "text", "text": "Ping A2A"}]},
                     },
@@ -1026,7 +1036,7 @@ async def run_scenario_c(tmp_dir: str) -> None:
             art_text = rpc_task["artifacts"][0]["parts"][0]["text"]
             assert "mock Ollama" in art_text
             get_a2a = await client.get(
-                "/a2a/tasks/e2e-a2a-task-1",
+                f"/a2a/tasks/{a2a_task_id}",
                 headers={"Authorization": "Bearer e2e-a2a-tok"},
             )
             assert get_a2a.status_code == 200

@@ -135,6 +135,10 @@ async def tools_create(request: Request):
         timeout_sec=timeout_sec,
         requires_approval=req_approval,
     )
+    if res.get("ok"):
+        pg_coord = getattr(m, "pg_coordinator", None)
+        if pg_coord is not None:
+            pg_coord.publish_nowait("tools_reload", {"kind": "custom"})
     if want_json:
         return JSONResponse(res, status_code=200 if res.get("ok") else 400)
     if not res.get("ok"):
@@ -176,6 +180,10 @@ async def tools_update(request: Request, tool_id: int):
         timeout_sec=timeout_sec,
         requires_approval=req_approval,
     )
+    if res.get("ok"):
+        pg_coord = getattr(m, "pg_coordinator", None)
+        if pg_coord is not None:
+            pg_coord.publish_nowait("tools_reload", {"kind": "custom"})
     if want_json:
         return JSONResponse(res, status_code=200 if res.get("ok") else 400)
     if not res.get("ok"):
@@ -190,6 +198,9 @@ async def tools_toggle(request: Request, tool_id: int):
     form = await request.form()
     enabled = str(form.get("enabled") or "") == "1"
     await CustomToolRegistry(m.db).set_enabled(tool_id, enabled)
+    pg_coord = getattr(m, "pg_coordinator", None)
+    if pg_coord is not None:
+        pg_coord.publish_nowait("tools_reload", {"kind": "custom"})
     if "application/json" in (request.headers.get("accept") or ""):
         return JSONResponse({"ok": True, "enabled": enabled})
     return RedirectResponse(url="/tools?msg=toggled", status_code=303)
@@ -200,6 +211,9 @@ async def tools_delete(request: Request, tool_id: int):
     m = get_main()
     m._require_role(request, "admin")
     await CustomToolRegistry(m.db).delete_tool(tool_id)
+    pg_coord = getattr(m, "pg_coordinator", None)
+    if pg_coord is not None:
+        pg_coord.publish_nowait("tools_reload", {"kind": "custom"})
     if "application/json" in (request.headers.get("accept") or ""):
         return JSONResponse({"ok": True})
     return RedirectResponse(url="/tools?msg=deleted", status_code=303)

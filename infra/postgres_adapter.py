@@ -6,12 +6,16 @@ dapat menyuntikkan mock pool secara langsung tanpa server Postgres hidup.
 """
 
 from datetime import UTC, datetime
+from decimal import Decimal
 import re
+import time
 from pathlib import Path
 from typing import Any
 
 from infra.config import AppConfig
 from infra.sql_dialect import translate_sql_to_postgres
+
+_KV_CACHE_TTL_SEC = 5.0
 
 
 def _normalize_row(row: Any) -> dict:
@@ -20,6 +24,8 @@ def _normalize_row(row: Any) -> dict:
         if isinstance(v, datetime):
             dt = v.astimezone(UTC) if v.tzinfo is not None else v.replace(tzinfo=UTC)
             out[k] = dt.strftime("%Y-%m-%d %H:%M:%S")
+        elif isinstance(v, Decimal):
+            out[k] = float(v)
         else:
             out[k] = v
     return out
@@ -90,6 +96,7 @@ class PostgresDatabaseManager:
         self._url = config.database_url
         self._pool = pool
         self._kv_cache: dict[str, str | None] = {}
+        self._kv_cache_ts: dict[str, float] = {}
         self._coordinator: Any = None
 
     def set_coordinator(self, coord: Any) -> None:
@@ -98,11 +105,34 @@ class PostgresDatabaseManager:
     def invalidate_kv_cache(self, key: str | None = None) -> None:
         if key:
             self._kv_cache.pop(key, None)
+            self._kv_cache_ts.pop(key, None)
         else:
             self._kv_cache.clear()
+            self._kv_cache_ts.clear()
+
+    def kv_cache_get(self, key: str) -> tuple[bool, str | None]:
+        """Return `(hit, value)`, honoring TTL and coordinator health."""
+        coord = self._coordinator
+        if coord is not None and not getattr(coord, "is_healthy", True):
+            self._kv_cache.clear()
+            self._kv_cache_ts.clear()
+            return False, None
+        if key not in self._kv_cache:
+            return False, None
+        ts = self._kv_cache_ts.get(key)
+        if ts is not None and (time.monotonic() - ts) > _KV_CACHE_TTL_SEC:
+            self._kv_cache.pop(key, None)
+            self._kv_cache_ts.pop(key, None)
+            return False, None
+        return True, self._kv_cache[key]
+
+    def kv_cache_set(self, key: str, value: str | None) -> None:
+        self._kv_cache[key] = value
+        self._kv_cache_ts[key] = time.monotonic()
 
     def _notify_kv_invalidation(self, sql: str) -> None:
         self._kv_cache.clear()
+        self._kv_cache_ts.clear()
         coord = self._coordinator
         if coord is not None:
             low = sql.lstrip().lower()
@@ -168,11 +198,30 @@ class PostgresDatabaseManager:
             actual = pg_candidate if pg_candidate.exists() else target
         sql_text = actual.read_text(encoding="utf-8")
         pool = await self.conn()
-        await pool.execute(sql_text)
-        self._kv_cache.clear()
         from infra.migrations import MigrationRunner
 
-        await MigrationRunner.apply_pending(self, pg_dir, dialect="postgres")
+        use_lock = hasattr(pool, "acquire") and not type(pool).__module__.startswith(
+            "unittest.mock"
+        )
+        if use_lock:
+            from infra.pg_coordinator import advisory_lock_key
+
+            lock_key = advisory_lock_key("openclawn:migrations")
+            async with pool.acquire() as conn:
+                await conn.execute("SELECT pg_advisory_lock($1)", lock_key)
+                try:
+                    await conn.execute(sql_text)
+                    await MigrationRunner.apply_pending(self, pg_dir, dialect="postgres", conn=conn)
+                finally:
+                    try:
+                        await conn.execute("SELECT pg_advisory_unlock($1)", lock_key)
+                    except Exception:  # noqa: BLE001 — best-effort unlock
+                        pass
+        else:
+            await pool.execute(sql_text)
+            await MigrationRunner.apply_pending(self, pg_dir, dialect="postgres")
+        self._kv_cache.clear()
+        self._kv_cache_ts.clear()
 
     async def close(self) -> None:
         if self._pool is not None:

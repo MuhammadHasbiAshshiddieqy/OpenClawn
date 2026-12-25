@@ -13,7 +13,7 @@ import sys
 import threading
 import time
 import urllib.request
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
@@ -64,7 +64,9 @@ class _MockOllamaHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "application/x-ndjson")
         self.end_headers()
 
-        if "write_probe" in last_user and not has_tool_result:
+        if "judul" in last_user.lower() or "title" in last_user.lower():
+            reply = "Mock Title"
+        elif "write_probe" in last_user and not has_tool_result:
             frame = {
                 "message": {
                     "role": "assistant",
@@ -119,7 +121,7 @@ def test_browser_smoke_chat_approval_sessions_and_palette(tmp_path: Path) -> Non
     ws_dir.mkdir()
     db_file = tmp_path / "pw_test.db"
 
-    ollama = HTTPServer(("127.0.0.1", ollama_port), _MockOllamaHandler)
+    ollama = ThreadingHTTPServer(("127.0.0.1", ollama_port), _MockOllamaHandler)
     t = threading.Thread(target=ollama.serve_forever, daemon=True)
     t.start()
 
@@ -130,6 +132,12 @@ def test_browser_smoke_chat_approval_sessions_and_palette(tmp_path: Path) -> Non
         "OLLAMA_BASE": f"http://127.0.0.1:{ollama_port}",
         "OPENCLAWN_AUTH_TOKEN": "",
         "OPENCLAWN_SEED_STARTER_SKILLS": "0",
+        "OPENCLAWN_DATABASE_URL": "",
+        "OPENCLAWN_OIDC_ISSUER": "",
+        "OPENCLAWN_OIDC_CLIENT_ID": "",
+        "OPENCLAWN_OIDC_CLIENT_SECRET": "",
+        "ANTHROPIC_API_KEY": "",
+        "GOOGLE_API_KEY": "",
     }
     proc = subprocess.Popen(
         [
@@ -161,14 +169,19 @@ def test_browser_smoke_chat_approval_sessions_and_palette(tmp_path: Path) -> Non
             )
             page.on("pageerror", lambda e: page_errors.append(str(e)))
 
-            page.goto(base_url, wait_until="networkidle")
-            assert page.locator("#prompt, textarea").first.is_visible()
+            page.goto(base_url, wait_until="domcontentloaded")
+            composer = page.locator("textarea").first
+            composer.wait_for(state="visible", timeout=15000)
+            page.wait_for_function("() => typeof sendMessage === 'function'", timeout=15000)
+
+            chat_box = page.locator("#chat-box")
+            stop_btn = page.locator("#stop-btn")
 
             # 1. Chat SSE streaming
-            composer = page.locator("textarea").first
             composer.fill("Hi mock")
             composer.press("Enter")
-            page.get_by_text("Hello from mock Ollama!").wait_for(timeout=15000)
+            chat_box.get_by_text("Hello from mock Ollama!").wait_for(timeout=15000)
+            stop_btn.wait_for(state="hidden", timeout=15000)
 
             # 2. Inline HITL approval card
             composer.fill("Please run write_probe")
@@ -176,7 +189,8 @@ def test_browser_smoke_chat_approval_sessions_and_palette(tmp_path: Path) -> Non
             approve_btn = page.locator(".btn-approve").first
             approve_btn.wait_for(timeout=15000)
             approve_btn.click()
-            page.get_by_text("Playwright tool approved!").wait_for(timeout=15000)
+            chat_box.get_by_text("Playwright tool approved!").wait_for(timeout=15000)
+            stop_btn.wait_for(state="hidden", timeout=15000)
 
             # 3. Command Palette (Ctrl+K / Cmd+K)
             page.keyboard.press("Control+k")

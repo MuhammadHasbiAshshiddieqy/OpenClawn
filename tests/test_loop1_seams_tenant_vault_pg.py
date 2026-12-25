@@ -7,9 +7,9 @@ from __future__ import annotations
 import dataclasses
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
 import pytest
 from cryptography.fernet import Fernet
-from fastapi.testclient import TestClient
 
 import web.main as wm
 from core.activity import ActivityTimeline
@@ -90,41 +90,50 @@ async def test_sse_chat_stream_preserves_tenant_id_in_generator_and_agent_loop(d
     monkeypatch.setattr(wm, "AgentLoop", _FakeAgent)
     alpha_cookies, alpha_headers = _auth_for_user(cfg.session_secret, 10)
     beta_cookies, beta_headers = _auth_for_user(cfg.session_secret, 20)
-    client_alpha = TestClient(wm.app, base_url="http://localhost", cookies=alpha_cookies)
-    client_beta = TestClient(wm.app, base_url="http://localhost", cookies=beta_cookies)
-    resp = client_alpha.post(
-        "/chat/stream",
-        data={"message": "hello", "role": "pm", "session_id": "sess-alpha-1"},
-        headers=alpha_headers,
-    )
-    assert resp.status_code == 200
-    assert seen["cfg_tenant"] == "tenant-alpha"
-    assert seen["run_ctx_tenant"] == "tenant-alpha"
+    async with (
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=wm.app),
+            base_url="http://localhost",
+            cookies=alpha_cookies,
+        ) as client_alpha,
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=wm.app),
+            base_url="http://localhost",
+            cookies=beta_cookies,
+        ) as client_beta,
+    ):
+        resp = await client_alpha.post(
+            "/chat/stream",
+            data={"message": "hello", "role": "pm", "session_id": "sess-alpha-1"},
+            headers=alpha_headers,
+        )
+        assert resp.status_code == 200
+        assert seen["cfg_tenant"] == "tenant-alpha"
+        assert seen["run_ctx_tenant"] == "tenant-alpha"
 
-    row = await db.fetchone(
-        "SELECT tenant_id FROM chat_sessions WHERE session_id=?", ("sess-alpha-1",)
-    )
-    assert row is not None and row["tenant_id"] == "tenant-alpha"
+        row = await db.fetchone(
+            "SELECT tenant_id FROM chat_sessions WHERE session_id=?", ("sess-alpha-1",)
+        )
+        assert row is not None and row["tenant_id"] == "tenant-alpha"
 
-    # Cross-tenant access to tenant-alpha's session must be blocked (403).
-    assert client_beta.get("/chat-sessions/sess-alpha-1/turns").status_code == 403
-    assert (
-        client_beta.delete("/chat-sessions/sess-alpha-1", headers=beta_headers).status_code == 403
-    )
-    resp_cross = client_beta.post(
-        "/chat/stream",
-        data={"message": "hijack", "role": "pm", "session_id": "sess-alpha-1"},
-        headers=beta_headers,
-    )
-    assert resp_cross.status_code == 403
-    assert (
-        client_beta.post(
-            "/answer",
-            data={"session_id": "sess-alpha-1", "answer": "hi"},
+        # Cross-tenant access to tenant-alpha's session must be blocked (403).
+        assert (await client_beta.get("/chat-sessions/sess-alpha-1/turns")).status_code == 403
+        assert (
+            await client_beta.delete("/chat-sessions/sess-alpha-1", headers=beta_headers)
+        ).status_code == 403
+        resp_cross = await client_beta.post(
+            "/chat/stream",
+            data={"message": "hijack", "role": "pm", "session_id": "sess-alpha-1"},
             headers=beta_headers,
-        ).status_code
-        == 403
-    )
+        )
+        assert resp_cross.status_code == 403
+        assert (
+            await client_beta.post(
+                "/answer",
+                data={"session_id": "sess-alpha-1", "answer": "hi"},
+                headers=beta_headers,
+            )
+        ).status_code == 403
 
 
 @pytest.mark.asyncio
@@ -201,32 +210,39 @@ async def test_approvals_skills_metrics_and_analytics_tenant_isolation(db, monke
     # HTTP checks for tenant-b trying to read tenant-a records.
     cookies_a, headers_a = _auth_for_user(cfg.session_secret, 30)
     cookies_b, headers_b = _auth_for_user(cfg.session_secret, 40)
-    client_a = TestClient(wm.app, base_url="http://localhost", cookies=cookies_a)
-    client_b = TestClient(wm.app, base_url="http://localhost", cookies=cookies_b)
-
-    assert client_a.get("/approval/ap-a").status_code == 200
-    assert client_b.get("/approval/ap-a").status_code == 404
-    assert client_b.get("/approvals/summary").json()["proposals"] == 1
-    assert client_a.get(f"/skills/{sk_a['id']}").status_code == 200
-    assert client_b.get(f"/skills/{sk_a['id']}").status_code == 404
-    assert client_a.get(f"/evidence/{ev_a['id']}").status_code == 200
-    assert client_b.get(f"/evidence/{ev_a['id']}").status_code == 404
-    assert (
-        client_b.post(
-            f"/feedback/{ev_a['id']}",
-            data={"rating": "5"},
-            headers=headers_b,
-        ).status_code
-        == 404
-    )
-    assert (
-        client_a.post(
-            f"/feedback/{ev_a['id']}",
-            data={"rating": "5"},
-            headers=headers_a,
-        ).status_code
-        == 200
-    )
+    async with (
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=wm.app),
+            base_url="http://localhost",
+            cookies=cookies_a,
+        ) as client_a,
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=wm.app),
+            base_url="http://localhost",
+            cookies=cookies_b,
+        ) as client_b,
+    ):
+        assert (await client_a.get("/approval/ap-a")).status_code == 200
+        assert (await client_b.get("/approval/ap-a")).status_code == 404
+        assert (await client_b.get("/approvals/summary")).json()["proposals"] == 1
+        assert (await client_a.get(f"/skills/{sk_a['id']}")).status_code == 200
+        assert (await client_b.get(f"/skills/{sk_a['id']}")).status_code == 404
+        assert (await client_a.get(f"/evidence/{ev_a['id']}")).status_code == 200
+        assert (await client_b.get(f"/evidence/{ev_a['id']}")).status_code == 404
+        assert (
+            await client_b.post(
+                f"/feedback/{ev_a['id']}",
+                data={"rating": "5"},
+                headers=headers_b,
+            )
+        ).status_code == 404
+        assert (
+            await client_a.post(
+                f"/feedback/{ev_a['id']}",
+                data={"rating": "5"},
+                headers=headers_a,
+            )
+        ).status_code == 200
 
     # SkillPack export & import scoping.
     pack_a = await SkillPack(db, cfg).export_skills(role="dev", tenant_id="tenant-a")
@@ -354,12 +370,16 @@ async def test_bots_router_passes_db_to_vault_and_llm(db, monkeypatch):
 
     monkeypatch.setattr("web.routers.bots.generate_bot_from_prompt", _fake_gen)
     cookies, headers = _auth_for_user(wm.CONFIG.session_secret, 1)
-    client = TestClient(wm.app, base_url="http://localhost", cookies=cookies)
-    resp = client.post(
-        "/bots/generate",
-        json={"prompt": "make a helper bot", "use_llm": True},
-        headers=headers,
-    )
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=wm.app),
+        base_url="http://localhost",
+        cookies=cookies,
+    ) as client:
+        resp = await client.post(
+            "/bots/generate",
+            json={"prompt": "make a helper bot", "use_llm": True},
+            headers=headers,
+        )
     assert resp.status_code == 200
     assert seen["vault_db"] is db
     assert seen["llm_db"] is db

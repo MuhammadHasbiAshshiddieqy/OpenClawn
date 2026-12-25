@@ -14,12 +14,20 @@ import asyncio
 import re
 import shlex
 
+import infra.config as _infra_cfg
 from infra.config import CONFIG
 from infra.sandbox_image import CURRENT_SANDBOX_IMAGE, SessionSandboxImageStore
 from infra.tenant import current_tenant_id
 from infra.workspace import WorkspaceViolation, resolve_in_current_workspace
 from tools.base import Tool
 from tools.sandbox import SANDBOX_BUILD_TIMEOUT_SEC, DockerSandbox, SandboxUnavailable
+
+_INITIAL_CONFIG = CONFIG
+
+
+def _effective_config():
+    return CONFIG if CONFIG is not _INITIAL_CONFIG else _infra_cfg.CONFIG
+
 
 MAX_REQUIREMENTS_BYTES = 20_000
 MAX_REQUIREMENTS_LINES = 200
@@ -42,10 +50,17 @@ _HASH_OPT = re.compile(r"\s+--hash=sha(256|384|512):[0-9a-fA-F]+")
 _STRICT_HASH_TOKEN = re.compile(r"^--hash=sha(256|384|512):[0-9a-fA-F]+$")
 
 
+_COMMENT_RE = re.compile(r"(?:^|\s+)#.*$")
+
+
+def _strip_comment(line: str) -> str:
+    return _COMMENT_RE.sub("", line).strip()
+
+
 def _requirement_line_ok(line: str) -> bool:
-    if "\\" in line or "\x00" in line:
+    if "\\" in line or "\x00" in line or "$" in line:
         return False
-    body = line.split(" #", 1)[0].strip()
+    body = _strip_comment(line)
     try:
         tokens = shlex.split(body)
     except ValueError:
@@ -74,7 +89,7 @@ def _requirement_line_ok(line: str) -> bool:
 
 
 def _extract_package_name(line: str) -> str:
-    body = line.split(" #", 1)[0].strip()
+    body = _strip_comment(line)
     body = _HASH_OPT.sub("", " " + body).strip()
     spec, _, _ = body.partition(";")
     spec = spec.strip()
@@ -105,9 +120,12 @@ def _validate_requirements(content: str, *, allowlist: tuple[str, ...] | None = 
         return f"requirements.txt melebihi {MAX_REQUIREMENTS_LINES} baris"
     eff_allowlist = {
         re.sub(r"[-_.]+", "-", p.strip()).lower()
-        for p in (allowlist if allowlist is not None else CONFIG.sandbox_build_allowlist)
+        for p in (
+            allowlist if allowlist is not None else _effective_config().sandbox_build_allowlist
+        )
         if p.strip()
     }
+    valid_count = 0
     for line in lines:
         stripped = line.strip()
         if not stripped or stripped.startswith("#"):
@@ -117,12 +135,15 @@ def _validate_requirements(content: str, *, allowlist: tuple[str, ...] | None = 
         if not _requirement_line_ok(stripped):
             return (
                 f"baris ditolak: '{stripped}' — hanya paket index by nama/versi "
-                "(tanpa URL, VCS, path lokal, atau opsi pip selain --hash)"
+                "(tanpa URL, VCS, path lokal, variabel $, atau opsi pip selain --hash)"
             )
         if eff_allowlist:
             pkg = _extract_package_name(stripped)
             if pkg not in eff_allowlist:
                 return f"paket '{pkg}' tidak ada dalam OPENCLAWN_SANDBOX_BUILD_ALLOWLIST"
+        valid_count += 1
+    if valid_count == 0:
+        return "requirements.txt kosong — tidak ada paket valid untuk dibangun"
     return None
 
 
@@ -145,7 +166,7 @@ class BuildSandboxImageTool(Tool):
         path = (input_data.get("path") or "requirements.txt").strip()
         session_id = input_data.get("_session_id")
         try:
-            safe = resolve_in_current_workspace(path, CONFIG.workspace_root)
+            safe = resolve_in_current_workspace(path, _effective_config().workspace_root)
         except WorkspaceViolation as e:
             return {"error": str(e)}
         try:

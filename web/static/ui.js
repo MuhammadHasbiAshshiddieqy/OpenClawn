@@ -42,6 +42,8 @@
     }
     document.addEventListener('keydown', function (e) {
         if (e.key === 'Escape' && document.body.classList.contains('sidebar-open')) {
+            e.stopImmediatePropagation();
+            e.stopPropagation();
             setDrawerOpen(false);
         }
     });
@@ -537,7 +539,7 @@
             if (e.key === 'ArrowDown') { e.preventDefault(); moveCmdSelection(1); }
             else if (e.key === 'ArrowUp') { e.preventDefault(); moveCmdSelection(-1); }
             else if (e.key === 'Enter') { e.preventDefault(); runCommand(cmdIdx); }
-            else if (e.key === 'Escape') { e.preventDefault(); closeCmdPalette(); }
+            else if (e.key === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); e.stopPropagation(); closeCmdPalette(); }
         });
     }
     document.addEventListener('keydown', function (e) {
@@ -557,8 +559,8 @@
                 setDesktopCollapsed(!document.body.classList.contains('sidebar-collapsed'));
             }
         } else if (e.key === 'Escape') {
-            if (confirmModal && !confirmModal.hidden) closeConfirm();
-            else if (cmdOverlay && !cmdOverlay.hidden) closeCmdPalette();
+            if (confirmModal && !confirmModal.hidden) { e.stopImmediatePropagation(); e.stopPropagation(); closeConfirm(); }
+            else if (cmdOverlay && !cmdOverlay.hidden) { e.stopImmediatePropagation(); e.stopPropagation(); closeCmdPalette(); }
         }
     });
 })();

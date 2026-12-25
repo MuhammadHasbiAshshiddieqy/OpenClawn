@@ -111,9 +111,14 @@ class RuntimeControl:
             run.abort_event.set()
             run.pause_event.set()
             status = "aborted"
-        RUNTIME_EVENTS.publish_local_nowait(
+        RUNTIME_EVENTS.publish_nowait(
             "run_changed",
-            {"run_id": run_id, "role": run.role, "status": status},
+            {
+                "run_id": run_id,
+                "role": run.role,
+                "status": status,
+                "owner_user_id": run.user_id,
+            },
             tenant_id=run.tenant_id,
         )
         return True
@@ -125,20 +130,20 @@ class RuntimeControl:
 
     async def is_kill_switch_active(self, db: DatabaseManager | None = None) -> bool:
         if db is not None:
-            cache = getattr(db, "_kv_cache", None)
-            if cache is not None and KILL_SWITCH_SETTING_KEY in cache:
-                cached = cache[KILL_SWITCH_SETTING_KEY]
-                if cached is not None:
-                    self._kill_switch = str(cached or "") == "1"
-                return self._kill_switch
+            if hasattr(db, "kv_cache_get"):
+                hit, cached = db.kv_cache_get(KILL_SWITCH_SETTING_KEY)
+                if hit:
+                    if cached is not None:
+                        self._kill_switch = str(cached or "") == "1"
+                    return self._kill_switch
             try:
                 row = await db.fetchone(
                     "SELECT value FROM app_settings WHERE key=?",
                     (KILL_SWITCH_SETTING_KEY,),
                 )
                 val = row.get("value") if row is not None else None
-                if cache is not None:
-                    cache[KILL_SWITCH_SETTING_KEY] = val
+                if hasattr(db, "kv_cache_set"):
+                    db.kv_cache_set(KILL_SWITCH_SETTING_KEY, val)
                 if val is not None:
                     self._kill_switch = str(val or "") == "1"
             except Exception as exc:  # noqa: BLE001 — fall back to in-memory flag
@@ -167,15 +172,22 @@ class RuntimeControl:
                     run.pause_event.set()
                     aborted += 1
         log.warning("runtime_kill_switch_changed", active=self._kill_switch, aborted_runs=aborted)
-        RUNTIME_EVENTS.publish_nowait(
-            "kill_switch_changed",
-            {"active": self._kill_switch},
-            tenant_id="*",
-        )
         if self._coordinator is not None:
+            # Relay kill_switch_changed once via runtime_control (no duplicate sse_event)
+            RUNTIME_EVENTS.publish_local_nowait(
+                "kill_switch_changed",
+                {"active": self._kill_switch},
+                tenant_id="*",
+            )
             self._coordinator.publish_nowait(
                 "runtime_control",
                 {"action": "kill_switch", "active": self._kill_switch},
+            )
+        else:
+            RUNTIME_EVENTS.publish_nowait(
+                "kill_switch_changed",
+                {"active": self._kill_switch},
+                tenant_id="*",
             )
         if db is not None:
             dispatch_event_background(

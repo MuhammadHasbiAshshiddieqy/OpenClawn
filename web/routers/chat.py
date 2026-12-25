@@ -559,6 +559,26 @@ async def converse_interject(request: Request):
     message = (form.get("message") or "").strip()
     control = m._conversations.get(session_id)
     if not control or not message:
+        pg_coord = getattr(m, "pg_coordinator", None)
+        if (
+            pg_coord is not None
+            and getattr(pg_coord, "is_healthy", False)
+            and session_id
+            and message
+        ):
+            cur_user = getattr(request.state, "user", None)
+            pg_coord.publish_nowait(
+                "conversation_control",
+                {
+                    "action": "interject",
+                    "session_id": session_id,
+                    "message": message,
+                    "tenant_id": _req_tenant(request),
+                    "owner_user_id": (str(cur_user.id) if cur_user is not None else None),
+                    "is_admin": m._session_owner_filter(request) is None,
+                },
+            )
+            return {"ok": True, "relayed": True}
         return {"ok": False, "error": "sesi tidak aktif atau pesan kosong"}
     if (m._conversation_tenants.get(session_id) or "default") != _req_tenant(request):
         return JSONResponse({"ok": False, "error": "forbidden"}, status_code=403)
@@ -576,6 +596,20 @@ async def converse_stop(request: Request):
     session_id = (form.get("session_id") or "").strip()
     control = m._conversations.get(session_id)
     if not control:
+        pg_coord = getattr(m, "pg_coordinator", None)
+        if pg_coord is not None and getattr(pg_coord, "is_healthy", False) and session_id:
+            cur_user = getattr(request.state, "user", None)
+            pg_coord.publish_nowait(
+                "conversation_control",
+                {
+                    "action": "stop",
+                    "session_id": session_id,
+                    "tenant_id": _req_tenant(request),
+                    "owner_user_id": (str(cur_user.id) if cur_user is not None else None),
+                    "is_admin": m._session_owner_filter(request) is None,
+                },
+            )
+            return {"ok": True, "relayed": True}
         return {"ok": False, "error": "sesi tidak aktif"}
     if (m._conversation_tenants.get(session_id) or "default") != _req_tenant(request):
         return JSONResponse({"ok": False, "error": "forbidden"}, status_code=403)
@@ -665,4 +699,8 @@ async def answer(request: Request):
         owner_user_id=m._session_owner_filter(request),
         strict_ownership=m.CONFIG.strict_ownership,
     )
+    if not resolved:
+        pg_coord = getattr(m, "pg_coordinator", None)
+        if pg_coord is not None and getattr(pg_coord, "is_healthy", False):
+            return {"ok": True, "relayed": True}
     return {"ok": resolved}

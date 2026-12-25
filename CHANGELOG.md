@@ -7,6 +7,37 @@ pre-release (`-alpha`) menjadi rilis stabil pertama.
 
 ## [Unreleased]
 
+## [1.1.1] - 2026-12-25
+
+### Summary — Wave 11 Deep Audit Hardening, Multi-Worker Durability, CI/E2E Fixes & UX Polish
+- **CI, Live PostgreSQL & Playwright E2E Fixes:**
+  - Mocked `sys.modules["asyncpg"] = None` in `test_postgres_adapter_raises_helpful_error_without_asyncpg` so `postgres-parity` CI passes with `--extra postgres`.
+  - Converted all 16 cross-event-loop `TestClient(...)` calls inside `async def` tests across 10 test files to `httpx.AsyncClient(ASGITransport)` to eliminate `aiosqlite` Linux CI deadlocks.
+  - Normalized PostgreSQL `Decimal` values to `float` in `infra/postgres_adapter.py::_normalize_row()`, cast `EXTRACT(EPOCH ...)::double precision` in `infra/sql_dialect.py`, and coerced `days_idle` to `float` in `web/routers/skills.py`.
+  - Fixed Playwright E2E (`ThreadingHTTPServer`, `domcontentloaded` wait instead of SSE-blocking `networkidle`, scoped assertions, mock title reply, clean env isolation) and added `--no-sync` in `.github/workflows/ci.yml`.
+  - Isolated `scripts/e2e_live_test.py` Scenario B/C state and added `finally:` cleanup in `tests/test_postgres_live_integration.py`.
+- **Database Schema, Constraints & Multi-Worker Coordination:**
+  - Added `background_jobs` table and partial unique webhook delivery index `uq_webhook_events_delivery` across both SQLite and PostgreSQL schemas (43/43 parity), plus forward migration `004_wave11_constraints_and_jobs.sql` (including idempotent PG PK/UNIQUE upgrades) wrapped in `conn.transaction()`.
+  - Hardened `PostgresCoordinator` with `is_healthy`, 20s keepalive supervisor loop, exponential reconnect backoff, reconnect hooks, strong-ref `_bg_tasks`, and `json.dumps(..., default=str)`.
+  - Wired `bg_runner.set_db(db)`, `question_resolved_session`, `tools_reload` (MCP + custom tools), authorized `conversation_control` (owner/tenant/admin check), and `on_reconnect` cache invalidation + kill-switch refresh in `web/main.py`.
+  - Hardened `ApprovalGate.request()` to fail closed when `_record_decision` returns `False`, and fixed duplicate peer `kill_switch_changed` SSE events.
+- **DB-Backed Async Jobs & Atomic Claims:**
+  - Upgraded `BackgroundTaskRunner` with `BackgroundQueueFull` (HTTP 503), `max_queued=100`, DB persistence, `get_async()`/`list_jobs_async()`, per-tenant pruning, 16 KB result bounding, `owner_user_id="__admin__"` on unowned SSE events, and `on_cancel` callbacks.
+  - Required admin role for unowned `/jobs` when `auth_active`, redacted webhook error details for non-admins, added atomic webhook delivery claims, atomic `task_graphs` async resume claiming (`409` on conflict), A2A global PK `409` + cancel cleanup, and PG advisory lock on checkpoint resume.
+- **Security & Runtime Hardening:**
+  - `tools/sandbox_image.py` & `tools/sandbox.py`: rejected `$` in requirements lines, stripped tab/whitespace comments via regex, rejected comment-only files, read `CONFIG` dynamically, passed build proxy keys without values in argv (values via `env=`), validated proxy URLs via `urlparse`, and redacted proxy/userinfo credentials from `log_tail`.
+  - `core/mcp_client.py` & `core/mcp_registry.py`: enforced strict env key regex & blocklist (`PATH`, `HOME`, `DOCKER_*`, `BASH_ENV`, `ENV`, `NODE_PATH`, `GCONV_PATH`), allowed `@sha256:` image digests, preserved host Docker env vars, switched to key-only `-e K`, added container resource limits (`--memory=256m`, `--cpus=1`, `--pids-limit=64`, `--ipc=none`, `--tmpfs`), and validated stdio configs before DB insert.
+  - `core/otlp_exporter.py`: tracked background export tasks in `_BG_TASKS`, pooled `httpx.AsyncClient` with `close_otlp_client()`, normalized W3C non-zero lowercase hex IDs, validated endpoint URLs & RFC 7230 headers (blocking `Content-Type` override), scrubbed URLs from logs, and moved payload/header build inside `try:`.
+  - `web/main.py` & `web/security_helpers.py`: bound `X-Request-ID` at middleware entry with `reset_contextvars`, applied `X-Request-ID` and security headers to all early 401/303/403/429 responses and 413 body-limit responses, and keyed `_CSS_BUNDLE_CACHE` by resolved directory.
+  - `core/turn_planner.py` & `core/agent_loop.py`: aligned and wired `apply_budget_downgrade` to `BudgetStatus`, switched `AgentLoop._run()` to `reset_contextvars`.
+  - `web/routers/openai_compat.py`: ensured non-streaming `run_stream.aclose()` in `finally:`.
+  - `security/process_hardening.py`: set explicit 64-bit `libc.prctl` `argtypes`/`restype`, added best-effort `RLIMIT_CORE=(0, 0)`, and logged warning in `lifespan` when Linux `pr_set_dumpable` fails.
+- **Frontend JS UX & CSRF Defense-in-Depth:**
+  - Switched session cleanly via `startNewChat()` when `/role` or `/prompt` changes `activeRole` in `chat.js`.
+  - Attached `X-CSRF-Token` header to all POST fetches in `chat.js` and `chat-approvals.js`.
+  - Cleared stale messages and updated role/session properly for empty sessions in `chat-history.js`.
+  - Added `stopImmediatePropagation()`/`stopPropagation()` on `Escape` handling for mobile drawer, command palette, and confirm modal in `ui.js`.
+
 ## [1.1.0] - 2026-12-25
 
 ### Summary — Multi-Worker Scaling, Forward Migrations, Async Jobs, Observability, Modularization & Enterprise Hardening (Wave 10)

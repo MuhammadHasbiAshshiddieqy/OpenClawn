@@ -363,6 +363,7 @@ async def chat_completions(request: Request):
     parts: list[str] = []
     tokens_in = 0
     tokens_out = 0
+    run_stream = None
     try:
         run_stream = agent.run(prompt, images=images) if images else agent.run(prompt)
         async for ev in run_stream:
@@ -385,6 +386,12 @@ async def chat_completions(request: Request):
     except Exception as exc:  # noqa: BLE001 — fail-safe JSON error
         log.error("openai_compat_failed", role=role, error=str(exc))
         return _openai_error(str(exc), 500, err_type="server_error", code="internal_error")
+    finally:
+        if run_stream is not None:
+            try:
+                await run_stream.aclose()
+            except BaseException:  # noqa: BLE001 — cleanup on abort/return
+                pass
 
     return {
         "id": completion_id,

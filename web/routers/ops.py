@@ -152,6 +152,21 @@ async def control_run_action(request: Request, run_id: str, action: str):
         ok = RUNTIME_CONTROL.abort_run(run_id, tenant_id=tid)
     else:
         return JSONResponse({"ok": False, "error": "invalid action"}, status_code=400)
+    if not ok:
+        pg_coord = getattr(m, "pg_coordinator", None)
+        if pg_coord is not None and getattr(pg_coord, "is_healthy", False):
+            cp = await m.db.fetchone(
+                "SELECT status FROM run_checkpoints "
+                "WHERE run_id=? AND tenant_id=? AND status IN ('running', 'paused')",
+                (run_id, tid),
+            )
+            if cp is not None:
+                if want_json:
+                    return JSONResponse(
+                        {"ok": True, "relayed": True, "run_id": run_id, "action": action},
+                        status_code=202,
+                    )
+                return RedirectResponse(url="/activity", status_code=303)
     if want_json:
         return JSONResponse(
             {"ok": ok, "run_id": run_id, "action": action}, status_code=200 if ok else 404
@@ -317,6 +332,9 @@ async def mcp_add(request: Request):
     result = await reg.add_server(name, transport, command=command, url=url)
     if result.get("ok"):
         await reg.load_all()
+        pg_coord = getattr(m, "pg_coordinator", None)
+        if pg_coord is not None:
+            pg_coord.publish_nowait("tools_reload", {"kind": "mcp"})
         log.info("mcp_server_added", name=name, transport=transport)
     return RedirectResponse(url="/mcp", status_code=303)
 
@@ -335,6 +353,9 @@ async def mcp_toggle(request: Request):
         reg = MCPRegistry(m.db)
         await reg.set_enabled(sid, enabled)
         await reg.load_all()
+        pg_coord = getattr(m, "pg_coordinator", None)
+        if pg_coord is not None:
+            pg_coord.publish_nowait("tools_reload", {"kind": "mcp"})
     return RedirectResponse(url="/mcp", status_code=303)
 
 
@@ -351,6 +372,9 @@ async def mcp_delete(request: Request):
         reg = MCPRegistry(m.db)
         await reg.delete(sid)
         await reg.load_all()
+        pg_coord = getattr(m, "pg_coordinator", None)
+        if pg_coord is not None:
+            pg_coord.publish_nowait("tools_reload", {"kind": "mcp"})
     return RedirectResponse(url="/mcp", status_code=303)
 
 

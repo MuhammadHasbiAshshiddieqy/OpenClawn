@@ -594,6 +594,14 @@ class DatabaseManager:
                 """
             )
 
+    def kv_cache_get(self, key: str) -> tuple[bool, str | None]:
+        if key in self._kv_cache:
+            return True, self._kv_cache[key]
+        return False, None
+
+    def kv_cache_set(self, key: str, value: str | None) -> None:
+        self._kv_cache[key] = value
+
     async def close(self) -> None:
         if self._conn:
             await self._conn.close()

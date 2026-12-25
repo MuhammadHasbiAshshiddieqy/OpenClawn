@@ -8,8 +8,8 @@ import dataclasses
 from pathlib import Path
 from typing import AsyncGenerator
 
+import httpx
 import pytest
-from fastapi.testclient import TestClient
 
 import web.main as wm
 from core.cli import build_parser
@@ -144,13 +144,15 @@ async def test_evals_run_detail_and_breakdown_ui(db, monkeypatch):
     rep = await TrajectoryEvaluator(db, cfg).run_suite([case], suite_name="ui-suite")
     run_id = rep["run_id"]
 
-    client = TestClient(wm.app, base_url="http://localhost")
-    detail = client.get(f"/evals/runs/{run_id}")
-    assert detail.status_code == 200
-    assert detail.json()["run"]["cases"][0]["case_id"] == "ui-case-1"
-    assert client.get("/evals/runs/999999").status_code == 404
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=wm.app), base_url="http://localhost"
+    ) as client:
+        detail = await client.get(f"/evals/runs/{run_id}")
+        assert detail.status_code == 200
+        assert detail.json()["run"]["cases"][0]["case_id"] == "ui-case-1"
+        assert (await client.get("/evals/runs/999999")).status_code == 404
 
-    page = client.get("/evals")
+        page = await client.get("/evals")
     assert page.status_code == 200
     assert 'id="latest-eval-breakdown"' in page.text
     assert "ui-case-1" in page.text

@@ -76,32 +76,63 @@ class MigrationRunner:
         )
 
     @staticmethod
-    async def apply_pending(db: Any, migrations_dir: Path, *, dialect: str = "sqlite") -> list[str]:
-        await MigrationRunner.ensure_table(db)
-        await db.execute(
-            "INSERT INTO schema_migrations (version, name) VALUES (?, ?) "
-            "ON CONFLICT(version) DO NOTHING",
-            (_INITIAL_VERSION, _INITIAL_NAME),
-        )
-        rows = await db.fetchall("SELECT version FROM schema_migrations")
-        applied = {str(r["version"]) for r in rows if "version" in r}
+    async def apply_pending(
+        db: Any,
+        migrations_dir: Path,
+        *,
+        dialect: str = "sqlite",
+        conn: Any = None,
+    ) -> list[str]:
+        if dialect == "postgres" and conn is not None:
+            await conn.execute(_ENSURE_TABLE_SQL)
+            await conn.execute(
+                "INSERT INTO schema_migrations (version, name) VALUES ($1, $2) "
+                "ON CONFLICT(version) DO NOTHING",
+                _INITIAL_VERSION,
+                _INITIAL_NAME,
+            )
+            rows = await conn.fetch("SELECT version FROM schema_migrations")
+            applied = {str(r["version"]) for r in rows if "version" in dict(r)}
+        else:
+            await MigrationRunner.ensure_table(db)
+            await db.execute(
+                "INSERT INTO schema_migrations (version, name) VALUES (?, ?) "
+                "ON CONFLICT(version) DO NOTHING",
+                (_INITIAL_VERSION, _INITIAL_NAME),
+            )
+            rows = await db.fetchall("SELECT version FROM schema_migrations")
+            applied = {str(r["version"]) for r in rows if "version" in r}
 
         newly_applied: list[str] = []
         for version, filename, path in discover_migrations(migrations_dir):
             if version in applied:
                 continue
             sql_text = path.read_text(encoding="utf-8")
-            conn = await db.conn()
+            target_conn = conn if conn is not None else await db.conn()
             if dialect == "sqlite":
-                await conn.executescript(sql_text)
-                await conn.commit()
+                await target_conn.executescript(sql_text)
+                await target_conn.commit()
+                await db.execute(
+                    "INSERT INTO schema_migrations (version, name) VALUES (?, ?) "
+                    "ON CONFLICT(version) DO NOTHING",
+                    (version, filename),
+                )
+            elif conn is not None and hasattr(conn, "transaction"):
+                async with conn.transaction():
+                    await conn.execute(sql_text)
+                    await conn.execute(
+                        "INSERT INTO schema_migrations (version, name) VALUES ($1, $2) "
+                        "ON CONFLICT(version) DO NOTHING",
+                        version,
+                        filename,
+                    )
             else:
-                await conn.execute(sql_text)
-            await db.execute(
-                "INSERT INTO schema_migrations (version, name) VALUES (?, ?) "
-                "ON CONFLICT(version) DO NOTHING",
-                (version, filename),
-            )
+                await target_conn.execute(sql_text)
+                await db.execute(
+                    "INSERT INTO schema_migrations (version, name) VALUES (?, ?) "
+                    "ON CONFLICT(version) DO NOTHING",
+                    (version, filename),
+                )
             applied.add(version)
             newly_applied.append(version)
         return newly_applied

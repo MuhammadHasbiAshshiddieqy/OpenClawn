@@ -9,7 +9,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
 from core.agent_loop import AgentConfig
-from core.background_runner import wants_async_request
+from core.background_runner import BackgroundQueueFull, wants_async_request
 from core.notifications import (
     VALID_CHANNEL_TYPES,
     VALID_EVENT_TYPES,
@@ -321,6 +321,36 @@ async def receive_webhook(request: Request, slug: str):
             return JSONResponse({"ok": False, "error": shield_err or "blocked"}, status_code=400)
 
         session_id = f"hook-{slug}-{delivery_id[:8]}"
+        claimed_event_id: int | None = None
+        if explicit_delivery_id:
+            claim_cur = await m.db.execute(
+                "INSERT OR IGNORE INTO webhook_events "
+                "(trigger_id, tenant_id, delivery_id, event_type, status, session_id, proposals) "
+                "VALUES (?, ?, ?, ?, 'queued', ?, 0)",
+                (trigger["id"], tenant_id, explicit_delivery_id, event_type, session_id),
+            )
+            if not claim_cur.rowcount:
+                return JSONResponse({"ok": True, "duplicate": True}, status_code=200)
+            claimed_event_id = claim_cur.lastrowid
+
+        async def _finish_event(status: str, *, proposals: int = 0, error: str | None = None):
+            if claimed_event_id is not None:
+                await m.db.execute(
+                    "UPDATE webhook_events SET status=?, proposals=?, error=? WHERE id=?",
+                    (status, proposals, error[:500] if error else None, claimed_event_id),
+                )
+            else:
+                await store.record_event(
+                    trigger_id=trigger["id"],
+                    tenant_id=tenant_id,
+                    delivery_id=delivery_id,
+                    event_type=event_type,
+                    status=status,
+                    session_id=session_id,
+                    proposals=proposals,
+                    error=error,
+                )
+
         if wants_async_request(request, default=m.CONFIG.webhook_async):
             inflight_key = (trigger["id"], explicit_delivery_id) if explicit_delivery_id else None
             if inflight_key is not None:
@@ -351,15 +381,7 @@ async def receive_webhook(request: Request, slug: str):
                         async for _ev in agent_bg.run(prompt):
                             pass
                     except Exception as exc:  # noqa: BLE001
-                        await store.record_event(
-                            trigger_id=trigger["id"],
-                            tenant_id=tenant_id,
-                            delivery_id=delivery_id,
-                            event_type=event_type,
-                            status="error",
-                            session_id=session_id,
-                            error=str(exc),
-                        )
+                        await _finish_event("error", error=str(exc))
                         raise
                     after_row_bg = await m.db.fetchone(
                         "SELECT COUNT(*) AS n FROM approval_log WHERE session_id=? AND decision='proposal:pending' "
@@ -367,15 +389,7 @@ async def receive_webhook(request: Request, slug: str):
                         (session_id, tenant_id, tenant_id),
                     )
                     proposals_bg = max(0, (after_row_bg or {}).get("n", 0) - before_bg)
-                    await store.record_event(
-                        trigger_id=trigger["id"],
-                        tenant_id=tenant_id,
-                        delivery_id=delivery_id,
-                        event_type=event_type,
-                        status="ok",
-                        session_id=session_id,
-                        proposals=proposals_bg,
-                    )
+                    await _finish_event("ok", proposals=proposals_bg)
                     return {
                         "delivery_id": delivery_id,
                         "session_id": session_id,
@@ -386,16 +400,28 @@ async def receive_webhook(request: Request, slug: str):
                     if inflight_key is not None:
                         _INFLIGHT_DELIVERIES.discard(inflight_key)
 
+            async def _on_cancel_hook():
+                if inflight_key is not None:
+                    _INFLIGHT_DELIVERIES.discard(inflight_key)
+                await _finish_event("error", error="cancelled")
+
             try:
                 job = m.bg_runner.submit(
                     "webhook",
                     _run_hook_bg,
                     tenant_id=tenant_id,
                     meta={"slug": slug, "delivery_id": delivery_id, "session_id": session_id},
+                    on_cancel=_on_cancel_hook,
                 )
+            except BackgroundQueueFull:
+                if inflight_key is not None:
+                    _INFLIGHT_DELIVERIES.discard(inflight_key)
+                await _finish_event("error", error="queue_full")
+                return JSONResponse({"ok": False, "error": "queue_full"}, status_code=503)
             except Exception:
                 if inflight_key is not None:
                     _INFLIGHT_DELIVERIES.discard(inflight_key)
+                await _finish_event("error", error="submit_failed")
                 raise
             return JSONResponse(
                 {
@@ -433,15 +459,7 @@ async def receive_webhook(request: Request, slug: str):
             async for _ev in agent.run(prompt):
                 pass
         except Exception as exc:  # noqa: BLE001
-            await store.record_event(
-                trigger_id=trigger["id"],
-                tenant_id=tenant_id,
-                delivery_id=delivery_id,
-                event_type=event_type,
-                status="error",
-                session_id=session_id,
-                error=str(exc),
-            )
+            await _finish_event("error", error=str(exc))
             return JSONResponse({"ok": False, "error": "trigger execution failed"}, status_code=500)
 
         after_row = await m.db.fetchone(
@@ -450,15 +468,7 @@ async def receive_webhook(request: Request, slug: str):
             (session_id, tenant_id, tenant_id),
         )
         proposals = max(0, (after_row or {}).get("n", 0) - before)
-        await store.record_event(
-            trigger_id=trigger["id"],
-            tenant_id=tenant_id,
-            delivery_id=delivery_id,
-            event_type=event_type,
-            status="ok",
-            session_id=session_id,
-            proposals=proposals,
-        )
+        await _finish_event("ok", proposals=proposals)
         return {
             "ok": True,
             "delivery_id": delivery_id,

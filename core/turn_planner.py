@@ -14,6 +14,7 @@ from infra.logging import log
 __all__ = [
     "_format_tool_params",
     "_format_tool_result",
+    "apply_budget_downgrade",
     "build_turn_evidence",
     "build_turn_otlp_span",
     "maybe_compact_history",
@@ -66,10 +67,17 @@ def build_turn_otlp_span(
     }
 
 
-def apply_budget_downgrade(route: Any, budget_status: dict, fallback_model: tuple[str, str]) -> Any:
-    """Downgrade route to local fallback model when soft budget warning is active."""
-    if budget_status.get("warn") and not budget_status.get("blocked"):
-        route.provider, route.model = fallback_model
+def apply_budget_downgrade(route: Any, budget_status: Any, fallback_model: tuple[str, str]) -> Any:
+    """Downgrade non-local route to local fallback model when `BudgetStatus.hard_stopped`."""
+    if (
+        getattr(budget_status, "hard_stopped", False)
+        and getattr(route, "provider", None) != "ollama"
+    ):
+        local_prov, local_model = fallback_model
+        route.reason = f"[budget_downgrade→{local_prov}:{local_model}] {route.reason}"
+        route.provider = local_prov
+        route.model = local_model
+        route.cost_per_1k = 0.0
     return route
 
 

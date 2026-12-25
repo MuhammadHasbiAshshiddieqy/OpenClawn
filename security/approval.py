@@ -189,8 +189,10 @@ class ApprovalGate:
         finally:
             self._pending.pop(approval_id, None)
 
-        await self._record_decision(approval_id, decision, tenant_id=tid)
-        return approved
+        recorded = await self._record_decision(approval_id, decision, tenant_id=tid)
+        # Fail-closed: if another worker/orphan already won the atomic DB claim,
+        # never execute the destructive tool a second time.
+        return bool(approved and recorded)
 
     async def _record_decision(
         self, approval_id: str, decision: str, tenant_id: str | None = None

@@ -168,7 +168,7 @@ def _rewrite_julianday_diff(sql: str) -> str:
             close_idx = _find_matching_paren(sql, open_idx)
             if close_idx != -1:
                 expr = sql[open_idx + 1 : close_idx].strip()
-                out.append(f"(EXTRACT(EPOCH FROM (NOW() - {expr})) / 86400.0)")
+                out.append(f"(EXTRACT(EPOCH FROM (NOW() - {expr}))::double precision / 86400.0)")
                 pos = close_idx + 1
                 continue
         out.append(ch)
@@ -179,8 +179,8 @@ def _rewrite_julianday_diff(sql: str) -> str:
 def _rewrite_julianday(args_str: str) -> str:
     expr = args_str.strip()
     if expr.lower() == "'now'":
-        return "(EXTRACT(EPOCH FROM NOW()) / 86400.0 + 2440587.5)"
-    return f"(EXTRACT(EPOCH FROM ({expr})) / 86400.0 + 2440587.5)"
+        return "(EXTRACT(EPOCH FROM NOW())::double precision / 86400.0 + 2440587.5)"
+    return f"(EXTRACT(EPOCH FROM ({expr}))::double precision / 86400.0 + 2440587.5)"
 
 
 def _rewrite_sha256(args_str: str) -> str:

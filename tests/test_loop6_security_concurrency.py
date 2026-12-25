@@ -8,8 +8,8 @@ from __future__ import annotations
 import dataclasses
 from unittest.mock import AsyncMock, MagicMock
 
+import httpx
 import pytest
-from fastapi.testclient import TestClient
 
 import web.main as wm
 from core.mcp_registry import MCPRegistry
@@ -41,12 +41,12 @@ def _install_auth(monkeypatch, db_mgr: DatabaseManager, secret: str = "loop6-sec
     return cfg
 
 
-def _client_for(secret: str, user_id: int) -> tuple[TestClient, dict[str, str]]:
+def _client_for(secret: str, user_id: int) -> tuple[httpx.AsyncClient, dict[str, str]]:
     tok = create_session_token(secret, user_id=user_id)
     csrf = f"csrf-{user_id}"
     return (
-        TestClient(
-            wm.app,
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=wm.app),
             base_url="http://localhost",
             cookies={SESSION_COOKIE: tok, wm.CSRF_COOKIE: csrf},
         ),
@@ -90,33 +90,35 @@ async def test_a2a_scoped_token_idor_and_duplicate_task_conflict(db, monkeypatch
         agent_identity="pm@test",
         tenant_id="default",
     )
-    client = TestClient(wm.app, base_url="http://localhost")
-    hdr = {"Authorization": f"Bearer {tok}"}
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=wm.app), base_url="http://localhost"
+    ) as client:
+        hdr = {"Authorization": f"Bearer {tok}"}
 
-    assert client.get("/a2a/tasks/t-alice-pm", headers=hdr).status_code == 200
-    assert client.get("/a2a/tasks/t-bob-pm", headers=hdr).status_code == 403
-    assert client.get("/a2a/tasks/t-alice-dev", headers=hdr).status_code == 403
+        assert (await client.get("/a2a/tasks/t-alice-pm", headers=hdr)).status_code == 200
+        assert (await client.get("/a2a/tasks/t-bob-pm", headers=hdr)).status_code == 403
+        assert (await client.get("/a2a/tasks/t-alice-dev", headers=hdr)).status_code == 403
 
-    # Duplicate task_id returns 409 for both REST and JSON-RPC.
-    dup_rest = client.post(
-        "/a2a/tasks/send",
-        json={"id": "t-alice-pm", "role": "pm", "prompt": "duplicate"},
-        headers=hdr,
-    )
-    assert dup_rest.status_code == 409
+        # Duplicate task_id returns 409 for both REST and JSON-RPC.
+        dup_rest = await client.post(
+            "/a2a/tasks/send",
+            json={"id": "t-alice-pm", "role": "pm", "prompt": "duplicate"},
+            headers=hdr,
+        )
+        assert dup_rest.status_code == 409
 
-    dup_rpc = client.post(
-        "/a2a/tasks/send",
-        json={
-            "jsonrpc": "2.0",
-            "id": 99,
-            "method": "tasks/send",
-            "params": {"id": "t-alice-pm", "role": "pm", "prompt": "dup"},
-        },
-        headers=hdr,
-    )
-    assert dup_rpc.status_code == 409
-    assert dup_rpc.json()["error"]["code"] == -32602
+        dup_rpc = await client.post(
+            "/a2a/tasks/send",
+            json={
+                "jsonrpc": "2.0",
+                "id": 99,
+                "method": "tasks/send",
+                "params": {"id": "t-alice-pm", "role": "pm", "prompt": "dup"},
+            },
+            headers=hdr,
+        )
+        assert dup_rpc.status_code == 409
+        assert dup_rpc.json()["error"]["code"] == -32602
 
 
 @pytest.mark.asyncio
@@ -132,31 +134,31 @@ async def test_runtime_control_and_autopilot_proposals_tenant_isolation(db, monk
 
     ca, ha = _client_for(cfg.session_secret, admin_a.id)
     cb, hb = _client_for(cfg.session_secret, admin_b.id)
+    async with ca, cb:
+        # /control/status only exposes caller's tenant runs.
+        assert [r["run_id"] for r in (await ca.get("/control/status")).json()["active_runs"]] == [
+            "run-tenant-a"
+        ]
+        assert [r["run_id"] for r in (await cb.get("/control/status")).json()["active_runs"]] == [
+            "run-tenant-b"
+        ]
 
-    # /control/status only exposes caller's tenant runs.
-    assert [r["run_id"] for r in ca.get("/control/status").json()["active_runs"]] == [
-        "run-tenant-a"
-    ]
-    assert [r["run_id"] for r in cb.get("/control/status").json()["active_runs"]] == [
-        "run-tenant-b"
-    ]
+        # Tenant B cannot pause/resume/abort Tenant A's run.
+        assert (await cb.post("/control/runs/run-tenant-a/abort", headers=hb)).status_code == 404
+        assert RUNTIME_CONTROL._runs["run-tenant-a"].status == "running"
+        assert (await ca.post("/control/runs/run-tenant-a/pause", headers=ha)).status_code == 200
+        assert RUNTIME_CONTROL._runs["run-tenant-a"].status == "paused"
 
-    # Tenant B cannot pause/resume/abort Tenant A's run.
-    assert cb.post("/control/runs/run-tenant-a/abort", headers=hb).status_code == 404
-    assert RUNTIME_CONTROL._runs["run-tenant-a"].status == "running"
-    assert ca.post("/control/runs/run-tenant-a/pause", headers=ha).status_code == 200
-    assert RUNTIME_CONTROL._runs["run-tenant-a"].status == "paused"
-
-    # Autopilot proposals filtered by tenant.
-    await db.execute(
-        "INSERT INTO approval_log (approval_id, session_id, tool_name, tool_input, decision, tenant_id) "
-        "VALUES ('p-a', 'ap-a', 'file_write', '{\"secret\":\"alpha-only\"}', 'proposal:pending', 'tenant-a')"
-    )
-    page_b = cb.get("/autopilots")
-    assert page_b.status_code == 200
-    assert "alpha-only" not in page_b.text
-    page_a = ca.get("/autopilots")
-    assert "alpha-only" in page_a.text
+        # Autopilot proposals filtered by tenant.
+        await db.execute(
+            "INSERT INTO approval_log (approval_id, session_id, tool_name, tool_input, decision, tenant_id) "
+            "VALUES ('p-a', 'ap-a', 'file_write', '{\"secret\":\"alpha-only\"}', 'proposal:pending', 'tenant-a')"
+        )
+        page_b = await cb.get("/autopilots")
+        assert page_b.status_code == 200
+        assert "alpha-only" not in page_b.text
+        page_a = await ca.get("/autopilots")
+        assert "alpha-only" in page_a.text
     RUNTIME_CONTROL.reset()
 
 
@@ -188,16 +190,17 @@ async def test_mcp_http_scheme_validation_and_shlex_args(db, monkeypatch):
     admin = await UserStore(db, tenant_id="default").upsert_on_login("adm", email="a@ex.com")
     client, hdr = _client_for(cfg.session_secret, admin.id)
     monkeypatch.setattr(MCPRegistry, "load_all", AsyncMock(return_value={"servers": 0, "tools": 0}))
-    res = client.post(
-        "/mcp/add",
-        data={
-            "name": "quoted-stdio",
-            "transport": "stdio",
-            "command": 'python -m demo --root "/tmp/my dir"',
-        },
-        headers=hdr,
-        follow_redirects=False,
-    )
+    async with client:
+        res = await client.post(
+            "/mcp/add",
+            data={
+                "name": "quoted-stdio",
+                "transport": "stdio",
+                "command": 'python -m demo --root "/tmp/my dir"',
+            },
+            headers=hdr,
+            follow_redirects=False,
+        )
     assert res.status_code == 303
     row = await db.fetchone("SELECT command FROM mcp_servers WHERE name='quoted-stdio'")
     assert row is not None

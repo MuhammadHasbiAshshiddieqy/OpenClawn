@@ -460,7 +460,12 @@ async function runSingle(message, images) {
 
     try {
         arm();
-        const resp = await fetch('/chat/stream', { method: 'POST', body: params, signal: controller.signal });
+        const resp = await fetch('/chat/stream', {
+            method: 'POST',
+            headers: CSRF_TOKEN ? { 'X-CSRF-Token': CSRF_TOKEN } : {},
+            body: params,
+            signal: controller.signal,
+        });
         if (!resp.ok || !resp.body) {
             showStatus(T.errorHttp + ' ' + resp.status, 'error');
             wrapEl.remove();
@@ -579,7 +584,12 @@ async function runConversation(message, pattern) {
     let currentBody = null, currentWrap = null, currentRaw = '';
     let guardrailBlocked = false;
     try {
-        const resp = await fetch('/converse/stream', { method: 'POST', body, signal: controller.signal });
+        const resp = await fetch('/converse/stream', {
+            method: 'POST',
+            headers: CSRF_TOKEN ? { 'X-CSRF-Token': CSRF_TOKEN } : {},
+            body,
+            signal: controller.signal,
+        });
         if (!resp.ok || !resp.body) { showStatus(T.errorHttp + ' ' + resp.status, 'error'); return; }
         await readSSE(resp, (evType, data) => {
             let d = {}; try { d = JSON.parse(data); } catch (_) {}
@@ -695,7 +705,11 @@ async function sendMessage() {
         userBubble(message);
         endAnswerMode();
         const body = new URLSearchParams({ session_id: form.session_id.value, answer: message });
-        fetch('/answer', { method: 'POST', body }).catch(() => {});
+        fetch('/answer', {
+            method: 'POST',
+            headers: CSRF_TOKEN ? { 'X-CSRF-Token': CSRF_TOKEN } : {},
+            body,
+        }).catch(() => {});
         showStatus('<span class="status-tag think">' + T.statusGen + '</span> ' + T.statusContinuing);
         return;
     }
@@ -706,7 +720,11 @@ async function sendMessage() {
         textarea.value = ''; autoGrow();
         userBubble(message);
         const body = new URLSearchParams({ session_id: form.session_id.value, message });
-        fetch('/converse/interject', { method: 'POST', body }).catch(() => {});
+        fetch('/converse/interject', {
+            method: 'POST',
+            headers: CSRF_TOKEN ? { 'X-CSRF-Token': CSRF_TOKEN } : {},
+            body,
+        }).catch(() => {});
         showStatus('<span class="status-tag fall">' + T.statusSela + '</span> ' + T.statusInterjecting);
         return;
     }
@@ -747,7 +765,11 @@ if (stopBtn) {
     stopBtn.addEventListener('click', function () {
         if (activeConvo) {
             const body = new URLSearchParams({ session_id: form.session_id.value });
-            fetch('/converse/stop', { method: 'POST', body }).catch(() => {});
+            fetch('/converse/stop', {
+                method: 'POST',
+                headers: CSRF_TOKEN ? { 'X-CSRF-Token': CSRF_TOKEN } : {},
+                body,
+            }).catch(() => {});
             activeConvo.abort();
         } else if (activeSingle) {
             activeSingle.abort();
@@ -877,7 +899,12 @@ function buildSlashCommands() {
             run: function () {
                 if (p.role) {
                     modeSelect.value = 'single';
-                    setActiveRole(p.role);
+                    if (p.role !== activeRole && typeof startNewChat === 'function') {
+                        setActiveRole(p.role);
+                        startNewChat();
+                    } else {
+                        setActiveRole(p.role);
+                    }
                 }
                 textarea.value = p.content || '';
                 autoGrow();
@@ -891,7 +918,12 @@ function buildSlashCommands() {
             desc: (T.slashRole || 'Switch role') + ' — ' + ((ROLES_META_BE[slug] && ROLES_META_BE[slug][0]) || slug),
             run: function () {
                 modeSelect.value = 'single';
-                setActiveRole(slug);
+                if (slug !== activeRole && typeof startNewChat === 'function') {
+                    setActiveRole(slug);
+                    startNewChat();
+                } else {
+                    setActiveRole(slug);
+                }
             },
         });
     });

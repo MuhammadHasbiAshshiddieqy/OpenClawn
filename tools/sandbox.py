@@ -1,9 +1,11 @@
 import asyncio
 import hashlib
 import os
+import re
 import tempfile
 import uuid
 from pathlib import Path
+from urllib.parse import urlparse
 
 import infra.config as _config_mod
 from infra.config import CONFIG
@@ -12,6 +14,13 @@ from infra.sandbox_image import effective_sandbox_image
 from infra.sandbox_lifecycle import effective_persistent_container
 from infra.tenant import current_tenant_id
 from infra.workspace import WorkspaceViolation, _app_data_files, _within, is_sensitive_name
+
+_INITIAL_CONFIG = CONFIG
+
+
+def _effective_config():
+    return CONFIG if CONFIG is not _INITIAL_CONFIG else _config_mod.CONFIG
+
 
 # Spesifikasi sandbox code_run (keamanan WAJIB):
 # - Tidak ada akses network (--network none)
@@ -423,11 +432,11 @@ class DockerSandbox:
 
         def _normalized_reqs(raw: str) -> str:
             lines = [
-                ln.split(" #", 1)[0].strip()
+                re.sub(r"(?:^|\s+)#.*$", "", ln).strip()
                 for ln in raw.splitlines()
                 if ln.strip() and not ln.strip().startswith("#")
             ]
-            return "\n".join(sorted(lines))
+            return "\n".join(sorted(ln for ln in lines if ln))
 
         content_hash = hashlib.sha256(_normalized_reqs(requirements_content).encode()).hexdigest()[
             :12
@@ -482,24 +491,37 @@ class DockerSandbox:
             # seluruh modul ini yang network-nya terbuka, dan hanya untuk
             # `docker build`, tidak pernah untuk `docker run` eksekusi kode.
             cmd = ["docker", "build"]
-            proxy = (CONFIG.sandbox_build_proxy or "").strip()
+            build_env = None
+            proxy = (_effective_config().sandbox_build_proxy or "").strip()
             if proxy:
-                if (
-                    proxy.startswith(("http://", "https://"))
-                    and "\r" not in proxy
-                    and "\n" not in proxy
-                    and " " not in proxy
-                ):
+                try:
+                    parsed_proxy = urlparse(proxy)
+                    _ = parsed_proxy.port
+                    proxy_ok = (
+                        parsed_proxy.scheme in ("http", "https")
+                        and bool(parsed_proxy.hostname)
+                        and not any(ch.isspace() or ord(ch) < 0x20 for ch in proxy)
+                    )
+                except ValueError:
+                    proxy_ok = False
+                if proxy_ok:
                     cmd += [
                         "--build-arg",
-                        f"HTTP_PROXY={proxy}",
+                        "HTTP_PROXY",
                         "--build-arg",
-                        f"HTTPS_PROXY={proxy}",
+                        "HTTPS_PROXY",
                         "--build-arg",
-                        f"http_proxy={proxy}",
+                        "http_proxy",
                         "--build-arg",
-                        f"https_proxy={proxy}",
+                        "https_proxy",
                     ]
+                    build_env = {
+                        **os.environ,
+                        "HTTP_PROXY": proxy,
+                        "HTTPS_PROXY": proxy,
+                        "http_proxy": proxy,
+                        "https_proxy": proxy,
+                    }
                 else:
                     return {
                         "ok": False,
@@ -511,6 +533,7 @@ class DockerSandbox:
             cmd += ["-t", tag, build_dir]
             proc = await asyncio.create_subprocess_exec(
                 *cmd,
+                env=build_env,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )
@@ -531,12 +554,16 @@ class DockerSandbox:
                 await _kill_quietly(proc)
                 raise
             if proc.returncode != 0:
+                log_tail = stderr.decode(errors="replace")[-2000:]
+                if proxy:
+                    log_tail = log_tail.replace(proxy, "[redacted-proxy]")
+                log_tail = re.sub(r"(https?://)[^/\s@]+@", r"\1***@", log_tail)
                 return {
                     "ok": False,
                     "image": None,
                     "cached": False,
                     "error": "docker build gagal (lihat log_tail)",
-                    "log_tail": stderr.decode(errors="replace")[-2000:],
+                    "log_tail": log_tail,
                 }
 
         return {"ok": True, "image": tag, "cached": False, "error": None, "log_tail": ""}

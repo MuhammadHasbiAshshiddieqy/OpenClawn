@@ -129,7 +129,7 @@ class TaskGraphExecutor:
         self._owner_user_id = owner_user_id
         return await self._execute_with_cleanup(task_id, graph, completed)
 
-    async def resume(self, task_id: str) -> dict:
+    async def resume(self, task_id: str, *, already_claimed: bool = False) -> dict:
         """Lanjutkan graph `partial`/`failed` — node `completed` dipertahankan,
         hanya node non-completed yang direset ke `pending` lalu dijalankan ulang."""
         tid = current_tenant_id(self._tenant_id)
@@ -199,14 +199,15 @@ class TaskGraphExecutor:
             fin = await self._finalize(task_id, graph)
             return {**fin, "resumed_nodes": 0, "skipped_completed": len(completed)}
 
-        claim = await self.db.execute(
-            "UPDATE task_graphs SET status='running', finished_at=NULL "
-            "WHERE id=? AND (tenant_id=? OR (?='default' AND tenant_id IS NULL)) "
-            "AND status IN ('failed', 'partial', 'paused', 'aborted')",
-            (task_id, tid, tid),
-        )
-        if not claim.rowcount:
-            raise TaskGraphError(f"task '{task_id}' sedang berjalan atau sudah selesai")
+        if not already_claimed:
+            claim = await self.db.execute(
+                "UPDATE task_graphs SET status='running', finished_at=NULL "
+                "WHERE id=? AND (tenant_id=? OR (?='default' AND tenant_id IS NULL)) "
+                "AND status IN ('failed', 'partial', 'paused', 'aborted')",
+                (task_id, tid, tid),
+            )
+            if not claim.rowcount:
+                raise TaskGraphError(f"task '{task_id}' sedang berjalan atau sudah selesai")
 
         for n in to_resume:
             n.status = "pending"

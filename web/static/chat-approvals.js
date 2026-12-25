@@ -67,6 +67,7 @@ function appendApprovalCard(detail, approvalId, beforeEl, preview) {
             try {
                 const resp = await fetch('/approve', {
                     method: 'POST',
+                    headers: CSRF_TOKEN ? { 'X-CSRF-Token': CSRF_TOKEN } : {},
                     body: new URLSearchParams({ approval_id: approvalId, decision }),
                 });
                 const data = await resp.json();
@@ -126,6 +127,7 @@ async function loadPendingApprovals() {
                     try {
                         const r = await fetch('/approve', {
                             method: 'POST',
+                            headers: CSRF_TOKEN ? { 'X-CSRF-Token': CSRF_TOKEN } : {},
                             body: new URLSearchParams({ approval_id: item.approval_id, decision }),
                         });
                         const res = await r.json();

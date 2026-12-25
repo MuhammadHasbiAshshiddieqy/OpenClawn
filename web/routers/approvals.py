@@ -355,12 +355,15 @@ async def approve(request: Request):
         return JSONResponse({"ok": False, "error": "forbidden"}, status_code=403)
 
     pg_coord = getattr(m, "pg_coordinator", None)
-    if pg_coord is not None and getattr(pg_coord, "_started", False):
+    if pg_coord is not None and getattr(pg_coord, "is_healthy", False):
         await pg_coord.publish(
             "approval_resolved",
             {"approval_id": approval_id, "approved": decision == "approve"},
         )
-        for _ in range(10):
+        expected_decisions = (
+            ("approved", "approved:late") if decision == "approve" else ("rejected",)
+        )
+        for _ in range(20):
             await asyncio.sleep(0.05)
             check = await m.db.fetchone(
                 "SELECT decision FROM approval_log WHERE approval_id=? "
@@ -368,14 +371,26 @@ async def approve(request: Request):
                 (approval_id, tid, tid),
             )
             if check is not None and check.get("decision") != "pending":
+                actual = str(check.get("decision") or "")
+                matched = actual in expected_decisions
+                if matched:
+                    return _done(
+                        {
+                            "ok": True,
+                            "approval_id": approval_id,
+                            "decision": decision,
+                            "relayed": True,
+                        },
+                        "executed" if decision == "approve" else "dismissed",
+                    )
                 return _done(
                     {
-                        "ok": True,
+                        "ok": False,
                         "approval_id": approval_id,
-                        "decision": decision,
-                        "relayed": True,
+                        "decision": actual,
+                        "error": f"approval already {actual}",
                     },
-                    "executed" if decision == "approve" else "dismissed",
+                    "failed",
                 )
 
     if decision == "reject":

@@ -4,8 +4,8 @@ import os
 from pathlib import Path
 from unittest.mock import patch
 
+import httpx
 import pytest
-from fastapi.testclient import TestClient
 
 from core.compliance import ComplianceReporter, verify_agbom_signature
 from infra.config import AppConfig
@@ -61,12 +61,14 @@ async def test_compliance_agbom_signed_and_zero_secrets(q4_db):
         import web.main as wm
 
         with patch.object(wm, "db", db), patch.object(wm, "CONFIG", cfg):
-            client = TestClient(wm.app, base_url="http://localhost")
-            r_json = client.get("/compliance/agbom")
-            assert r_json.status_code == 200
-            assert verify_agbom_signature(r_json.json(), cfg.session_secret) is True
-            r_md = client.get("/compliance/report")
-            assert r_md.status_code == 200 and "OpenCLAWN EU AI Act" in r_md.text
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=wm.app), base_url="http://localhost"
+            ) as client:
+                r_json = await client.get("/compliance/agbom")
+                assert r_json.status_code == 200
+                assert verify_agbom_signature(r_json.json(), cfg.session_secret) is True
+                r_md = await client.get("/compliance/report")
+                assert r_md.status_code == 200 and "OpenCLAWN EU AI Act" in r_md.text
     finally:
         os.environ.pop("OPENCLAWN_ENCRYPTION_KEY", None)
 

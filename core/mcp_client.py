@@ -22,7 +22,7 @@ import tempfile
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 
-from infra.config import CONFIG, AppConfig
+from infra.config import AppConfig
 from infra.logging import log
 
 # Batas ukuran balasan agar tool MCP tak membanjiri context (token-first §1.4).
@@ -32,14 +32,37 @@ MAX_DESCRIPTION_CHARS = 500
 CONNECT_TIMEOUT_SEC = 30
 _SAFE_MCP_TOOL_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$")
 _SAFE_STDIO_BASE_ENV = ("PATH", "LANG", "LC_ALL", "TERM")
-_DANGEROUS_ENV_PREFIXES = ("LD_", "DYLD_", "OPENCLAWN_", "PYTHON", "NODE_OPTIONS", "PERL5", "RUBY")
+_DOCKER_HOST_ENV_KEYS = (
+    "PATH",
+    "HOME",
+    "DOCKER_HOST",
+    "DOCKER_TLS_VERIFY",
+    "DOCKER_CERT_PATH",
+    "DOCKER_CONFIG",
+    "DOCKER_CONTEXT",
+)
+_SAFE_ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_DANGEROUS_ENV_PREFIXES = (
+    "LD_",
+    "DYLD_",
+    "OPENCLAWN_",
+    "PYTHON",
+    "NODE_OPTIONS",
+    "PERL5",
+    "RUBY",
+    "DOCKER_",
+)
+_DANGEROUS_ENV_KEYS = frozenset({"PATH", "HOME", "BASH_ENV", "ENV", "NODE_PATH", "GCONV_PATH"})
 
 
 def validate_mcp_env(env: dict[str, str] | None) -> str | None:
-    """Reject dangerous loader/runtime env keys for stdio MCP servers."""
+    """Reject invalid or dangerous loader/runtime env keys for stdio MCP servers."""
     for raw_k in env or {}:
-        key = str(raw_k).strip().upper()
-        if any(key.startswith(p) for p in _DANGEROUS_ENV_PREFIXES):
+        raw_key = str(raw_k).strip()
+        if not _SAFE_ENV_KEY_RE.match(raw_key):
+            return f"env key '{raw_k}' tidak valid untuk server MCP stdio"
+        key = raw_key.upper()
+        if key in _DANGEROUS_ENV_KEYS or any(key.startswith(p) for p in _DANGEROUS_ENV_PREFIXES):
             return f"env key '{raw_k}' tidak diizinkan untuk server MCP stdio"
     return None
 
@@ -107,16 +130,22 @@ class MCPToolSpec:
     input_schema: dict
 
 
-_DOCKER_IMAGE_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,127}$")
+_DOCKER_IMAGE_RE = re.compile(
+    r"^(?=.{1,255}$)[a-zA-Z0-9][a-zA-Z0-9._:/-]*(?:@sha256:[0-9a-f]{64})?$"
+)
 
 
 def build_stdio_server_params(
-    cfg: MCPServerConfig, app_cfg: AppConfig = CONFIG
+    cfg: MCPServerConfig, app_cfg: AppConfig | None = None
 ) -> tuple[str, list[str], dict[str, str]]:
     """Validate MCP stdio policy and optionally wrap execution inside Docker.
 
     Returns `(command, args, env)`.
     """
+    if app_cfg is None:
+        import infra.config as _infra_cfg
+
+        app_cfg = _infra_cfg.CONFIG
     if not getattr(app_cfg, "mcp_stdio_allowed", True):
         raise MCPError("transport stdio dinonaktifkan oleh kebijakan OPENCLAWN_MCP_STDIO_ALLOWED=0")
     if not cfg.command:
@@ -126,7 +155,7 @@ def build_stdio_server_params(
         raise MCPError(env_err)
     safe_env = {k: os.environ[k] for k in _SAFE_STDIO_BASE_ENV if k in os.environ}
     for k, v in (cfg.env or {}).items():
-        safe_env[str(k)] = str(v)
+        safe_env[str(k).strip()] = str(v)
 
     docker_image = (getattr(app_cfg, "mcp_stdio_docker_image", "") or "").strip()
     if docker_image:
@@ -142,12 +171,26 @@ def build_stdio_server_params(
             "--security-opt=no-new-privileges",
             "--user",
             "nobody",
+            "--memory=256m",
+            "--memory-swap=256m",
+            "--cpus=1",
+            "--pids-limit=64",
+            "--ipc=none",
+            "--tmpfs=/tmp:rw,noexec,nosuid,nodev,size=16m",
         ]
+        eff_runtime = (getattr(app_cfg, "sandbox_runtime", "runc") or "runc").strip()
+        if eff_runtime != "runc":
+            docker_args.extend(["--runtime", eff_runtime])
+        proc_env = {k: os.environ[k] for k in _DOCKER_HOST_ENV_KEYS if k in os.environ}
         for k, v in (cfg.env or {}).items():
-            docker_args.extend(["-e", f"{k}={v}"])
+            key_str = str(k).strip()
+            if key_str in _DOCKER_HOST_ENV_KEYS or key_str.upper().startswith("DOCKER_"):
+                continue
+            docker_args.extend(["-e", key_str])
+            proc_env[key_str] = str(v)
         docker_args.append(docker_image)
         docker_args.extend(cfg.command)
-        return "docker", docker_args, {k: os.environ[k] for k in ("PATH",) if k in os.environ}
+        return "docker", docker_args, proc_env
 
     return cfg.command[0], list(cfg.command[1:]), safe_env
 
@@ -166,7 +209,7 @@ class MCPClient:
         if self.config.transport == "stdio":
             from mcp.client.stdio import StdioServerParameters, stdio_client
 
-            cmd, args, safe_env = build_stdio_server_params(self.config, CONFIG)
+            cmd, args, safe_env = build_stdio_server_params(self.config)
             params = StdioServerParameters(
                 command=cmd,
                 args=args,

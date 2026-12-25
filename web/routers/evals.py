@@ -4,7 +4,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from core.background_runner import wants_async_request
+from core.background_runner import BackgroundQueueFull, wants_async_request
 from core.trajectory_eval import (
     BUILTIN_GOLDEN_SUITE,
     TrajectoryEvaluator,
@@ -122,13 +122,16 @@ async def evals_run(request: Request):
                 cases, suite_name=suite_name, role_filter=role_filter
             )
 
-        job = m.bg_runner.submit(
-            "eval_run",
-            _run_eval_bg,
-            tenant_id=tid,
-            owner_user_id=owner_uid,
-            meta={"suite_name": suite_name, "role_filter": role_filter},
-        )
+        try:
+            job = m.bg_runner.submit(
+                "eval_run",
+                _run_eval_bg,
+                tenant_id=tid,
+                owner_user_id=owner_uid,
+                meta={"suite_name": suite_name, "role_filter": role_filter},
+            )
+        except BackgroundQueueFull:
+            return JSONResponse({"ok": False, "error": "queue_full"}, status_code=503)
         return JSONResponse(
             {
                 "ok": True,

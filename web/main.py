@@ -30,6 +30,7 @@ from core.event_bus import RUNTIME_EVENTS
 from core.llm_client import check_ollama_reachable, close_shared_http_client
 from core.custom_tool_registry import CustomToolRegistry
 from core.mcp_registry import MCPRegistry
+from core.otlp_exporter import close_otlp_client
 from core.runtime_control import RUNTIME_CONTROL
 from core.starter_skills import ensure_starter_skills
 from core.sandbox_reaper import SandboxReaper
@@ -63,6 +64,7 @@ from security.question import QuestionGate
 from security.rate_limit import RateLimiter
 from web.security_helpers import (  # noqa: F401 — re-exported helpers
     _COMPRESSIBLE_PREFIXES,
+    _CSS_BUNDLE_CACHE,
     _CSS_BUNDLE_FILES,
     _FLASH_MAX_AGE_SEC,
     _LARGE_BODY_PATHS,
@@ -132,7 +134,67 @@ db = create_database_manager(CONFIG)
 approval_gate = ApprovalGate(db, CONFIG)
 question_gate = QuestionGate(CONFIG)
 bg_runner = BackgroundTaskRunner(max_concurrency=CONFIG.max_concurrent_bg_tasks)
+bg_runner.set_db(db)
+_bg_coord_tasks: set[asyncio.Task] = set()
 pg_coordinator = PostgresCoordinator(db) if getattr(db, "is_postgres", False) else None
+
+
+def _schedule_tools_reload(payload: dict) -> None:
+    kind = str(payload.get("kind") or "all")
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return
+
+    async def _run_reload() -> None:
+        try:
+            if kind in ("mcp", "all"):
+                await MCPRegistry(db).load_all()
+            if kind in ("custom", "all"):
+                await CustomToolRegistry(db).load_all()
+        except Exception as exc:  # noqa: BLE001 — fail-soft peer reload
+            log.warning("pg_coord_tools_reload_failed", kind=kind, error=str(exc))
+
+    task = loop.create_task(_run_reload())
+    _bg_coord_tasks.add(task)
+    task.add_done_callback(_bg_coord_tasks.discard)
+
+
+def _handle_conversation_control(payload: dict) -> None:
+    sid = str(payload.get("session_id") or "")
+    action = str(payload.get("action") or "")
+    ctrl = _conversations.get(sid)
+    if not ctrl:
+        return
+    req_tid = str(payload.get("tenant_id") or "default")
+    if (_conversation_tenants.get(sid) or "default") != req_tid:
+        return
+    conv_owner = _conversation_owners.get(sid)
+    is_admin = bool(payload.get("is_admin"))
+    req_owner = payload.get("owner_user_id")
+    if not is_admin:
+        if conv_owner is None:
+            if CONFIG.strict_ownership:
+                return
+        elif req_owner is None or str(req_owner) != str(conv_owner):
+            return
+    if action == "stop":
+        ctrl.stop()
+    elif action == "interject":
+        msg = str(payload.get("message") or "").strip()
+        if msg:
+            ctrl.add_interjection(msg)
+
+
+async def _on_pg_reconnect() -> None:
+    if hasattr(db, "invalidate_kv_cache"):
+        db.invalidate_kv_cache()
+    try:
+        await RUNTIME_CONTROL.is_kill_switch_active(db)
+    except Exception as exc:  # noqa: BLE001 — fail-soft reconnect refresh
+        log.warning("pg_reconnect_kill_switch_refresh_failed", error=str(exc))
+
+
 if pg_coordinator is not None:
     RUNTIME_EVENTS.set_remote_publisher(
         lambda topic, payload, tid: pg_coordinator.publish_nowait(
@@ -161,6 +223,19 @@ if pg_coordinator is not None:
             str(p.get("question_id") or ""), str(p.get("answer") or "")
         ),
     )
+    pg_coordinator.register_handler(
+        "question_resolved_session",
+        lambda p: question_gate.resolve_by_session_local(
+            str(p.get("session_id") or ""),
+            str(p.get("answer") or ""),
+            tenant_id=str(p.get("tenant_id") or "default"),
+            owner_user_id=p.get("owner_user_id"),
+            strict_ownership=bool(p.get("strict_ownership")),
+        ),
+    )
+    pg_coordinator.register_handler("tools_reload", _schedule_tools_reload)
+    pg_coordinator.register_handler("conversation_control", _handle_conversation_control)
+    pg_coordinator.register_on_reconnect(_on_pg_reconnect)
     RUNTIME_CONTROL.set_coordinator(pg_coordinator)
     pg_coordinator.register_handler(
         "runtime_control", lambda p: RUNTIME_CONTROL.apply_remote_event(p, db=db)
@@ -361,7 +436,9 @@ async def _ui_ctx(page: str = "", request: Request | None = None) -> dict:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     setup_logging()
-    harden_process()
+    hardening = harden_process()
+    if not hardening.get("skipped") and not hardening.get("pr_set_dumpable"):
+        log.warning("process_hardening_failed", **hardening)
     await db.run_migration("migrations/001_initial.sql")
     if pg_coordinator is not None:
         await pg_coordinator.start()
@@ -436,6 +513,12 @@ async def lifespan(app: FastAPI):
     await bg_runner.shutdown()
     if pg_coordinator is not None:
         await pg_coordinator.stop()
+    if _bg_coord_tasks:
+        pending = list(_bg_coord_tasks)
+        for task in pending:
+            task.cancel()
+        await asyncio.gather(*pending, return_exceptions=True)
+    await close_otlp_client()
     await close_shared_http_client()
     await db.close()
 
@@ -519,215 +602,8 @@ def _read_flash_info(request: Request) -> str:
     return _verify_flash_message(raw)
 
 
-@app.middleware("http")
-async def auth_and_csrf_middleware(request: Request, call_next):
-    path = request.url.path
-    refresh_session_cookie = False
-    session_user_id: int | None = None
-    request.state.user = None
-    request.state.a2a_authenticated = False
-    request.state.agent_token_claims = None
-
-    # Dukungan Bearer token opsional atau Scoped NHI Agent Token (agt_...) di /a2a/* dan /v1/*.
-    is_v1_path = path.startswith("/v1/")
-    if path.startswith("/a2a/") or is_v1_path:
-        supplied = request.headers.get("authorization", "")
-        if supplied.startswith("Bearer agt_"):
-            claims = verify_agent_token(supplied[7:].strip(), CONFIG.session_secret)
-            if claims is not None and not await is_agent_token_revoked_db(
-                db, claims.jti, tenant_id=claims.tenant_id
-            ):
-                request.state.a2a_authenticated = True
-                request.state.agent_token_claims = claims
-        elif CONFIG.a2a_token:
-            expected = f"Bearer {CONFIG.a2a_token}"
-            if supplied and hmac.compare_digest(supplied.encode(), expected.encode()):
-                request.state.a2a_authenticated = True
-        if is_v1_path and not request.state.a2a_authenticated and CONFIG.auth_token:
-            expected_auth = f"Bearer {CONFIG.auth_token}"
-            if supplied and hmac.compare_digest(supplied.encode(), expected_auth.encode()):
-                request.state.a2a_authenticated = True
-
-    is_hook_path = path.startswith("/hooks/")
-    if (
-        not CONFIG.auth_active
-        and not is_hook_path
-        and _request_host(request) not in _allowed_hosts()
-    ):
-        return JSONResponse({"ok": False, "error": "host_not_allowed"}, status_code=403)
-    if request.method not in _SAFE_METHODS and not is_hook_path and _is_cross_origin(request):
-        log.warning("cross_origin_request_blocked", path=path)
-        return JSONResponse({"ok": False, "error": "cross_origin_blocked"}, status_code=403)
-
-    if (
-        CONFIG.auth_active
-        and path in ("/metrics/otel", "/metrics/prometheus")
-        and not request.state.a2a_authenticated
-    ):
-        m_valid, m_uid = verify_session_token(
-            request.cookies.get(SESSION_COOKIE),
-            CONFIG.session_secret,
-            max_age_sec=(
-                min(CONFIG.idle_timeout_sec, SESSION_MAX_AGE_SEC)
-                if CONFIG.idle_timeout_sec
-                else SESSION_MAX_AGE_SEC
-            ),
-        )
-        if m_valid and m_uid is not None:
-            request.state.user = await UserStore(db).get_by_id_any_tenant(m_uid)
-
-    if CONFIG.auth_active and not is_public_path(path) and not request.state.a2a_authenticated:
-        effective_max_age = (
-            min(CONFIG.idle_timeout_sec, SESSION_MAX_AGE_SEC)
-            if CONFIG.idle_timeout_sec
-            else SESSION_MAX_AGE_SEC
-        )
-        session_valid, session_user_id = verify_session_token(
-            request.cookies.get(SESSION_COOKIE),
-            CONFIG.session_secret,
-            max_age_sec=effective_max_age,
-        )
-        if not session_valid:
-            if is_v1_path:
-                return JSONResponse(
-                    {
-                        "error": {
-                            "message": "Authentication required",
-                            "type": "authentication_error",
-                            "code": "unauthorized",
-                        }
-                    },
-                    status_code=401,
-                )
-            if request.method == "GET":
-                nxt = quote(str(request.url.path))
-                return RedirectResponse(url=f"/login?next={nxt}", status_code=303)
-            return JSONResponse({"ok": False, "error": "unauthorized"}, status_code=401)
-
-        if session_user_id is not None:
-            request.state.user = await UserStore(db).get_by_id_any_tenant(session_user_id)
-            if request.state.user is None:
-                if is_v1_path:
-                    resp = JSONResponse(
-                        {
-                            "error": {
-                                "message": "Authentication required",
-                                "type": "authentication_error",
-                                "code": "unauthorized",
-                            }
-                        },
-                        status_code=401,
-                    )
-                elif request.method == "GET":
-                    nxt = quote(str(request.url.path))
-                    resp = RedirectResponse(url=f"/login?next={nxt}", status_code=303)
-                else:
-                    resp = JSONResponse({"ok": False, "error": "unauthorized"}, status_code=401)
-                resp.delete_cookie(SESSION_COOKIE, samesite="lax")
-                resp.delete_cookie(CSRF_COOKIE, samesite="lax")
-                return resp
-
-        refresh_session_cookie = CONFIG.idle_timeout_sec is not None and path != "/logout"
-
-        if request.method not in _SAFE_METHODS and path not in _CSRF_EXEMPT_PATHS:
-            cookie_csrf = request.cookies.get(CSRF_COOKIE)
-            supplied_csrf = request.headers.get("x-csrf-token")
-            if not supplied_csrf and request.method == "POST":
-                try:
-                    # Audit 2026-12-25 (kritis): Starlette BaseHTTPMiddleware (_CachedRequest)
-                    # hanya memutar ulang body ke route handler bila request.body() dipanggil
-                    # lebih dulu sebelum request.form().
-                    await request.body()
-                    form = await request.form()
-                    raw_csrf = form.get("csrf_token")
-                    supplied_csrf = raw_csrf if isinstance(raw_csrf, str) else None
-                except Exception:  # noqa: BLE001 — body bukan form (mis. JSON) → tolak
-                    pass
-            if (
-                not cookie_csrf
-                or not isinstance(supplied_csrf, str)
-                or not supplied_csrf
-                or not hmac.compare_digest(supplied_csrf, cookie_csrf)
-            ):
-                return JSONResponse({"ok": False, "error": "csrf_failed"}, status_code=403)
-
-    is_resume_path = path.startswith("/tasks/") and path.endswith("/resume")
-    is_notif_test = path.startswith("/notifications/") and path.endswith("/test")
-    if path == "/login" and request.method == "POST":
-        login_key = f"login:{request.client.host if request.client else 'unknown'}"
-        if not _login_rate_limiter.allow(login_key):
-            return JSONResponse(
-                {"ok": False, "error": "rate_limited"},
-                status_code=429,
-                headers={"Retry-After": "60"},
-            )
-
-    if path in _RATE_LIMITED_PATHS or is_hook_path or is_resume_path or is_notif_test:
-        tenant_claims_rl = getattr(request.state, "agent_token_claims", None)
-        if session_user_id is not None:
-            key = f"user:{session_user_id}"
-        elif tenant_claims_rl is not None:
-            key = f"nhi_user:{tenant_claims_rl.tenant_id}:{tenant_claims_rl.user_id}"
-        elif request.state.a2a_authenticated:
-            key = f"api:{request.client.host if request.client else 'token'}"
-        elif is_hook_path:
-            key = f"hook:{request.client.host if request.client else 'unknown'}:{path}"
-        else:
-            key = request.client.host if request.client else "unknown"
-        if not _rate_limiter.allow(key):
-            return JSONResponse(
-                {"ok": False, "error": "rate_limited"},
-                status_code=429,
-                headers={"Retry-After": "60"},
-            )
-
-    tenant_claims = getattr(request.state, "agent_token_claims", None)
-    user_obj = getattr(request.state, "user", None)
-    resolved_tenant = (
-        tenant_claims.tenant_id
-        if tenant_claims is not None
-        else (getattr(user_obj, "tenant_id", None) or "default")
-    )
-    req_id = sanitize_request_id(request.headers.get("x-request-id"))
-    resolved_user_id = (
-        tenant_claims.user_id
-        if tenant_claims is not None
-        else (str(user_obj.id) if user_obj is not None else "default")
-    )
-    request.state.request_id = req_id
-    request.state.tenant_id = resolved_tenant
-    tenant_tok = CURRENT_TENANT_ID.set(resolved_tenant)
-    structlog.contextvars.bind_contextvars(
-        request_id=req_id,
-        tenant_id=resolved_tenant,
-        user_id=resolved_user_id,
-    )
-    try:
-        response = await call_next(request)
-    finally:
-        structlog.contextvars.unbind_contextvars("request_id", "tenant_id", "user_id")
-        CURRENT_TENANT_ID.reset(tenant_tok)
+def _apply_security_headers(response: Response, request: Request, req_id: str) -> Response:
     response.headers["X-Request-ID"] = req_id
-
-    if refresh_session_cookie:
-        response.set_cookie(
-            SESSION_COOKIE,
-            create_session_token(
-                CONFIG.session_secret,
-                user_id=session_user_id,
-                issued_at=token_issued_at(request.cookies.get(SESSION_COOKIE)),
-            ),
-            max_age=SESSION_MAX_AGE_SEC,
-            httponly=True,
-            samesite="lax",
-            secure=_is_secure_request(request),
-        )
-
-    if getattr(request.state, "_clear_flash_cookie", False):
-        response.delete_cookie(FLASH_COOKIE, samesite="lax")
-    if getattr(request.state, "_clear_flash_info_cookie", False):
-        response.delete_cookie(FLASH_INFO_COOKIE, samesite="lax")
-
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("X-Frame-Options", "DENY")
     response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
@@ -742,8 +618,243 @@ async def auth_and_csrf_middleware(request: Request, call_next):
         response.headers.setdefault(
             "Strict-Transport-Security", "max-age=31536000; includeSubDomains"
         )
-
     return response
+
+
+@app.middleware("http")
+async def auth_and_csrf_middleware(request: Request, call_next):
+    path = request.url.path
+    req_id = sanitize_request_id(request.headers.get("x-request-id"))
+    request.state.request_id = req_id
+    req_ctx_tokens = structlog.contextvars.bind_contextvars(request_id=req_id)
+    try:
+        refresh_session_cookie = False
+        session_user_id: int | None = None
+        request.state.user = None
+        request.state.a2a_authenticated = False
+        request.state.agent_token_claims = None
+
+        # Dukungan Bearer token opsional atau Scoped NHI Agent Token (agt_...) di /a2a/* dan /v1/*.
+        is_v1_path = path.startswith("/v1/")
+        if path.startswith("/a2a/") or is_v1_path:
+            supplied = request.headers.get("authorization", "")
+            if supplied.startswith("Bearer agt_"):
+                claims = verify_agent_token(supplied[7:].strip(), CONFIG.session_secret)
+                if claims is not None and not await is_agent_token_revoked_db(
+                    db, claims.jti, tenant_id=claims.tenant_id
+                ):
+                    request.state.a2a_authenticated = True
+                    request.state.agent_token_claims = claims
+            elif CONFIG.a2a_token:
+                expected = f"Bearer {CONFIG.a2a_token}"
+                if supplied and hmac.compare_digest(supplied.encode(), expected.encode()):
+                    request.state.a2a_authenticated = True
+            if is_v1_path and not request.state.a2a_authenticated and CONFIG.auth_token:
+                expected_auth = f"Bearer {CONFIG.auth_token}"
+                if supplied and hmac.compare_digest(supplied.encode(), expected_auth.encode()):
+                    request.state.a2a_authenticated = True
+
+        is_hook_path = path.startswith("/hooks/")
+        if (
+            not CONFIG.auth_active
+            and not is_hook_path
+            and _request_host(request) not in _allowed_hosts()
+        ):
+            return _apply_security_headers(
+                JSONResponse({"ok": False, "error": "host_not_allowed"}, status_code=403),
+                request,
+                req_id,
+            )
+        if request.method not in _SAFE_METHODS and not is_hook_path and _is_cross_origin(request):
+            log.warning("cross_origin_request_blocked", path=path)
+            return _apply_security_headers(
+                JSONResponse({"ok": False, "error": "cross_origin_blocked"}, status_code=403),
+                request,
+                req_id,
+            )
+
+        if (
+            CONFIG.auth_active
+            and path in ("/metrics/otel", "/metrics/prometheus")
+            and not request.state.a2a_authenticated
+        ):
+            m_valid, m_uid = verify_session_token(
+                request.cookies.get(SESSION_COOKIE),
+                CONFIG.session_secret,
+                max_age_sec=(
+                    min(CONFIG.idle_timeout_sec, SESSION_MAX_AGE_SEC)
+                    if CONFIG.idle_timeout_sec
+                    else SESSION_MAX_AGE_SEC
+                ),
+            )
+            if m_valid and m_uid is not None:
+                request.state.user = await UserStore(db).get_by_id_any_tenant(m_uid)
+
+        if CONFIG.auth_active and not is_public_path(path) and not request.state.a2a_authenticated:
+            effective_max_age = (
+                min(CONFIG.idle_timeout_sec, SESSION_MAX_AGE_SEC)
+                if CONFIG.idle_timeout_sec
+                else SESSION_MAX_AGE_SEC
+            )
+            session_valid, session_user_id = verify_session_token(
+                request.cookies.get(SESSION_COOKIE),
+                CONFIG.session_secret,
+                max_age_sec=effective_max_age,
+            )
+            if not session_valid:
+                if is_v1_path:
+                    resp: Response = JSONResponse(
+                        {
+                            "error": {
+                                "message": "Authentication required",
+                                "type": "authentication_error",
+                                "code": "unauthorized",
+                            }
+                        },
+                        status_code=401,
+                    )
+                elif request.method == "GET":
+                    nxt = quote(str(request.url.path))
+                    resp = RedirectResponse(url=f"/login?next={nxt}", status_code=303)
+                else:
+                    resp = JSONResponse({"ok": False, "error": "unauthorized"}, status_code=401)
+                return _apply_security_headers(resp, request, req_id)
+
+            if session_user_id is not None:
+                request.state.user = await UserStore(db).get_by_id_any_tenant(session_user_id)
+                if request.state.user is None:
+                    if is_v1_path:
+                        resp = JSONResponse(
+                            {
+                                "error": {
+                                    "message": "Authentication required",
+                                    "type": "authentication_error",
+                                    "code": "unauthorized",
+                                }
+                            },
+                            status_code=401,
+                        )
+                    elif request.method == "GET":
+                        nxt = quote(str(request.url.path))
+                        resp = RedirectResponse(url=f"/login?next={nxt}", status_code=303)
+                    else:
+                        resp = JSONResponse({"ok": False, "error": "unauthorized"}, status_code=401)
+                    resp.delete_cookie(SESSION_COOKIE, samesite="lax")
+                    resp.delete_cookie(CSRF_COOKIE, samesite="lax")
+                    return _apply_security_headers(resp, request, req_id)
+
+            refresh_session_cookie = CONFIG.idle_timeout_sec is not None and path != "/logout"
+
+            if request.method not in _SAFE_METHODS and path not in _CSRF_EXEMPT_PATHS:
+                cookie_csrf = request.cookies.get(CSRF_COOKIE)
+                supplied_csrf = request.headers.get("x-csrf-token")
+                if not supplied_csrf and request.method == "POST":
+                    try:
+                        # Audit 2026-12-25 (kritis): Starlette BaseHTTPMiddleware (_CachedRequest)
+                        # hanya memutar ulang body ke route handler bila request.body() dipanggil
+                        # lebih dulu sebelum request.form().
+                        await request.body()
+                        form = await request.form()
+                        raw_csrf = form.get("csrf_token")
+                        supplied_csrf = raw_csrf if isinstance(raw_csrf, str) else None
+                    except Exception:  # noqa: BLE001 — body bukan form (mis. JSON) → tolak
+                        pass
+                if (
+                    not cookie_csrf
+                    or not isinstance(supplied_csrf, str)
+                    or not supplied_csrf
+                    or not hmac.compare_digest(supplied_csrf, cookie_csrf)
+                ):
+                    return _apply_security_headers(
+                        JSONResponse({"ok": False, "error": "csrf_failed"}, status_code=403),
+                        request,
+                        req_id,
+                    )
+
+        is_resume_path = path.startswith("/tasks/") and path.endswith("/resume")
+        is_notif_test = path.startswith("/notifications/") and path.endswith("/test")
+        if path == "/login" and request.method == "POST":
+            login_key = f"login:{request.client.host if request.client else 'unknown'}"
+            if not _login_rate_limiter.allow(login_key):
+                return _apply_security_headers(
+                    JSONResponse(
+                        {"ok": False, "error": "rate_limited"},
+                        status_code=429,
+                        headers={"Retry-After": "60"},
+                    ),
+                    request,
+                    req_id,
+                )
+
+        if path in _RATE_LIMITED_PATHS or is_hook_path or is_resume_path or is_notif_test:
+            tenant_claims_rl = getattr(request.state, "agent_token_claims", None)
+            if session_user_id is not None:
+                key = f"user:{session_user_id}"
+            elif tenant_claims_rl is not None:
+                key = f"nhi_user:{tenant_claims_rl.tenant_id}:{tenant_claims_rl.user_id}"
+            elif request.state.a2a_authenticated:
+                key = f"api:{request.client.host if request.client else 'token'}"
+            elif is_hook_path:
+                key = f"hook:{request.client.host if request.client else 'unknown'}:{path}"
+            else:
+                key = request.client.host if request.client else "unknown"
+            if not _rate_limiter.allow(key):
+                return _apply_security_headers(
+                    JSONResponse(
+                        {"ok": False, "error": "rate_limited"},
+                        status_code=429,
+                        headers={"Retry-After": "60"},
+                    ),
+                    request,
+                    req_id,
+                )
+
+        tenant_claims = getattr(request.state, "agent_token_claims", None)
+        user_obj = getattr(request.state, "user", None)
+        resolved_tenant = (
+            tenant_claims.tenant_id
+            if tenant_claims is not None
+            else (getattr(user_obj, "tenant_id", None) or "default")
+        )
+        resolved_user_id = (
+            tenant_claims.user_id
+            if tenant_claims is not None
+            else (str(user_obj.id) if user_obj is not None else "default")
+        )
+        request.state.tenant_id = resolved_tenant
+        tenant_tok = CURRENT_TENANT_ID.set(resolved_tenant)
+        ctx_tokens = structlog.contextvars.bind_contextvars(
+            tenant_id=resolved_tenant,
+            user_id=resolved_user_id,
+        )
+        try:
+            response = await call_next(request)
+        finally:
+            structlog.contextvars.reset_contextvars(**ctx_tokens)
+            CURRENT_TENANT_ID.reset(tenant_tok)
+
+        if refresh_session_cookie:
+            response.set_cookie(
+                SESSION_COOKIE,
+                create_session_token(
+                    CONFIG.session_secret,
+                    user_id=session_user_id,
+                    issued_at=token_issued_at(request.cookies.get(SESSION_COOKIE)),
+                ),
+                max_age=SESSION_MAX_AGE_SEC,
+                httponly=True,
+                samesite="lax",
+                secure=_is_secure_request(request),
+            )
+
+        if getattr(request.state, "_clear_flash_cookie", False):
+            response.delete_cookie(FLASH_COOKIE, samesite="lax")
+        if getattr(request.state, "_clear_flash_info_cookie", False):
+            response.delete_cookie(FLASH_INFO_COOKIE, samesite="lax")
+
+        return _apply_security_headers(response, request, req_id)
+    finally:
+        structlog.contextvars.reset_contextvars(**req_ctx_tokens)
 
 
 # Register AFTER auth_and_csrf_middleware so LIFO ordering makes body limits outermost.

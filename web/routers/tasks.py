@@ -7,7 +7,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from core.agent_loop import AgentConfig
-from core.background_runner import wants_async_request
+from core.background_runner import BackgroundQueueFull, wants_async_request
 from core.checkpoint import RunCheckpointer
 from core.task_executor import TaskGraphExecutor
 from core.task_graph import TaskGraphError
@@ -172,55 +172,130 @@ async def resume_checkpoint(request: Request, run_id: str):
             else RedirectResponse(url="/tasks", status_code=303)
         )
     _RESUMING_CHECKPOINTS.add(run_id)
+    pg_coord = getattr(m, "pg_coordinator", None)
     try:
-        claim = await m.db.execute(
-            "UPDATE run_checkpoints SET status='running', updated_at=CURRENT_TIMESTAMP "
-            "WHERE run_id=? AND tenant_id=? AND status IN ('paused', 'aborted', 'failed', 'running')",
-            (run_id, tid),
+        lock_ctx = (
+            pg_coord.advisory_lock(f"checkpoint:{run_id}")
+            if pg_coord is not None and getattr(pg_coord, "is_postgres", False)
+            else None
         )
-        if not claim.rowcount:
-            return (
-                JSONResponse({"ok": False, "error": "checkpoint already running"}, status_code=409)
-                if want_json
-                else RedirectResponse(url="/tasks", status_code=303)
+        if lock_ctx is not None:
+            async with lock_ctx as acquired:
+                if not acquired:
+                    return (
+                        JSONResponse(
+                            {"ok": False, "error": "checkpoint already running"}, status_code=409
+                        )
+                        if want_json
+                        else RedirectResponse(url="/tasks", status_code=303)
+                    )
+                claim = await m.db.execute(
+                    "UPDATE run_checkpoints SET status='running', updated_at=CURRENT_TIMESTAMP "
+                    "WHERE run_id=? AND tenant_id=? AND status IN ('paused', 'aborted', 'failed', 'running')",
+                    (run_id, tid),
+                )
+                if not claim.rowcount:
+                    return (
+                        JSONResponse(
+                            {"ok": False, "error": "checkpoint already running"}, status_code=409
+                        )
+                        if want_json
+                        else RedirectResponse(url="/tasks", status_code=303)
+                    )
+                caller_role = m._access_role_of(request)
+                creator_role = (cp.get("turn") or {}).get("creator_access_role")
+                _RANK = {"viewer": 0, "member": 1, "admin": 2}
+                eff_role = caller_role
+                eff_roots = m._workdir_roots_for(request)
+                if (
+                    creator_role in _RANK
+                    and eff_role in _RANK
+                    and _RANK[creator_role] < _RANK[eff_role]
+                ):
+                    eff_role = creator_role
+                    eff_roots = ()
+                elif creator_role != "admin" and eff_role == "admin":
+                    eff_roots = ()
+                agent = m.AgentLoop(
+                    AgentConfig(
+                        role=cp["role"],
+                        session_id=cp["session_id"],
+                        user_id=cp.get("user_id") or "default",
+                        autopilot=True,
+                        run_id=run_id,
+                        resume_from_run_id=run_id,
+                        workdir_roots=eff_roots,
+                        access_role=eff_role,
+                        tenant_id=tid,
+                    ),
+                    db=m.db,
+                    approval=m.approval_gate,
+                    question_gate=m.question_gate,
+                )
+                tokens: list[str] = []
+                err_msg: str | None = None
+                async for ev in agent.run(cp["prompt"]):
+                    if ev.type == "token":
+                        tokens.append(ev.text)
+                    elif ev.type == "guardrail" and ev.replacement_text is not None:
+                        tokens = [ev.replacement_text]
+                    elif ev.type == "error":
+                        err_msg = ev.text or ev.detail or "checkpoint resume failed"
+        else:
+            claim = await m.db.execute(
+                "UPDATE run_checkpoints SET status='running', updated_at=CURRENT_TIMESTAMP "
+                "WHERE run_id=? AND tenant_id=? AND status IN ('paused', 'aborted', 'failed', 'running')",
+                (run_id, tid),
             )
+            if not claim.rowcount:
+                return (
+                    JSONResponse(
+                        {"ok": False, "error": "checkpoint already running"}, status_code=409
+                    )
+                    if want_json
+                    else RedirectResponse(url="/tasks", status_code=303)
+                )
 
-        caller_role = m._access_role_of(request)
-        creator_role = (cp.get("turn") or {}).get("creator_access_role")
-        _RANK = {"viewer": 0, "member": 1, "admin": 2}
-        eff_role = caller_role
-        eff_roots = m._workdir_roots_for(request)
-        if creator_role in _RANK and eff_role in _RANK and _RANK[creator_role] < _RANK[eff_role]:
-            eff_role = creator_role
-            eff_roots = ()
-        elif creator_role != "admin" and eff_role == "admin":
-            eff_roots = ()
+            caller_role = m._access_role_of(request)
+            creator_role = (cp.get("turn") or {}).get("creator_access_role")
+            _RANK = {"viewer": 0, "member": 1, "admin": 2}
+            eff_role = caller_role
+            eff_roots = m._workdir_roots_for(request)
+            if (
+                creator_role in _RANK
+                and eff_role in _RANK
+                and _RANK[creator_role] < _RANK[eff_role]
+            ):
+                eff_role = creator_role
+                eff_roots = ()
+            elif creator_role != "admin" and eff_role == "admin":
+                eff_roots = ()
 
-        agent = m.AgentLoop(
-            AgentConfig(
-                role=cp["role"],
-                session_id=cp["session_id"],
-                user_id=cp.get("user_id") or "default",
-                autopilot=True,
-                run_id=run_id,
-                resume_from_run_id=run_id,
-                workdir_roots=eff_roots,
-                access_role=eff_role,
-                tenant_id=tid,
-            ),
-            db=m.db,
-            approval=m.approval_gate,
-            question_gate=m.question_gate,
-        )
-        tokens: list[str] = []
-        err_msg: str | None = None
-        async for ev in agent.run(cp["prompt"]):
-            if ev.type == "token":
-                tokens.append(ev.text)
-            elif ev.type == "guardrail" and ev.replacement_text is not None:
-                tokens = [ev.replacement_text]
-            elif ev.type == "error":
-                err_msg = ev.text or ev.detail or "checkpoint resume failed"
+            agent = m.AgentLoop(
+                AgentConfig(
+                    role=cp["role"],
+                    session_id=cp["session_id"],
+                    user_id=cp.get("user_id") or "default",
+                    autopilot=True,
+                    run_id=run_id,
+                    resume_from_run_id=run_id,
+                    workdir_roots=eff_roots,
+                    access_role=eff_role,
+                    tenant_id=tid,
+                ),
+                db=m.db,
+                approval=m.approval_gate,
+                question_gate=m.question_gate,
+            )
+            tokens = []
+            err_msg = None
+            async for ev in agent.run(cp["prompt"]):
+                if ev.type == "token":
+                    tokens.append(ev.text)
+                elif ev.type == "guardrail" and ev.replacement_text is not None:
+                    tokens = [ev.replacement_text]
+                elif ev.type == "error":
+                    err_msg = ev.text or ev.detail or "checkpoint resume failed"
     finally:
         _RESUMING_CHECKPOINTS.discard(run_id)
     if want_json:
@@ -321,6 +396,20 @@ async def resume_task_graph(request: Request, task_id: str):
         tenant_id=current_tenant_id(),
     )
     if wants_async_request(request):
+        claim = await m.db.execute(
+            "UPDATE task_graphs SET status='running', finished_at=NULL "
+            "WHERE id=? AND (tenant_id=? OR (?='default' AND tenant_id IS NULL)) "
+            "AND status IN ('failed', 'partial', 'paused', 'aborted')",
+            (task_id, tid, tid),
+        )
+        if not claim.rowcount:
+            return (
+                JSONResponse(
+                    {"ok": False, "error": "task is already running or completed"}, status_code=409
+                )
+                if want_json
+                else RedirectResponse(url=f"/tasks?selected={task_id}", status_code=303)
+            )
         owner_uid = (
             str(getattr(request.state, "user", None).id)
             if getattr(request.state, "user", None) is not None
@@ -328,15 +417,41 @@ async def resume_task_graph(request: Request, task_id: str):
         )
 
         async def _resume_bg():
-            return await executor.resume(task_id)
+            try:
+                return await executor.resume(task_id, already_claimed=True)
+            except Exception:
+                await m.db.execute(
+                    "UPDATE task_graphs SET status='failed', finished_at=CURRENT_TIMESTAMP "
+                    "WHERE id=? AND (tenant_id=? OR (?='default' AND tenant_id IS NULL)) "
+                    "AND status='running'",
+                    (task_id, tid, tid),
+                )
+                raise
 
-        job = m.bg_runner.submit(
-            "task_resume",
-            _resume_bg,
-            tenant_id=tid,
-            owner_user_id=owner_uid,
-            meta={"task_id": task_id},
-        )
+        async def _on_cancel_resume():
+            await m.db.execute(
+                "UPDATE task_graphs SET status='failed', finished_at=CURRENT_TIMESTAMP "
+                "WHERE id=? AND (tenant_id=? OR (?='default' AND tenant_id IS NULL)) "
+                "AND status='running'",
+                (task_id, tid, tid),
+            )
+
+        try:
+            job = m.bg_runner.submit(
+                "task_resume",
+                _resume_bg,
+                tenant_id=tid,
+                owner_user_id=owner_uid,
+                meta={"task_id": task_id},
+                on_cancel=_on_cancel_resume,
+            )
+        except BackgroundQueueFull:
+            await m.db.execute(
+                "UPDATE task_graphs SET status=?, finished_at=CURRENT_TIMESTAMP "
+                "WHERE id=? AND (tenant_id=? OR (?='default' AND tenant_id IS NULL))",
+                (task_row["status"], task_id, tid, tid),
+            )
+            return JSONResponse({"ok": False, "error": "queue_full"}, status_code=503)
         return JSONResponse(
             {
                 "ok": True,
@@ -442,10 +557,10 @@ async def list_background_jobs(request: Request, limit: int = 50):
     tid = current_tenant_id()
     clamped = max(1, min(200, limit))
     owner_filter = m._session_owner_filter(request)
-    jobs = m.bg_runner.list_jobs(
+    jobs = await m.bg_runner.list_jobs_async(
         tenant_id=tid,
         owner_user_id=owner_filter,
-        strict_ownership=m.CONFIG.strict_ownership,
+        strict_ownership=bool(m.CONFIG.strict_ownership or m.CONFIG.auth_active),
         limit=clamped,
     )
     return {"jobs": jobs}
@@ -456,9 +571,16 @@ async def get_background_job(request: Request, job_id: str):
     m = get_main()
     m._require_role(request, "viewer")
     tid = current_tenant_id()
-    job = m.bg_runner.get(job_id, tenant_id=tid)
+    job = await m.bg_runner.get_async(job_id, tenant_id=tid)
     if job is None:
         raise StarletteHTTPException(status_code=404, detail="job not found")
-    if not m._can_access_owned_resource(request, job.get("owner_user_id")):
+    job_owner = job.get("owner_user_id")
+    if m.CONFIG.auth_active and job_owner is None:
+        m._require_role(request, "admin")
+    elif not m._can_access_owned_resource(request, job_owner):
         raise StarletteHTTPException(status_code=403, detail="forbidden")
+    if m.CONFIG.auth_active and job.get("kind") == "webhook" and job.get("error"):
+        user = getattr(request.state, "user", None)
+        if user is None or user.access_role != "admin":
+            job = {**job, "error": "execution_failed"}
     return job

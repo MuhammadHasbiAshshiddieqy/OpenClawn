@@ -256,12 +256,13 @@ def test_postgres_dialect_balanced_julianday_max_and_is_param():
     out_diff = translate_sql_to_postgres(q_diff)
     assert (
         out_diff
-        == "SELECT (EXTRACT(EPOCH FROM (NOW() - COALESCE(last_used_at, created_at))) / 86400.0) AS days_idle FROM skills"
+        == "SELECT (EXTRACT(EPOCH FROM (NOW() - COALESCE(last_used_at, created_at)))::double precision / 86400.0) AS days_idle FROM skills"
     )
     assert out_diff.count("(") == out_diff.count(")")
 
-    assert "EXTRACT(EPOCH FROM NOW()) / 86400.0 + 2440587.5" in translate_sql_to_postgres(
-        "SELECT julianday('now') AS now"
+    assert (
+        "EXTRACT(EPOCH FROM NOW())::double precision / 86400.0 + 2440587.5"
+        in translate_sql_to_postgres("SELECT julianday('now') AS now")
     )
     assert translate_sql_to_postgres("UPDATE t SET v=? WHERE key=? AND value IS ?") == (
         "UPDATE t SET v=$1 WHERE key=$2 AND value IS NOT DISTINCT FROM $3"

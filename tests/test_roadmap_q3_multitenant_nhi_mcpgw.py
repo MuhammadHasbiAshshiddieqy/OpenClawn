@@ -4,8 +4,8 @@ import os
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
+import httpx
 import pytest
-from fastapi.testclient import TestClient
 
 from core.audit import RoutingAuditor
 from core.mcp_gateway import MCPPolicyGateway
@@ -177,34 +177,36 @@ async def test_nhi_token_studio_and_a2a_enforcement(q3_db):
             allowed_tools=["file_read"],
             ttl_sec=120,
         )
-        client = TestClient(wm.app, base_url="http://localhost")
-        # Wrong role -> 403
-        denied = client.post(
-            "/a2a/tasks/send",
-            json={"role": "dev", "prompt": "hi"},
-            headers={"Authorization": f"Bearer {tok}"},
-        )
-        assert denied.status_code == 403
-
-        # Matching role succeeds and propagates tenant_id
-        seen_tenants: list[str] = []
-
-        class _FakeAgent:
-            def __init__(self, agent_cfg, **kwargs):
-                seen_tenants.append(CURRENT_TENANT_ID.get())
-                assert agent_cfg.allowed_tools_override == frozenset({"file_read"})
-
-            async def run(self, prompt):
-                yield type("Ev", (), {"type": "token", "text": "ok-nhi"})()
-
-        with patch.object(wm, "AgentLoop", _FakeAgent):
-            ok = client.post(
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=wm.app), base_url="http://localhost"
+        ) as client:
+            # Wrong role -> 403
+            denied = await client.post(
                 "/a2a/tasks/send",
-                json={"role": "security", "prompt": "audit"},
+                json={"role": "dev", "prompt": "hi"},
                 headers={"Authorization": f"Bearer {tok}"},
             )
-            assert ok.status_code == 200
-            assert seen_tenants == ["tenant-nhi"]
+            assert denied.status_code == 403
+
+            # Matching role succeeds and propagates tenant_id
+            seen_tenants: list[str] = []
+
+            class _FakeAgent:
+                def __init__(self, agent_cfg, **kwargs):
+                    seen_tenants.append(CURRENT_TENANT_ID.get())
+                    assert agent_cfg.allowed_tools_override == frozenset({"file_read"})
+
+                async def run(self, prompt):
+                    yield type("Ev", (), {"type": "token", "text": "ok-nhi"})()
+
+            with patch.object(wm, "AgentLoop", _FakeAgent):
+                ok = await client.post(
+                    "/a2a/tasks/send",
+                    json={"role": "security", "prompt": "audit"},
+                    headers={"Authorization": f"Bearer {tok}"},
+                )
+                assert ok.status_code == 200
+                assert seen_tenants == ["tenant-nhi"]
 
 
 @pytest.mark.asyncio
