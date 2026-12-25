@@ -80,7 +80,14 @@
                     {% for tr in triggers %}
                     <tr>
                         <td><strong>{{ tr.name }}</strong><div class="muted" style="font-size:.76rem;">{{ tr.source_type }} · <code>{{ tr.secret_vault_key }}</code></div></td>
-                        <td><code>POST {{ base_url }}/hooks/{{ tr.slug }}</code></td>
+                        <td>
+                            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                                <code>POST {{ base_url }}/hooks/{{ tr.slug }}</code>
+                                <button type="button" class="btn-ghost btn-sm"
+                                        data-copy-text="{{ base_url }}/hooks/{{ tr.slug }}"
+                                        data-copied-label="{{ t('common.copied') }}">{{ t('common.copy') }}</button>
+                            </div>
+                        </td>
                         <td><span class="role-dot role-{{ tr.role }}"></span>{{ tr.role|upper }}</td>
                         <td><span class="tag {{ 'status-active' if tr.enabled else 'status-draft' }}">{{ 'ON' if tr.enabled else 'OFF' }}</span></td>
                         <td class="muted num-cell">{{ tr.last_triggered_at or '—' }}</td>
@@ -91,11 +98,11 @@
                                 <form method="post" action="/triggers/{{ tr.id }}/toggle" class="inline-form">
                                     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                                     <input type="hidden" name="enabled" value="{{ '0' if tr.enabled else '1' }}">
-                                    <button type="submit" class="btn-ghost btn-sm">{{ 'Disable' if tr.enabled else 'Enable' }}</button>
+                                    <button type="submit" class="btn-ghost btn-sm">{{ t('common.disable') if tr.enabled else t('common.enable') }}</button>
                                 </form>
                                 <form method="post" action="/triggers/{{ tr.id }}/delete" class="inline-form" data-confirm="{{ t('triggers.delete_confirm') }}">
                                     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-                                    <button type="submit" class="btn-ghost btn-sm danger">Delete</button>
+                                    <button type="submit" class="btn-ghost btn-sm danger">{{ t('common.delete') }}</button>
                                 </form>
                             </div>
                         </td>
@@ -135,9 +142,9 @@
                 <thead>
                     <tr>
                         <th>{{ t('triggers.name_label') }}</th>
-                        <th>Event</th>
+                        <th>{{ t('common.col_event') }}</th>
                         <th>{{ t('triggers.status_col') }}</th>
-                        <th>Proposals</th>
+                        <th>{{ t('common.col_proposals') }}</th>
                         <th>{{ t('triggers.last_col') }}</th>
                     </tr>
                 </thead>

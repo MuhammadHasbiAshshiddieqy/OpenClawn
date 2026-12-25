@@ -574,6 +574,63 @@ select {
 }
 .killswitch-banner .btn-ghost { border-color: rgba(239, 68, 68, .45); color: var(--text); }
 
+/* Accessibility: skip link, theme icon swap & reduced motion */
+.skip-link {
+    position: fixed;
+    top: -100px;
+    left: 12px;
+    z-index: 300;
+    padding: 8px 14px;
+    border-radius: var(--radius-sm);
+    background: var(--accent-strong);
+    color: #fff;
+    font-size: .82rem;
+    font-weight: 600;
+    text-decoration: none;
+    box-shadow: var(--shadow-md);
+}
+.skip-link:focus { top: 10px; }
+
+[data-theme="light"] .theme-toggle-btn .icon-sun { display: none; }
+html:not([data-theme="light"]) .theme-toggle-btn .icon-moon { display: none; }
+
+/* Light-theme syntax highlighting parity (overrides atom-one-dark defaults) */
+.hljs { background: transparent !important; }
+[data-theme="light"] .hljs { color: #24292e; background: transparent !important; }
+[data-theme="light"] .hljs-comment,
+[data-theme="light"] .hljs-quote { color: #6a737d; font-style: italic; }
+[data-theme="light"] .hljs-doctag,
+[data-theme="light"] .hljs-formula,
+[data-theme="light"] .hljs-keyword { color: #a626a4; }
+[data-theme="light"] .hljs-deletion,
+[data-theme="light"] .hljs-name,
+[data-theme="light"] .hljs-section,
+[data-theme="light"] .hljs-selector-tag,
+[data-theme="light"] .hljs-subst { color: #cf222e; }
+[data-theme="light"] .hljs-literal { color: #0550ae; }
+[data-theme="light"] .hljs-addition,
+[data-theme="light"] .hljs-attribute,
+[data-theme="light"] .hljs-meta .hljs-string,
+[data-theme="light"] .hljs-regexp,
+[data-theme="light"] .hljs-string { color: #116329; }
+[data-theme="light"] .hljs-attr,
+[data-theme="light"] .hljs-number,
+[data-theme="light"] .hljs-selector-attr,
+[data-theme="light"] .hljs-selector-class,
+[data-theme="light"] .hljs-selector-pseudo,
+[data-theme="light"] .hljs-template-variable,
+[data-theme="light"] .hljs-type,
+[data-theme="light"] .hljs-variable { color: #953800; }
+[data-theme="light"] .hljs-bullet,
+[data-theme="light"] .hljs-link,
+[data-theme="light"] .hljs-meta,
+[data-theme="light"] .hljs-selector-id,
+[data-theme="light"] .hljs-symbol,
+[data-theme="light"] .hljs-title { color: #0969da; }
+[data-theme="light"] .hljs-built_in,
+[data-theme="light"] .hljs-class .hljs-title,
+[data-theme="light"] .hljs-title.class_ { color: #9a6700; }
+
 /* Accessibility: respect reduced motion */
 @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after {

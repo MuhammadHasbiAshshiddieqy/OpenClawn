@@ -168,10 +168,10 @@
             <table id="builtin-tools-table">
                 <thead>
                     <tr>
-                        <th>Tool</th>
-                        <th>Group</th>
-                        <th>Gate</th>
-                        <th>Description</th>
+                        <th>{{ t('common.col_tool') }}</th>
+                        <th>{{ t('common.col_group') }}</th>
+                        <th>{{ t('common.col_gate') }}</th>
+                        <th>{{ t('common.col_description') }}</th>
                     </tr>
                 </thead>
                 <tbody>
@@ -190,6 +190,7 @@
                 </tbody>
             </table>
         </div>
+        <div id="builtin-tools-empty" class="empty-state muted" hidden style="margin-top:10px;">{{ t('common.no_results') }}</div>
     </div>
 </div>
 {% endblock %}
@@ -199,12 +200,17 @@
 (function () {
     'use strict';
     const search = document.getElementById('builtin-tool-search');
+    const emptyTools = document.getElementById('builtin-tools-empty');
     if (search) {
         search.addEventListener('input', function () {
             const q = search.value.trim().toLowerCase();
+            let visible = 0;
             document.querySelectorAll('#builtin-tools-table tbody tr').forEach(function (tr) {
-                tr.hidden = !!q && (tr.dataset.search || '').indexOf(q) === -1;
+                const hide = !!q && (tr.dataset.search || '').indexOf(q) === -1;
+                tr.hidden = hide;
+                if (!hide) visible++;
             });
+            if (emptyTools) emptyTools.hidden = visible > 0;
         });
     }
 
@@ -254,7 +260,7 @@
             if (!out) return;
             out.hidden = false;
             out.className = 'audit-result';
-            out.textContent = 'Running dry-run…';
+            out.textContent = {{ t('tools.dry_run_running')|tojson }};
             try {
                 const resp = await fetch('/tools/' + encodeURIComponent(id) + '/test', {
                     method: 'POST',
@@ -267,8 +273,8 @@
                 const data = await resp.json();
                 out.className = 'audit-result ' + (data.ok ? 'is-ok' : 'is-bad');
                 out.textContent = data.ok
-                    ? ('Dry-run OK: ' + data.rendered.method + ' ' + data.rendered.url)
-                    : ('Blocked/Error: ' + (data.error || ('HTTP ' + resp.status)));
+                    ? ({{ t('tools.dry_run_ok')|tojson }} + ' ' + data.rendered.method + ' ' + data.rendered.url)
+                    : ({{ t('tools.dry_run_err')|tojson }} + ' ' + (data.error || ('HTTP ' + resp.status)));
             } catch (err) {
                 out.className = 'audit-result is-bad';
                 out.textContent = err.message;

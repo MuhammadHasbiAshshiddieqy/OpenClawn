@@ -153,14 +153,35 @@
 
     // ── Dark/Light theme toggle (zero-FOUC localStorage pref) ───────────────
     const themeBtn = document.getElementById('theme-toggle-btn');
+    function syncThemeAria() {
+        if (!themeBtn) return;
+        const isLight = document.documentElement.getAttribute('data-theme') === 'light';
+        themeBtn.setAttribute('aria-pressed', isLight ? 'true' : 'false');
+    }
+    syncThemeAria();
     if (themeBtn) {
         themeBtn.addEventListener('click', function () {
             const root = document.documentElement;
             const next = root.getAttribute('data-theme') === 'light' ? 'dark' : 'light';
             root.setAttribute('data-theme', next);
+            syncThemeAria();
             try { localStorage.setItem('openclawn_theme', next); } catch (_) {}
         });
     }
+
+    // ── Reusable [data-copy-text] clipboard button helper ───────────────────
+    document.addEventListener('click', function (e) {
+        const btn = e.target && e.target.closest ? e.target.closest('[data-copy-text]') : null;
+        if (!btn) return;
+        const txt = btn.dataset.copyText || '';
+        if (!txt || !navigator.clipboard) return;
+        navigator.clipboard.writeText(txt).then(function () {
+            const orig = btn.dataset.origLabel || btn.textContent;
+            btn.dataset.origLabel = orig;
+            btn.textContent = btn.dataset.copiedLabel || 'Copied';
+            setTimeout(function () { btn.textContent = orig; }, 1500);
+        }).catch(function () {});
+    });
 
     // ── Desktop sidebar collapse (⌘B / Ctrl+B) & collapsible nav groups ─────
     const collapseBtn = document.getElementById('sidebar-collapse-btn');
@@ -438,8 +459,25 @@
         else if (item.href) window.location.href = item.href;
     }
 
+    let lastCmdFocus = null;
+    function trapFocus(container, e) {
+        if (!container || e.key !== 'Tab') return;
+        const focusable = Array.from(
+            container.querySelectorAll('a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])')
+        ).filter(function (el) { return el.offsetParent !== null; });
+        if (!focusable.length) return;
+        const first = focusable[0];
+        const last = focusable[focusable.length - 1];
+        if (e.shiftKey && document.activeElement === first) {
+            e.preventDefault(); last.focus();
+        } else if (!e.shiftKey && document.activeElement === last) {
+            e.preventDefault(); first.focus();
+        }
+    }
+
     function openCmdPalette() {
         if (!cmdOverlay || !cmdInput) return;
+        lastCmdFocus = document.activeElement;
         cmdOverlay.hidden = false;
         cmdInput.value = '';
         renderCommands('');
@@ -449,6 +487,11 @@
     function closeCmdPalette() {
         if (!cmdOverlay) return;
         cmdOverlay.hidden = true;
+        const prev = lastCmdFocus;
+        lastCmdFocus = null;
+        if (prev && typeof prev.focus === 'function') {
+            try { prev.focus(); } catch (_) {}
+        }
     }
 
     function moveCmdSelection(delta) {
@@ -477,6 +520,10 @@
         });
     }
     document.addEventListener('keydown', function (e) {
+        if (e.key === 'Tab') {
+            if (confirmModal && !confirmModal.hidden) { trapFocus(confirmModal, e); return; }
+            if (cmdOverlay && !cmdOverlay.hidden) { trapFocus(cmdOverlay, e); return; }
+        }
         if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
             e.preventDefault();
             if (cmdOverlay && !cmdOverlay.hidden) closeCmdPalette();

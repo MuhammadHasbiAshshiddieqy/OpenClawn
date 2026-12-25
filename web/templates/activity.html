@@ -42,7 +42,7 @@
             <div class="table-wrap" style="margin-top:12px;">
                 <table>
                     <thead>
-                        <tr><th>Run</th><th>Role</th><th>Status</th><th>Tokens</th>{% if is_admin %}<th></th>{% endif %}</tr>
+                        <tr><th>{{ t('common.col_run') }}</th><th>{{ t('common.col_role') }}</th><th>{{ t('common.col_status') }}</th><th>{{ t('common.col_tokens') }}</th>{% if is_admin %}<th></th>{% endif %}</tr>
                     </thead>
                     <tbody>
                         {% for run in control.active_runs %}
@@ -57,17 +57,17 @@
                                     {% if run.status == 'paused' %}
                                     <form method="post" action="/control/runs/{{ run.run_id }}/resume" class="inline-form">
                                         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-                                        <button type="submit" class="btn-ghost btn-sm">Resume</button>
+                                        <button type="submit" class="btn-ghost btn-sm">{{ t('control.btn_resume') }}</button>
                                     </form>
                                     {% else %}
                                     <form method="post" action="/control/runs/{{ run.run_id }}/pause" class="inline-form">
                                         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-                                        <button type="submit" class="btn-ghost btn-sm">Pause</button>
+                                        <button type="submit" class="btn-ghost btn-sm">{{ t('control.btn_pause') }}</button>
                                     </form>
                                     {% endif %}
                                     <form method="post" action="/control/runs/{{ run.run_id }}/abort" class="inline-form">
                                         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-                                        <button type="submit" class="btn-ghost btn-sm danger">Abort</button>
+                                        <button type="submit" class="btn-ghost btn-sm danger">{{ t('control.btn_abort') }}</button>
                                     </form>
                                 </div>
                             </td>

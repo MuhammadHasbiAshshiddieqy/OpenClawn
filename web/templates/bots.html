@@ -113,9 +113,15 @@
                 </div>
 
                 <div class="field">
-                    <div class="section-head-row" style="margin-bottom:6px;">
-                        <label>{{ t('bots.field_tools') }}</label>
-                        <div class="tool-preset-bar">
+                    <div class="section-head-row" style="margin-bottom:6px;gap:8px;flex-wrap:wrap;">
+                        <div style="display:flex;align-items:center;gap:8px;">
+                            <label>{{ t('bots.field_tools') }}</label>
+                            <span id="bot-tools-count" class="tag">0 {{ t('bots.selected_tools') }}</span>
+                        </div>
+                        <div class="tool-preset-bar" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                            <input type="text" id="bot-tools-filter" class="bot-search-input"
+                                   placeholder="{{ t('bots.filter_tools_ph') }}"
+                                   aria-label="{{ t('bots.filter_tools_ph') }}" style="max-width:180px;">
                             {% for pname, ptools in tool_presets.items() %}
                             <button type="button" class="btn-ghost btn-sm" data-preset='{{ ptools|tojson }}'>{{ pname }}</button>
                             {% endfor %}
@@ -201,6 +207,7 @@
             </div>
             {% endfor %}
         </div>
+        <div id="bots-search-empty" class="empty-state muted" hidden style="margin-top:10px;">{{ t('common.no_results') }}</div>
     </section>
 </div>
 {% endblock %}
@@ -235,11 +242,43 @@
         });
     }
 
+    const toolsCountEl = document.getElementById('bot-tools-count');
+    const selectedLabel = {{ t('bots.selected_tools')|tojson }};
+    function updateToolCount() {
+        if (!form || !toolsCountEl) return;
+        const n = form.querySelectorAll('input[name="tools"]:checked').length;
+        toolsCountEl.textContent = n + ' ' + selectedLabel;
+    }
+
     function setTools(tools) {
         if (!form) return;
         const set = new Set(tools || []);
         form.querySelectorAll('input[name="tools"]').forEach(cb => {
             cb.checked = set.has(cb.value);
+        });
+        updateToolCount();
+    }
+
+    if (form) {
+        form.addEventListener('change', (e) => {
+            if (e.target && e.target.name === 'tools') updateToolCount();
+        });
+        updateToolCount();
+    }
+
+    const toolFilterEl = document.getElementById('bot-tools-filter');
+    if (toolFilterEl && form) {
+        toolFilterEl.addEventListener('input', () => {
+            const q = toolFilterEl.value.trim().toLowerCase();
+            form.querySelectorAll('.tool-group-card').forEach(card => {
+                let any = false;
+                card.querySelectorAll('.tool-check').forEach(lbl => {
+                    const hide = !!q && (lbl.textContent || '').toLowerCase().indexOf(q) === -1;
+                    lbl.hidden = hide;
+                    if (!hide) any = true;
+                });
+                card.hidden = !any;
+            });
         });
     }
 
@@ -258,7 +297,7 @@
         if (editing) {
             form.action = '/bots/' + encodeURIComponent(spec.slug) + '/update';
             slugEl.readOnly = true;
-            if (headingEl) headingEl.textContent = 'Edit ' + spec.name;
+            if (headingEl) headingEl.textContent = {{ t('bots.edit_prefix')|tojson }} + ' ' + spec.name;
             if (saveBtn) saveBtn.textContent = {{ t('bots.save_btn')|tojson }};
             if (cancelBtn) cancelBtn.hidden = false;
         } else {
@@ -314,19 +353,25 @@
     });
 
     const searchEl = document.getElementById('bot-search-input');
+    const emptyBotsEl = document.getElementById('bots-search-empty');
     if (searchEl) {
         searchEl.addEventListener('input', () => {
             const q = searchEl.value.trim().toLowerCase();
+            let visible = 0;
             document.querySelectorAll('#installed-bots-grid .bot-card').forEach(card => {
                 const hay = card.dataset.search || '';
-                card.hidden = !!q && !hay.includes(q);
+                const hide = !!q && !hay.includes(q);
+                card.hidden = hide;
+                if (!hide) visible++;
             });
+            if (emptyBotsEl) emptyBotsEl.hidden = visible > 0;
         });
     }
 
     if (cancelBtn) {
         cancelBtn.addEventListener('click', () => {
             form.reset();
+            updateToolCount();
             form.action = '/bots/create';
             slugEl.readOnly = false;
             slugEdited = false;

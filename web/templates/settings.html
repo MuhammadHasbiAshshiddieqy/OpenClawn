@@ -214,7 +214,16 @@
             <h2>{{ t('vault.title') }}</h2>
             <p class="muted section-lead">{{ t('vault.subtitle') }}</p>
             {% if not encryption_ready %}
-            <div class="banner-warn">{{ t('vault.enc_missing') }}</div>
+            <div class="banner-warn">
+                <div>{{ t('vault.enc_missing') }}</div>
+                <div style="margin-top:6px;display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                    <span class="muted">{{ t('vault.keygen_hint') }}</span>
+                    <code>python3 -c "import secrets; print(secrets.token_urlsafe(32))"</code>
+                    <button type="button" class="btn-ghost btn-sm"
+                            data-copy-text='python3 -c "import secrets; print(secrets.token_urlsafe(32))"'
+                            data-copied-label="{{ t('common.copied') }}">{{ t('common.copy') }}</button>
+                </div>
+            </div>
             {% else %}
             <div class="banner banner-safe" style="margin-bottom:14px;">{{ t('vault.enc_ready') }}</div>
             {% endif %}
@@ -248,7 +257,7 @@
             <div class="table-wrap" style="margin-bottom:18px;">
                 <table>
                     <thead>
-                        <tr><th>Key</th><th>Provider</th><th>Status</th><th>Source</th></tr>
+                        <tr><th>{{ t('common.col_key') }}</th><th>{{ t('common.col_provider') }}</th><th>{{ t('common.col_status') }}</th><th>{{ t('common.col_source') }}</th></tr>
                     </thead>
                     <tbody>
                         {% for pk in provider_keys %}
@@ -274,7 +283,7 @@
             <div class="table-wrap">
                 <table>
                     <thead>
-                        <tr><th>Key</th><th>Description</th><th>Updated</th><th></th></tr>
+                        <tr><th>{{ t('common.col_key') }}</th><th>{{ t('common.col_description') }}</th><th>{{ t('common.col_updated') }}</th><th></th></tr>
                     </thead>
                     <tbody>
                         {% for vk in vault_keys %}
