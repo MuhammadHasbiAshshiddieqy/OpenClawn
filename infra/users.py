@@ -69,6 +69,14 @@ class UserStore:
         )
         return User(**row) if row else None
 
+    async def get_by_id_any_tenant(self, user_id: int) -> User | None:
+        """Resolve an authenticated session cookie's user_id across tenants."""
+        row = await self.db.fetchone(
+            "SELECT id, tenant_id, subject, email, name, access_role FROM users WHERE id=?",
+            (user_id,),
+        )
+        return User(**row) if row else None
+
     async def upsert_on_login(
         self, subject: str, email: str | None = None, name: str | None = None
     ) -> User:

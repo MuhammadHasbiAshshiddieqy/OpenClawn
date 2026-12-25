@@ -113,5 +113,160 @@
         </div>
         {% endif %}
     </section>
+
+    {% if is_admin %}
+    <section class="page-section" id="nhi-tokens">
+        <h2>{{ t('studio.tokens_title') }}</h2>
+        <p class="muted">{{ t('studio.tokens_subtitle') }}</p>
+        {% if msg == 'revoked' %}
+        <div class="saved-banner">{{ t('studio.notice_revoked') }}</div>
+        {% endif %}
+        {% if error == 'invalid_jti' %}
+        <div class="error-banner">{{ t('studio.err_invalid_jti') }}</div>
+        {% endif %}
+        <div class="card">
+            <form id="mint-token-form" class="field-stack">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <div class="sim-grid">
+                    <div class="field">
+                        <label for="nhi-role">{{ t('policy.col_role') }}</label>
+                        <select id="nhi-role" name="role">
+                            {% for r in roles_data %}
+                            <option value="{{ r.role }}">{{ r.role|upper }} — {{ r.title }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div class="field">
+                        <label for="nhi-ttl">{{ t('studio.ttl_label') }}</label>
+                        <select id="nhi-ttl" name="ttl_sec">
+                            <option value="300">5 min (300s)</option>
+                            <option value="900">15 min (900s)</option>
+                            <option value="3600">1 hour (3600s)</option>
+                        </select>
+                    </div>
+                    <div class="field">
+                        <label for="nhi-tools">{{ t('studio.tools_scope_label') }}</label>
+                        <input id="nhi-tools" type="text" name="allowed_tools" placeholder="{{ t('studio.tools_scope_placeholder') }}">
+                    </div>
+                </div>
+                <div class="form-actions">
+                    <button type="submit" class="btn-primary">{{ t('studio.mint_btn') }}</button>
+                </div>
+            </form>
+            <div id="mint-token-result" hidden class="field-stack" style="margin-top:0.75rem;">
+                <div class="muted">{{ t('studio.token_minted_once') }}</div>
+                <pre id="mint-token-output" class="code-preview" style="word-break:break-all;white-space:pre-wrap;"></pre>
+                <div class="audit-actions">
+                    <button type="button" id="mint-copy-btn" class="btn-ghost btn-sm">{{ t('index.copy') }}</button>
+                    <form method="post" action="/studio/agent-token/revoke" class="inline-form">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                        <input type="hidden" id="mint-revoke-jti" name="jti" value="">
+                        <button type="submit" class="btn-ghost btn-sm danger">{{ t('studio.revoke_btn') }}</button>
+                    </form>
+                </div>
+            </div>
+        </div>
+
+        <div class="card" style="margin-top:0.75rem;">
+            <form method="post" action="/studio/agent-token/revoke" class="field-stack">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <div class="field">
+                    <label for="revoke-input">{{ t('studio.revoke_input_label') }}</label>
+                    <input id="revoke-input" type="text" name="token" placeholder="{{ t('studio.revoke_placeholder') }}" required>
+                </div>
+                <div class="form-actions">
+                    <button type="submit" class="btn-ghost btn-sm danger">{{ t('studio.revoke_btn') }}</button>
+                </div>
+            </form>
+        </div>
+
+        <h3 style="margin-top:1rem;">{{ t('studio.revoked_list_title') }}</h3>
+        {% if not revoked_tokens %}
+        <div class="empty-state muted">{{ t('studio.no_revoked') }}</div>
+        {% else %}
+        <div class="table-wrap">
+            <table>
+                <thead>
+                    <tr>
+                        <th>{{ t('studio.col_jti') }}</th>
+                        <th>{{ t('policy.col_role') }}</th>
+                        <th>{{ t('studio.col_revoked_by') }}</th>
+                        <th>{{ t('studio.col_revoked_at') }}</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for rt in revoked_tokens %}
+                    <tr>
+                        <td><code>{{ rt.jti }}</code></td>
+                        <td>{{ rt.role|upper if rt.role else '—' }}</td>
+                        <td class="muted">{{ rt.revoked_by or '—' }}</td>
+                        <td class="muted num-cell">{{ rt.revoked_at }}</td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% endif %}
+    </section>
+    <script>
+    (function () {
+        const form = document.getElementById('mint-token-form');
+        if (!form) return;
+        const box = document.getElementById('mint-token-result');
+        const out = document.getElementById('mint-token-output');
+        const jtiInput = document.getElementById('mint-revoke-jti');
+        const copyBtn = document.getElementById('mint-copy-btn');
+        function csrfToken() {
+            const inp = form.querySelector('input[name="csrf_token"]');
+            if (inp && inp.value) return inp.value;
+            const m = document.cookie.match(/(?:^|;\s*)openclawn_csrf=([^;]+)/);
+            return m ? decodeURIComponent(m[1]) : '';
+        }
+        form.addEventListener('submit', async function (ev) {
+            ev.preventDefault();
+            const rawTools = document.getElementById('nhi-tools').value || '';
+            const payload = {
+                role: document.getElementById('nhi-role').value,
+                ttl_sec: parseInt(document.getElementById('nhi-ttl').value, 10) || 300,
+                allowed_tools: rawTools.split(',').map(s => s.trim()).filter(Boolean)
+            };
+            try {
+                const res = await fetch('/studio/agent-token', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'Accept': 'application/json',
+                        'X-CSRF-Token': csrfToken()
+                    },
+                    body: JSON.stringify(payload)
+                });
+                const data = await res.json();
+                if (!res.ok || !data.ok) {
+                    out.textContent = (data && data.error) || ('HTTP ' + res.status);
+                    jtiInput.value = '';
+                } else {
+                    out.textContent = data.token + '\nJTI: ' + data.claims.jti;
+                    jtiInput.value = data.claims.jti;
+                }
+                box.hidden = false;
+            } catch (err) {
+                out.textContent = String(err);
+                box.hidden = false;
+            }
+        });
+        if (copyBtn) {
+            copyBtn.addEventListener('click', function () {
+                const tok = (out.textContent || '').split('\n')[0];
+                if (tok && navigator.clipboard) {
+                    navigator.clipboard.writeText(tok).then(function () {
+                        copyBtn.textContent = {{ t('index.copied')|tojson }};
+                        setTimeout(function () { copyBtn.textContent = {{ t('index.copy')|tojson }}; }, 1500);
+                    }).catch(function () {});
+                }
+            });
+        }
+    })();
+    </script>
+    {% endif %}
 </div>
 {% endblock %}

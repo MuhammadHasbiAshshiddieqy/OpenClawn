@@ -170,6 +170,16 @@ STRINGS: dict[str, dict[str, str]] = {
         "id": "Model diturunkan demi anggaran: {detail}",
     },
     "index.status_stop": {"en": "Halt", "id": "Halt"},
+    "index.status_kill_switch": {"en": "Kill switch", "id": "Kill switch"},
+    "index.status_kill_switch_msg": {
+        "en": "Execution halted: {detail}",
+        "id": "Eksekusi dihentikan: {detail}",
+    },
+    "index.status_aborted": {"en": "Aborted", "id": "Dibatalkan"},
+    "index.status_aborted_msg": {
+        "en": "Run aborted ({detail})",
+        "id": "Run dibatalkan ({detail})",
+    },
     "index.status_loop_stopped": {
         "en": "Loop stopped: {detail} called repeatedly",
         "id": "Loop dihentikan: {detail} dipanggil berulang",
@@ -932,6 +942,41 @@ STRINGS: dict[str, dict[str, str]] = {
     "studio.col_turns": {"en": "Turns", "id": "Turn"},
     "studio.col_first_seen": {"en": "First seen", "id": "Pertama terlihat"},
     "studio.col_last_seen": {"en": "Last seen", "id": "Terakhir terlihat"},
+    "studio.tokens_title": {
+        "en": "Scoped NHI Agent Tokens (A2A / MCP)",
+        "id": "Token Agent NHI Terbatas (A2A / MCP)",
+    },
+    "studio.tokens_subtitle": {
+        "en": "Mint short-lived HMAC-SHA256 agent tokens and persist revocations across restarts.",
+        "id": "Buat token agent HMAC-SHA256 berumur pendek dan simpan pencabutan lintas restart.",
+    },
+    "studio.mint_btn": {"en": "Mint token", "id": "Buat token"},
+    "studio.revoke_btn": {"en": "Revoke", "id": "Cabut"},
+    "studio.ttl_label": {"en": "TTL", "id": "Masa berlaku"},
+    "studio.tools_scope_label": {
+        "en": "Allowed tools (optional)",
+        "id": "Tool diizinkan (opsional)",
+    },
+    "studio.tools_scope_placeholder": {"en": "file_read, grep", "id": "file_read, grep"},
+    "studio.revoke_input_label": {
+        "en": "Revoke by token or JTI",
+        "id": "Cabut dengan token atau JTI",
+    },
+    "studio.revoke_placeholder": {"en": "agt_... or jti hex", "id": "agt_... atau jti hex"},
+    "studio.revoked_list_title": {"en": "Revoked tokens", "id": "Token dicabut"},
+    "studio.no_revoked": {"en": "No revoked agent tokens.", "id": "Belum ada token yang dicabut."},
+    "studio.token_minted_once": {
+        "en": "Copy this token now — it will not be shown again.",
+        "id": "Salin token ini sekarang — tidak akan ditampilkan lagi.",
+    },
+    "studio.notice_revoked": {"en": "Agent token revoked.", "id": "Token agent berhasil dicabut."},
+    "studio.err_invalid_jti": {
+        "en": "Invalid token or JTI format.",
+        "id": "Format token atau JTI tidak valid.",
+    },
+    "studio.col_jti": {"en": "JTI", "id": "JTI"},
+    "studio.col_revoked_by": {"en": "Revoked by", "id": "Dicabut oleh"},
+    "studio.col_revoked_at": {"en": "Revoked at", "id": "Waktu pencabutan"},
     # ── Per-user Memory L2 & Profile (skills.html) ───────────────────────────
     "memory.title": {
         "en": "My Memory (L2 Facts & Profile)",

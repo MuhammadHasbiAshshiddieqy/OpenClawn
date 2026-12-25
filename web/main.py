@@ -41,7 +41,11 @@ from infra.settings import SettingsStore
 from infra.tenant import CURRENT_TENANT_ID
 from infra.users import UserStore, role_at_least
 from infra.workspace import default_workdir_roots
-from security.agent_token import verify_agent_token
+from security.agent_token import (
+    is_agent_token_revoked_db,
+    load_revoked_tokens,
+    verify_agent_token,
+)
 from security.approval import ApprovalGate
 from security.auth import (
     SESSION_COOKIE,
@@ -247,6 +251,10 @@ async def _ui_ctx(page: str = "", request: Request | None = None) -> dict:
 async def lifespan(app: FastAPI):
     setup_logging()
     await db.run_migration("migrations/001_initial.sql")
+    try:
+        await load_revoked_tokens(db)
+    except Exception as e:  # noqa: BLE001 — fail-soft on startup
+        log.warning("revoked_tokens_load_failed", error=str(e))
     if CONFIG.seed_starter_skills:
         try:
             await ensure_starter_skills(db)
@@ -481,7 +489,7 @@ async def auth_and_csrf_middleware(request: Request, call_next):
         supplied = request.headers.get("authorization", "")
         if supplied.startswith("Bearer agt_"):
             claims = verify_agent_token(supplied[7:].strip(), CONFIG.session_secret)
-            if claims is not None:
+            if claims is not None and not await is_agent_token_revoked_db(db, claims.jti):
                 request.state.a2a_authenticated = True
                 request.state.agent_token_claims = claims
         elif CONFIG.a2a_token:
@@ -518,7 +526,7 @@ async def auth_and_csrf_middleware(request: Request, call_next):
             return JSONResponse({"ok": False, "error": "unauthorized"}, status_code=401)
 
         if session_user_id is not None:
-            request.state.user = await UserStore(db).get_by_id(session_user_id)
+            request.state.user = await UserStore(db).get_by_id_any_tenant(session_user_id)
 
         refresh_session_cookie = CONFIG.idle_timeout_sec is not None
 

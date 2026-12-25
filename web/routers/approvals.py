@@ -279,8 +279,21 @@ async def approve(request: Request):
     form = await request.form()
     approval_id = (form.get("approval_id") or "").strip()
     decision = (form.get("decision") or "").strip().lower()
+    redirect_center = (form.get("redirect") or "").strip() == "center"
+    want_json = "application/json" in (request.headers.get("accept") or "")
+
+    def _done(payload: dict, notice: str, status_code: int = 200):
+        if redirect_center and not want_json:
+            return RedirectResponse(url=f"/approvals/center?notice={notice}", status_code=303)
+        if status_code != 200:
+            return JSONResponse(payload, status_code=status_code)
+        return payload
+
     if not approval_id or decision not in ("approve", "reject"):
-        return {"ok": False, "error": "approval_id dan decision (approve|reject) wajib"}
+        return _done(
+            {"ok": False, "error": "approval_id dan decision (approve|reject) wajib"},
+            "invalid",
+        )
 
     tid = current_tenant_id()
     pending = m.approval_gate.find_pending(approval_id)
@@ -291,7 +304,8 @@ async def approve(request: Request):
         if not m._can_access_owned_resource(request, pending.owner_user_id):
             return JSONResponse({"ok": False, "error": "forbidden"}, status_code=403)
         resolved = m.approval_gate.resolve(approval_id, decision == "approve")
-        return {"ok": resolved, "approval_id": approval_id, "decision": decision}
+        notice = ("executed" if decision == "approve" else "dismissed") if resolved else "failed"
+        return _done({"ok": resolved, "approval_id": approval_id, "decision": decision}, notice)
 
     row = await m.db.fetchone(
         "SELECT owner_user_id FROM approval_log WHERE approval_id=? AND decision='pending' "
@@ -299,13 +313,19 @@ async def approve(request: Request):
         (approval_id, tid, tid),
     )
     if row is None:
-        return {"ok": False, "error": "approval tidak ditemukan atau sudah diputuskan"}
+        return _done(
+            {"ok": False, "error": "approval tidak ditemukan atau sudah diputuskan"},
+            "not_found",
+        )
     if not m._can_access_owned_resource(request, row["owner_user_id"]):
         return JSONResponse({"ok": False, "error": "forbidden"}, status_code=403)
 
     if decision == "reject":
         finalized = await m.approval_gate.finalize_orphan(approval_id, "rejected")
-        return {"ok": finalized, "approval_id": approval_id, "decision": "rejected"}
+        return _done(
+            {"ok": finalized, "approval_id": approval_id, "decision": "rejected"},
+            "dismissed" if finalized else "failed",
+        )
 
     outcome = await execute_orphan_approval(
         m.db,
@@ -314,11 +334,14 @@ async def approve(request: Request):
         approval_id,
         workdir_roots=m._workdir_roots_for(request),
     )
-    return {
-        "ok": outcome["ok"],
-        "approval_id": approval_id,
-        "decision": "approved" if outcome["ok"] else decision,
-        "executed": outcome.get("executed", False),
-        "result": outcome.get("result"),
-        "error": outcome.get("error"),
-    }
+    return _done(
+        {
+            "ok": outcome["ok"],
+            "approval_id": approval_id,
+            "decision": "approved" if outcome["ok"] else decision,
+            "executed": outcome.get("executed", False),
+            "result": outcome.get("result"),
+            "error": outcome.get("error"),
+        },
+        "executed" if outcome["ok"] else "failed",
+    )

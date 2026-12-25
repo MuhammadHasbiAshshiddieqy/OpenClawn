@@ -50,11 +50,15 @@
                 <pre class="code-preview">{{ p.tool_input|tojson(indent=2) }}</pre>
                 <div class="audit-actions">
                     <form method="post" action="/approve" class="inline-form">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                        <input type="hidden" name="redirect" value="center">
                         <input type="hidden" name="approval_id" value="{{ p.approval_id }}">
                         <input type="hidden" name="decision" value="approve">
                         <button type="submit" class="btn-approve">{{ t('index.approve') }}</button>
                     </form>
                     <form method="post" action="/approve" class="inline-form">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                        <input type="hidden" name="redirect" value="center">
                         <input type="hidden" name="approval_id" value="{{ p.approval_id }}">
                         <input type="hidden" name="decision" value="reject">
                         <button type="submit" class="btn-reject">{{ t('index.reject') }}</button>
@@ -89,11 +93,15 @@
                 <pre class="code-preview">{{ p.tool_input|tojson(indent=2) }}</pre>
                 <div class="audit-actions">
                     <form method="post" action="/approve" class="inline-form">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                        <input type="hidden" name="redirect" value="center">
                         <input type="hidden" name="approval_id" value="{{ p.approval_id }}">
                         <input type="hidden" name="decision" value="approve">
                         <button type="submit" class="btn-approve">{{ t('approvals.execute_btn') }}</button>
                     </form>
                     <form method="post" action="/approve" class="inline-form">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                        <input type="hidden" name="redirect" value="center">
                         <input type="hidden" name="approval_id" value="{{ p.approval_id }}">
                         <input type="hidden" name="decision" value="reject">
                         <button type="submit" class="btn-reject">{{ t('index.reject') }}</button>

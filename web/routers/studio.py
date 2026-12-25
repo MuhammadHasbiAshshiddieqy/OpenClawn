@@ -25,7 +25,12 @@ from infra.settings import SettingsStore
 from infra.tenant import current_tenant_id
 from infra.users import UserStore
 from roles.contracts import CONTRACT_REGISTRY
-from security.agent_token import issue_agent_token
+from security.agent_token import (
+    extract_jti,
+    issue_agent_token,
+    list_revoked_tokens,
+    revoke_agent_token_db,
+)
 from security.guardrails import BUILTIN_RAILS
 from security.policy_engine import evaluate_tool_policy
 from security.vault import VaultStore, is_encryption_configured
@@ -239,6 +244,7 @@ async def studio_page(request: Request):
     m = get_main()
     roles_data = _load_all_roles_studio(m)
     identities = await RoutingAuditor(m.db).identity_report()
+    revoked_tokens = await list_revoked_tokens(m.db, tenant_id=current_tenant_id(), limit=20)
     return m.templates.TemplateResponse(
         request,
         "studio.html",
@@ -246,6 +252,9 @@ async def studio_page(request: Request):
             "roles_data": roles_data,
             "all_tools": _builtin_tool_names(),
             "identities": identities,
+            "revoked_tokens": revoked_tokens,
+            "msg": request.query_params.get("msg", ""),
+            "error": request.query_params.get("err", ""),
             **await m._ui_ctx("studio", request),
         },
     )
@@ -322,11 +331,52 @@ async def studio_issue_agent_token(request: Request):
     return JSONResponse({"ok": True, "token": token, "claims": claims.to_dict()})
 
 
+@router.post("/studio/agent-token/revoke")
+async def studio_revoke_agent_token(request: Request):
+    """Persistently revoke an NHI agent token by raw `agt_...` token or `jti`."""
+    m = get_main()
+    m._require_role(request, "admin")
+    ctype = (request.headers.get("content-type") or "").lower()
+    want_json = "application/json" in (request.headers.get("accept") or "") or (
+        "application/json" in ctype
+    )
+    if "application/json" in ctype:
+        try:
+            body = await request.json()
+        except Exception:  # noqa: BLE001
+            return JSONResponse({"ok": False, "error": "invalid json"}, status_code=400)
+        raw_val = str((body or {}).get("token") or (body or {}).get("jti") or "").strip()
+    else:
+        form = await request.form()
+        raw_val = str(form.get("token") or form.get("jti") or "").strip()
+
+    jti, expires_at, role = extract_jti(raw_val)
+    if not jti:
+        if want_json:
+            return JSONResponse({"ok": False, "error": "invalid jti or token"}, status_code=400)
+        return RedirectResponse(url="/studio?err=invalid_jti", status_code=303)
+
+    current_user = getattr(request.state, "user", None)
+    revoked_by = str(current_user.subject or current_user.id) if current_user else "admin"
+    await revoke_agent_token_db(
+        m.db,
+        jti,
+        tenant_id=current_tenant_id(),
+        role=role,
+        revoked_by=revoked_by,
+        expires_at=expires_at,
+    )
+    log.info("agent_token_revoked", jti=jti, role=role, revoked_by=revoked_by)
+    if want_json:
+        return JSONResponse({"ok": True, "jti": jti})
+    return RedirectResponse(url="/studio?msg=revoked", status_code=303)
+
+
 @router.get("/admin/users", response_class=HTMLResponse)
 async def admin_users_page(request: Request, saved: bool = False):
     m = get_main()
     m._require_role(request, "admin")
-    users = await UserStore(m.db).list_users()
+    users = await UserStore(m.db, tenant_id=current_tenant_id()).list_users()
     return m.templates.TemplateResponse(
         request,
         "admin_users.html",
@@ -350,7 +400,7 @@ async def admin_users_set_role(request: Request):
         user_id = 0
     access_role = (form.get("access_role") or "").strip()
     if user_id:
-        await UserStore(m.db).set_access_role(user_id, access_role)
+        await UserStore(m.db, tenant_id=current_tenant_id()).set_access_role(user_id, access_role)
     return RedirectResponse(url="/admin/users?saved=true", status_code=303)
 
 

@@ -685,3 +685,15 @@ CREATE TABLE IF NOT EXISTS memory_embeddings (
     UNIQUE(tenant_id, role, source_kind, source_id)
 );
 CREATE INDEX IF NOT EXISTS idx_memory_embeddings_lookup ON memory_embeddings(tenant_id, role, source_kind);
+
+-- ===================== REVOKED NHI AGENT TOKENS (Q3 2027) =====================
+CREATE TABLE IF NOT EXISTS revoked_agent_tokens (
+    jti TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL DEFAULT 'default',
+    role TEXT,
+    revoked_by TEXT,
+    expires_at INTEGER,
+    revoked_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_revoked_agent_tokens_tenant
+    ON revoked_agent_tokens(tenant_id, revoked_at DESC);

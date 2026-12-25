@@ -10,6 +10,7 @@ import base64
 import hashlib
 import hmac
 import json
+import re
 import secrets
 import time
 from dataclasses import dataclass
@@ -141,3 +142,110 @@ def revoke_agent_token(jti: str) -> None:
 
 def clear_revoked_tokens() -> None:
     _REVOKED_JTIS.clear()
+
+
+_JTI_RE = re.compile(r"^[a-zA-Z0-9_-]{6,64}$")
+
+
+def extract_jti(raw_value: str) -> tuple[str, int | None, str]:
+    """Extract (jti, expires_at, role) from either a full agt_ token or bare JTI."""
+    val = (raw_value or "").strip()
+    if not val:
+        return "", None, ""
+    if val.startswith(AGENT_TOKEN_PREFIX):
+        raw = val[len(AGENT_TOKEN_PREFIX) :]
+        if "." not in raw:
+            return "", None, ""
+        b64 = raw.split(".", 1)[0]
+        try:
+            padded = b64 + "=" * (-len(b64) % 4)
+            data = json.loads(base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8"))
+        except Exception:  # noqa: BLE001 — malformed token
+            return "", None, ""
+        if not isinstance(data, dict):
+            return "", None, ""
+        jti = str(data.get("jti") or "").strip()
+        if not _JTI_RE.match(jti):
+            return "", None, ""
+        raw_exp = data.get("exp")
+        try:
+            exp = int(raw_exp) if raw_exp is not None else None
+        except (TypeError, ValueError):
+            exp = None
+        return jti, exp, str(data.get("role") or "").strip()
+    if _JTI_RE.match(val):
+        return val, None, ""
+    return "", None, ""
+
+
+async def revoke_agent_token_db(
+    db,
+    jti: str,
+    *,
+    tenant_id: str = "default",
+    role: str = "",
+    revoked_by: str = "",
+    expires_at: int | None = None,
+) -> bool:
+    """Persist an NHI agent token revocation across server restarts."""
+    clean_jti = (jti or "").strip()
+    if not _JTI_RE.match(clean_jti):
+        return False
+    _REVOKED_JTIS.add(clean_jti)
+    await db.execute(
+        """INSERT OR IGNORE INTO revoked_agent_tokens
+           (jti, tenant_id, role, revoked_by, expires_at)
+           VALUES (?, ?, ?, ?, ?)""",
+        (clean_jti, (tenant_id or "default").strip() or "default", role, revoked_by, expires_at),
+    )
+    return True
+
+
+async def is_agent_token_revoked_db(db, jti: str) -> bool:
+    """Check in-memory revocation cache first, then fall back to persistent DB."""
+    if not jti:
+        return True
+    if jti in _REVOKED_JTIS:
+        return True
+    try:
+        row = await db.fetchone("SELECT 1 AS revoked FROM revoked_agent_tokens WHERE jti=?", (jti,))
+    except Exception:  # noqa: BLE001 — fail-soft if table missing on unmigrated DB
+        return False
+    if row:
+        _REVOKED_JTIS.add(jti)
+        return True
+    return False
+
+
+async def load_revoked_tokens(db) -> int:
+    """Purge expired revocations and warm the in-memory revocation cache at startup."""
+    now = int(time.time())
+    try:
+        await db.execute(
+            "DELETE FROM revoked_agent_tokens WHERE expires_at IS NOT NULL AND expires_at < ?",
+            (now,),
+        )
+        rows = await db.fetchall("SELECT jti FROM revoked_agent_tokens")
+    except Exception:  # noqa: BLE001 — fail-soft on unmigrated DB
+        return 0
+    for r in rows:
+        jti = str(r.get("jti") or "").strip()
+        if jti:
+            _REVOKED_JTIS.add(jti)
+    return len(rows)
+
+
+async def list_revoked_tokens(db, *, tenant_id: str = "default", limit: int = 30) -> list[dict]:
+    """List recently revoked NHI agent tokens for one tenant."""
+    tid = (tenant_id or "default").strip() or "default"
+    try:
+        rows = await db.fetchall(
+            """SELECT jti, role, revoked_by, expires_at, revoked_at
+               FROM revoked_agent_tokens
+               WHERE tenant_id=?
+               ORDER BY revoked_at DESC LIMIT ?""",
+            (tid, limit),
+        )
+        return [dict(r) for r in rows]
+    except Exception:  # noqa: BLE001 — fail-soft on unmigrated DB
+        return []

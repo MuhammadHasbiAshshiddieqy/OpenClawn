@@ -115,6 +115,8 @@ function statusLabel(text, detail) {
         case 'fallback':         return '<span class="status-tag fall">' + T.statusFall + '</span> ' + fillT(T.statusFallbackTo, safeDetail);
         case 'budget_warning':   return '<span class="status-tag fall">' + (T.statusBudget || 'Budget') + '</span> ' + fillT(T.statusBudgetWarn || 'Budget alert: __D__', safeDetail);
         case 'budget_downgrade': return '<span class="status-tag fall">' + (T.statusBudget || 'Budget') + '</span> ' + fillT(T.statusBudgetDowngrade || 'Model downgraded for budget: __D__', safeDetail);
+        case 'kill_switch':      return '<span class="status-tag stop">' + (T.statusKillSwitch || T.statusStop) + '</span> ' + fillT(T.statusKillSwitchMsg || 'Execution halted: __D__', safeDetail || 'global kill-switch');
+        case 'aborted':          return '<span class="status-tag stop">' + (T.statusAborted || T.statusStop) + '</span> ' + fillT(T.statusAbortedMsg || 'Run aborted (__D__)', safeDetail);
         case 'loop_stopped':     return '<span class="status-tag stop">' + T.statusStop + '</span> ' + fillT(T.statusLoopStopped, safeDetail);
         default:             return '<span class="status-tag">' + T.statusInfo + '</span> ' + (detail ? escapeHtml(text) + ' ' + safeDetail : escapeHtml(text));
     }
@@ -355,7 +357,7 @@ function handleStatus(s, beforeEl) {
         showStatus(statusLabel(s.text, s.detail));
     } else {
         const kind = (s.text === 'fallback' || s.text === 'budget_warning' || s.text === 'budget_downgrade') ? 'fallback'
-                   : s.text === 'loop_stopped' ? 'error' : '';
+                   : (s.text === 'loop_stopped' || s.text === 'kill_switch' || s.text === 'aborted') ? 'error' : '';
         appendAction(statusLabel(s.text, s.detail), kind, beforeEl);
     }
 }

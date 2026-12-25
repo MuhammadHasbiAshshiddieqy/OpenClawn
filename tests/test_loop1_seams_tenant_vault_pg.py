@@ -60,7 +60,7 @@ def _install_test_db(monkeypatch, db_mgr: DatabaseManager, *, auth_secret: str =
     monkeypatch.setattr(wm, "db", db_mgr)
     monkeypatch.setattr(wm, "CONFIG", cfg)
     monkeypatch.setattr(wm, "approval_gate", ApprovalGate(db_mgr, cfg))
-    monkeypatch.setattr(wm.UserStore, "get_by_id", _fake_get_by_id)
+    monkeypatch.setattr(wm.UserStore, "get_by_id_any_tenant", _fake_get_by_id)
     return cfg
 
 
@@ -90,11 +90,11 @@ async def test_sse_chat_stream_preserves_tenant_id_in_generator_and_agent_loop(d
     monkeypatch.setattr(wm, "AgentLoop", _FakeAgent)
     alpha_cookies, alpha_headers = _auth_for_user(cfg.session_secret, 10)
     beta_cookies, beta_headers = _auth_for_user(cfg.session_secret, 20)
-    client = TestClient(wm.app, base_url="http://localhost")
-    resp = client.post(
+    client_alpha = TestClient(wm.app, base_url="http://localhost", cookies=alpha_cookies)
+    client_beta = TestClient(wm.app, base_url="http://localhost", cookies=beta_cookies)
+    resp = client_alpha.post(
         "/chat/stream",
         data={"message": "hello", "role": "pm", "session_id": "sess-alpha-1"},
-        cookies=alpha_cookies,
         headers=alpha_headers,
     )
     assert resp.status_code == 200
@@ -107,25 +107,20 @@ async def test_sse_chat_stream_preserves_tenant_id_in_generator_and_agent_loop(d
     assert row is not None and row["tenant_id"] == "tenant-alpha"
 
     # Cross-tenant access to tenant-alpha's session must be blocked (403).
-    assert client.get("/chat-sessions/sess-alpha-1/turns", cookies=beta_cookies).status_code == 403
+    assert client_beta.get("/chat-sessions/sess-alpha-1/turns").status_code == 403
     assert (
-        client.delete(
-            "/chat-sessions/sess-alpha-1", cookies=beta_cookies, headers=beta_headers
-        ).status_code
-        == 403
+        client_beta.delete("/chat-sessions/sess-alpha-1", headers=beta_headers).status_code == 403
     )
-    resp_cross = client.post(
+    resp_cross = client_beta.post(
         "/chat/stream",
         data={"message": "hijack", "role": "pm", "session_id": "sess-alpha-1"},
-        cookies=beta_cookies,
         headers=beta_headers,
     )
     assert resp_cross.status_code == 403
     assert (
-        client.post(
+        client_beta.post(
             "/answer",
             data={"session_id": "sess-alpha-1", "answer": "hi"},
-            cookies=beta_cookies,
             headers=beta_headers,
         ).status_code
         == 403
@@ -204,31 +199,30 @@ async def test_approvals_skills_metrics_and_analytics_tenant_isolation(db, monke
     )
 
     # HTTP checks for tenant-b trying to read tenant-a records.
-    client = TestClient(wm.app, base_url="http://localhost")
     cookies_a, headers_a = _auth_for_user(cfg.session_secret, 30)
     cookies_b, headers_b = _auth_for_user(cfg.session_secret, 40)
+    client_a = TestClient(wm.app, base_url="http://localhost", cookies=cookies_a)
+    client_b = TestClient(wm.app, base_url="http://localhost", cookies=cookies_b)
 
-    assert client.get("/approval/ap-a", cookies=cookies_a).status_code == 200
-    assert client.get("/approval/ap-a", cookies=cookies_b).status_code == 404
-    assert client.get("/approvals/summary", cookies=cookies_b).json()["proposals"] == 1
-    assert client.get(f"/skills/{sk_a['id']}", cookies=cookies_a).status_code == 200
-    assert client.get(f"/skills/{sk_a['id']}", cookies=cookies_b).status_code == 404
-    assert client.get(f"/evidence/{ev_a['id']}", cookies=cookies_a).status_code == 200
-    assert client.get(f"/evidence/{ev_a['id']}", cookies=cookies_b).status_code == 404
+    assert client_a.get("/approval/ap-a").status_code == 200
+    assert client_b.get("/approval/ap-a").status_code == 404
+    assert client_b.get("/approvals/summary").json()["proposals"] == 1
+    assert client_a.get(f"/skills/{sk_a['id']}").status_code == 200
+    assert client_b.get(f"/skills/{sk_a['id']}").status_code == 404
+    assert client_a.get(f"/evidence/{ev_a['id']}").status_code == 200
+    assert client_b.get(f"/evidence/{ev_a['id']}").status_code == 404
     assert (
-        client.post(
+        client_b.post(
             f"/feedback/{ev_a['id']}",
             data={"rating": "5"},
-            cookies=cookies_b,
             headers=headers_b,
         ).status_code
         == 404
     )
     assert (
-        client.post(
+        client_a.post(
             f"/feedback/{ev_a['id']}",
             data={"rating": "5"},
-            cookies=cookies_a,
             headers=headers_a,
         ).status_code
         == 200
@@ -360,11 +354,10 @@ async def test_bots_router_passes_db_to_vault_and_llm(db, monkeypatch):
 
     monkeypatch.setattr("web.routers.bots.generate_bot_from_prompt", _fake_gen)
     cookies, headers = _auth_for_user(wm.CONFIG.session_secret, 1)
-    client = TestClient(wm.app, base_url="http://localhost")
+    client = TestClient(wm.app, base_url="http://localhost", cookies=cookies)
     resp = client.post(
         "/bots/generate",
         json={"prompt": "make a helper bot", "use_llm": True},
-        cookies=cookies,
         headers=headers,
     )
     assert resp.status_code == 200
