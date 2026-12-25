@@ -138,7 +138,12 @@ async def approvals_center_page(request: Request):
             if isinstance(parsed_input, dict)
             else ""
         )
-        return {**item, "diff_preview": diff_text}
+        pretty_input = (
+            json.dumps(parsed_input, indent=2, ensure_ascii=False)
+            if isinstance(parsed_input, (dict, list))
+            else str(raw_input or "")
+        )
+        return {**item, "diff_preview": diff_text, "tool_input_pretty": pretty_input}
 
     live_pending = [_attach_diff(p) for p in pending if not p.get("orphan")]
     orphan_pending = [_attach_diff(p) for p in pending if p.get("orphan")]

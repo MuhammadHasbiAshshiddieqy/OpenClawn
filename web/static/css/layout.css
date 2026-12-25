@@ -241,8 +241,21 @@ body.mode-convo .role-group .role-link.active {
 .history-delete:hover { color: var(--red-soft); background: rgba(225, 29, 72, .16); }
 
 /* ── Grouped workspace navigation ───────────────────────────────────────── */
-.nav-sections { display: flex; flex-direction: column; gap: 12px; }
+.nav-sections { display: flex; flex-direction: column; gap: 10px; }
 .nav-section { display: flex; flex-direction: column; gap: 2px; }
+.nav-section-toggle {
+    list-style: none;
+    cursor: pointer;
+    user-select: none;
+    justify-content: space-between;
+    border-radius: 6px;
+    padding: 4px 8px;
+}
+.nav-section-toggle::-webkit-details-marker { display: none; }
+.nav-section-toggle:hover { background: var(--surface-hover); color: var(--text-dim); }
+.nav-chevron { font-size: .72rem; transition: transform .15s ease; }
+details.nav-section:not([open]) .nav-chevron { transform: rotate(-90deg); }
+details.nav-section[open] > .nav-links { margin-top: 2px; }
 .nav-links { display: flex; flex-direction: column; gap: 2px; }
 .nav-link {
     display: flex; align-items: center; gap: 10px;
@@ -276,6 +289,20 @@ body.mode-convo .role-group .role-link.active {
 
 .sidebar .spacer { flex: 1 0 8px; }
 
+/* User identity pill */
+.user-pill {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 6px 10px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border);
+    background: var(--panel);
+    font-size: .76rem;
+}
+.user-pill-name {
+    min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    color: var(--text-dim); font-weight: 500;
+}
+
 /* Logout */
 .logout-form { margin: 0; }
 .logout-btn {
@@ -302,6 +329,9 @@ body.mode-convo .role-group .role-link.active {
     width: 7px; height: 7px; border-radius: 50%; flex: none;
     background: var(--green); box-shadow: 0 0 8px var(--green);
     animation: pulse 2.4s infinite;
+}
+.model-card .pulse.is-warn {
+    background: var(--amber); box-shadow: 0 0 8px var(--amber);
 }
 @keyframes pulse { 0%, 100% { opacity: 1 } 50% { opacity: .35 } }
 .model-card .val {
@@ -348,6 +378,28 @@ body.mode-convo .role-group .role-link.active {
 .topbar .role-pill.role-security { color: var(--role-security); border-color: rgba(251, 191, 36, .42);  background: rgba(251, 191, 36, .14); }
 .topbar .role-pill.is-convo      { background: var(--grad-brand); border-color: var(--accent-border); color: #fff; }
 
+.sidebar-collapse-btn {
+    display: grid;
+    place-items: center;
+    width: 30px; height: 30px;
+    border-radius: 7px;
+    border: 1px solid var(--border);
+    background: transparent;
+    color: var(--text-dim);
+    cursor: pointer;
+    flex: none;
+    transition: background .12s, color .12s, border-color .12s;
+}
+.sidebar-collapse-btn svg { width: 15px; height: 15px; }
+.sidebar-collapse-btn:hover { color: var(--text); border-color: var(--border-2); background: var(--panel-2); }
+
+@media (min-width: 901px) {
+    html.sidebar-collapsed-init .app,
+    body.sidebar-collapsed .app { grid-template-columns: 0 1fr; }
+    html.sidebar-collapsed-init .sidebar,
+    body.sidebar-collapsed .sidebar { display: none; }
+}
+
 .mobile-menu-btn {
     display: none;
     width: 36px; height: 36px;
@@ -373,6 +425,7 @@ body.mode-convo .role-group .role-link.active {
 /* ── Off-canvas responsive drawer (<= 900px) ────────────────────────────── */
 @media (max-width: 900px) {
     .app { grid-template-columns: 1fr; }
+    .sidebar-collapse-btn { display: none; }
     .mobile-menu-btn { display: grid; }
     .sidebar-close-btn { display: grid; }
     .sidebar {

@@ -140,6 +140,7 @@
     const timelineEl = document.getElementById('task-timeline');
     const resumeBtn = document.getElementById('task-resume-btn');
     let currentTaskId = '';
+    let pollTimer = null;
 
     function csrfToken() {
         if (app.dataset.csrf) return app.dataset.csrf;
@@ -224,6 +225,7 @@
     }
 
     async function loadTask(taskId) {
+        if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; }
         if (!taskId) return;
         if (resumeBtn) {
         resumeBtn.addEventListener('click', async () => {
@@ -340,6 +342,13 @@
                         '</div>';
                 }).join('');
             }
+        }
+        if (task.status === 'running') {
+            pollTimer = setTimeout(() => {
+                if (document.visibilityState === 'visible' && currentTaskId === task.task_id) {
+                    loadTask(currentTaskId);
+                }
+            }, 3000);
         }
     }
 

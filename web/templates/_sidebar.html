@@ -5,7 +5,7 @@
             <img src="/static/logo.png" alt="OpenCLAWN">
             <div>
                 <div class="name">Open<b>CLAWN</b></div>
-                <div class="tag">playful · sharp</div>
+                <div class="tag">{{ t('nav.brand_sub') }} · v{{ app_version or '1.0.0' }}</div>
             </div>
         </a>
         <button type="button"
@@ -49,8 +49,8 @@
     {% endif %}
 
     <nav class="nav-sections" aria-label="{{ t('nav.workspace') }}">
-        <div class="nav-section">
-            <div class="side-label">{{ t('nav.section_interact') }}</div>
+        <details class="nav-section" data-nav-group="interact" open>
+            <summary class="side-label nav-section-toggle"><span>{{ t('nav.section_interact') }}</span><span class="nav-chevron" aria-hidden="true">▾</span></summary>
             <div class="nav-links">
                 <a href="/" class="nav-link {{ 'active' if page == 'chat' else '' }}" {{ 'aria-current="page"'|safe if page == 'chat' else '' }}>
                     <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 3.5h11a1 1 0 011 1v6a1 1 0 01-1 1H6.5L3 14v-2.5H2.5a1 1 0 01-1-1v-6a1 1 0 011-1z"/></svg>
@@ -78,10 +78,10 @@
                     <span class="nav-badge" id="approvals-nav-badge" hidden></span>
                 </a>
             </div>
-        </div>
+        </details>
 
-        <div class="nav-section">
-            <div class="side-label">{{ t('nav.section_observe') }}</div>
+        <details class="nav-section" data-nav-group="observe" {% if page != 'chat' or page in ('activity', 'tasks', 'metrics', 'evals', 'skills') %}open{% endif %}>
+            <summary class="side-label nav-section-toggle"><span>{{ t('nav.section_observe') }}</span><span class="nav-chevron" aria-hidden="true">▾</span></summary>
             <div class="nav-links">
                 <a href="/activity" class="nav-link {{ 'active' if page == 'activity' else '' }}" {{ 'aria-current="page"'|safe if page == 'activity' else '' }}>
                     <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M1.5 8h2.5l2-4.5 4 9 2-4.5h2.5"/></svg>
@@ -104,10 +104,10 @@
                     <span>{{ t('nav.skills') }}</span>
                 </a>
             </div>
-        </div>
+        </details>
 
-        <div class="nav-section">
-            <div class="side-label">{{ t('nav.section_manage') }}</div>
+        <details class="nav-section" data-nav-group="manage" {% if page != 'chat' or page in ('tools', 'mcp', 'router', 'policy', 'studio', 'settings', 'admin_users') %}open{% endif %}>
+            <summary class="side-label nav-section-toggle"><span>{{ t('nav.section_manage') }}</span><span class="nav-chevron" aria-hidden="true">▾</span></summary>
             <div class="nav-links">
                 <a href="/tools" class="nav-link {{ 'active' if page == 'tools' else '' }}" {{ 'aria-current="page"'|safe if page == 'tools' else '' }}>
                     <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M10.5 2.5a3.5 3.5 0 00-4.2 4.9L2.5 11.2a1.2 1.2 0 001.7 1.7l3.8-3.8a3.5 3.5 0 004.9-4.2l-2 2-1.8-.4-.4-1.8 1.8-2.2z"/></svg>
@@ -147,7 +147,7 @@
                 </a>
                 {% endif %}
             </div>
-        </div>
+        </details>
     </nav>
 
     <div class="spacer"></div>
@@ -159,6 +159,13 @@
             <span class="pulse"></span>
             <span class="val" title="{{ active_model or t('common.auto_router') }}">{{ active_model or t('common.auto_router') }}</span>
         </div>
+    </div>
+    {% endif %}
+
+    {% if auth_enabled and current_user %}
+    <div class="user-pill">
+        <span class="user-pill-name" title="{{ current_user.email or current_user.subject }}">{{ current_user.name or current_user.email or current_user.subject }}</span>
+        <span class="tag">{{ current_user.access_role|upper }}</span>
     </div>
     {% endif %}
 

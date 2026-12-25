@@ -10,6 +10,9 @@
             try {
                 var t = localStorage.getItem('openclawn_theme');
                 if (t === 'light' || t === 'dark') document.documentElement.setAttribute('data-theme', t);
+                if (localStorage.getItem('openclawn_sidebar_collapsed') === '1') {
+                    document.documentElement.classList.add('sidebar-collapsed-init');
+                }
             } catch (_) {}
         })();
     </script>
@@ -32,6 +35,18 @@
                         aria-controls="sidebar">
                     <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
                         <path d="M3 5.5h14M3 10h14M3 14.5h14"/>
+                    </svg>
+                </button>
+                <button type="button"
+                        class="sidebar-collapse-btn"
+                        id="sidebar-collapse-btn"
+                        title="{{ t('nav.sidebar_collapse') }}"
+                        aria-label="{{ t('nav.sidebar_collapse') }}"
+                        aria-expanded="true"
+                        aria-controls="sidebar">
+                    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                        <rect x="2" y="2.5" width="12" height="11" rx="1.5"/>
+                        <path d="M6 2.5v11"/>
                     </svg>
                 </button>
                 <div class="topbar-titles">

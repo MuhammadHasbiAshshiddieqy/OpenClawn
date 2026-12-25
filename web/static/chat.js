@@ -722,6 +722,12 @@ form.addEventListener('submit', function (e) {
 });
 
 textarea.addEventListener('keydown', function (e) {
+    if (slashMenu && !slashMenu.hidden) {
+        if (e.key === 'ArrowDown') { e.preventDefault(); moveSlashSelection(1); return; }
+        if (e.key === 'ArrowUp') { e.preventDefault(); moveSlashSelection(-1); return; }
+        if (e.key === 'Enter' || e.key === 'Tab') { e.preventDefault(); runSlashItem(slashIdx); return; }
+        if (e.key === 'Escape') { e.preventDefault(); hideSlashMenu(); return; }
+    }
     if (e.key === 'Enter' && !e.shiftKey) {
         e.preventDefault();
         sendMessage();
@@ -736,26 +742,129 @@ document.querySelectorAll('.suggest button').forEach(function (b) {
     });
 });
 
-// Null-safe legacy sidebar-toggle guard (drawer handled by ui.js).
-const sidebarToggle = document.getElementById('sidebar-toggle');
-if (sidebarToggle) {
-    sidebarToggle.addEventListener('click', function () {
-        document.body.classList.toggle('sidebar-collapsed');
-        sidebarToggle.textContent = document.body.classList.contains('sidebar-collapsed') ? '▶' : '☰';
+// ── Provider health onboarding strip (non-blocking) ──────────────────────
+const providerBanner = document.getElementById('provider-setup-banner');
+const providerDismiss = document.getElementById('provider-setup-dismiss');
+if (providerDismiss && providerBanner) {
+    providerDismiss.addEventListener('click', function () {
+        providerBanner.hidden = true;
+        try { sessionStorage.setItem('openclawn_provider_banner_dismissed', '1'); } catch (_) {}
     });
 }
+fetch('/health')
+    .then(function (r) { return r.ok ? r.json() : null; })
+    .then(function (h) {
+        if (!h) return;
+        const keys = h.cloud_keys || {};
+        const hasProvider = h.ollama === 'up' || !!keys.anthropic || !!keys.gemini;
+        const pulse = document.querySelector('.model-card .pulse');
+        if (pulse) pulse.classList.toggle('is-warn', !hasProvider);
+        if (!hasProvider && providerBanner) {
+            let dismissed = false;
+            try { dismissed = sessionStorage.getItem('openclawn_provider_banner_dismissed') === '1'; } catch (_) {}
+            if (!dismissed) providerBanner.hidden = false;
+        }
+    })
+    .catch(function () {});
 
-// ── Smart auto-scroll ────────────────────────────────────────────────────
+// ── Smart auto-scroll + Jump-to-bottom button ────────────────────────────
 let userScrolledUp = false;
+const scrollBottomBtn = document.getElementById('scroll-bottom-btn');
+function syncScrollBottomBtn() {
+    if (scrollBottomBtn) scrollBottomBtn.hidden = !userScrolledUp;
+}
 chatBox.parentElement.addEventListener('scroll', function () {
     const s = chatBox.parentElement;
     userScrolledUp = s.scrollTop + s.clientHeight < s.scrollHeight - 60;
+    syncScrollBottomBtn();
 });
 function smartScroll() {
     if (!userScrolledUp) {
         chatBox.parentElement.scrollTop = chatBox.parentElement.scrollHeight;
     }
+    syncScrollBottomBtn();
 }
+if (scrollBottomBtn) {
+    scrollBottomBtn.addEventListener('click', function () {
+        userScrolledUp = false;
+        chatBox.parentElement.scrollTo({ top: chatBox.parentElement.scrollHeight, behavior: 'smooth' });
+        syncScrollBottomBtn();
+    });
+}
+
+// ── Composer slash commands (/new, /role, /mode, /trust, /bots, /approvals)
+const slashMenu = document.getElementById('slash-menu');
+let slashItems = [];
+let slashIdx = 0;
+
+function buildSlashCommands() {
+    const items = [
+        { cmd: '/new', desc: T.slashNew || 'Start a fresh chat session', run: function () { if (typeof startNewChat === 'function') startNewChat(); else resetChatToEmpty(); } },
+        { cmd: '/trust', desc: T.slashTrust || 'Toggle session Trust Mode', run: function () { if (trustToggle) { trustToggle.checked = !trustToggle.checked; toast('Trust mode: ' + (trustToggle.checked ? 'ON' : 'OFF'), 'info'); } } },
+        { cmd: '/mode single', desc: T.slashMode || 'Switch mode', run: function () { modeSelect.value = 'single'; syncModeUI(); } },
+        { cmd: '/mode pipeline', desc: T.slashMode || 'Switch mode', run: function () { modeSelect.value = 'pipeline'; syncModeUI(); } },
+        { cmd: '/mode debate', desc: T.slashMode || 'Switch mode', run: function () { modeSelect.value = 'debate'; syncModeUI(); } },
+        { cmd: '/mode orchestrator', desc: T.slashMode || 'Switch mode', run: function () { modeSelect.value = 'orchestrator'; syncModeUI(); } },
+        { cmd: '/bots', desc: 'Open Bot Builder', run: function () { window.location.href = '/bots'; } },
+        { cmd: '/approvals', desc: 'Open Approvals Center', run: function () { window.location.href = '/approvals/center'; } },
+    ];
+    Object.keys(ROLES_META_BE || {}).forEach(function (slug) {
+        items.push({
+            cmd: '/role ' + slug,
+            desc: (T.slashRole || 'Switch role') + ' — ' + ((ROLES_META_BE[slug] && ROLES_META_BE[slug][0]) || slug),
+            run: function () {
+                modeSelect.value = 'single';
+                setActiveRole(slug);
+            },
+        });
+    });
+    return items;
+}
+
+function hideSlashMenu() {
+    if (slashMenu) slashMenu.hidden = true;
+    slashItems = [];
+    slashIdx = 0;
+}
+
+function moveSlashSelection(delta) {
+    if (!slashItems.length || !slashMenu) return;
+    slashIdx = (slashIdx + delta + slashItems.length) % slashItems.length;
+    slashMenu.querySelectorAll('.slash-item').forEach(function (el, i) {
+        el.classList.toggle('active', i === slashIdx);
+        if (i === slashIdx && el.scrollIntoView) el.scrollIntoView({ block: 'nearest' });
+    });
+}
+
+function runSlashItem(idx) {
+    const it = slashItems[idx];
+    hideSlashMenu();
+    textarea.value = '';
+    autoGrow();
+    if (it && typeof it.run === 'function') it.run();
+}
+
+function updateSlashMenu() {
+    if (!slashMenu) return;
+    const val = textarea.value;
+    if (!val.startsWith('/') || val.includes('\n')) { hideSlashMenu(); return; }
+    const q = val.trim().toLowerCase();
+    const all = buildSlashCommands();
+    slashItems = all.filter(function (it) { return it.cmd.toLowerCase().indexOf(q) !== -1; });
+    if (!slashItems.length) { hideSlashMenu(); return; }
+    slashIdx = 0;
+    slashMenu.innerHTML = '';
+    slashItems.forEach(function (it, i) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'slash-item' + (i === 0 ? ' active' : '');
+        btn.innerHTML = '<code>' + escapeHtml(it.cmd) + '</code><span class="slash-desc">' + escapeHtml(it.desc) + '</span>';
+        btn.addEventListener('click', function () { runSlashItem(i); });
+        slashMenu.appendChild(btn);
+    });
+    slashMenu.hidden = false;
+}
+textarea.addEventListener('input', updateSlashMenu);
 
 // ── Copy buttons for code blocks & assistant responses ───────────────────
 function injectCopyButtons(el) {
@@ -1162,17 +1271,55 @@ function handleSubagentEvent(ev, wrapEl) {
 
 // ── Keyboard shortcuts (⌘K owned globally by ui.js Command Palette) ──────
 document.addEventListener('keydown', function (e) {
-    if (e.key === 'Escape' && document.activeElement === textarea) {
+    if (e.key !== 'Escape') return;
+    const cmdOpen = document.getElementById('cmd-palette');
+    const confirmOpen = document.getElementById('confirm-modal');
+    if ((cmdOpen && !cmdOpen.hidden) || (confirmOpen && !confirmOpen.hidden)) return;
+    if (slashMenu && !slashMenu.hidden) { hideSlashMenu(); return; }
+    if ((activeSingle || activeConvo) && stopBtn && !stopBtn.hidden) {
+        stopBtn.click();
+        return;
+    }
+    if (document.activeElement === textarea) {
         textarea.blur();
     }
 });
 
-// ── Drag & drop text file into composer ──────────────────────────────────
+// ── Drag & drop + button attach text file into composer ──────────────────
 const DROP_MAX_BYTES = 256 * 1024;
 const dropIndicator = document.createElement('div');
 dropIndicator.className = 'drop-indicator';
 dropIndicator.innerHTML = '<div>' + escapeHtml(T.dropHint) + '</div>';
 document.body.appendChild(dropIndicator);
+
+function insertTextFile(file) {
+    if (!file) return;
+    if (file.size > DROP_MAX_BYTES) {
+        toast(fillT(T.fileTooLarge, DROP_MAX_BYTES / 1024), 'error');
+        return;
+    }
+    const reader = new FileReader();
+    reader.onload = function () {
+        const content = String(reader.result || '');
+        const sep = textarea.value.trim() ? '\n\n' : '';
+        textarea.value += sep + T.fileContentLabel + ' `' + file.name + '`:\n\n```\n' + content + '\n```\n';
+        autoGrow();
+        textarea.focus();
+        toast(fillT(T.fileInserted, file.name), 'success');
+    };
+    reader.onerror = function () { toast(T.fileReadFailed, 'error'); };
+    reader.readAsText(file);
+}
+
+const attachBtn = document.getElementById('attach-file-btn');
+const attachInput = document.getElementById('attach-file-input');
+if (attachBtn && attachInput) {
+    attachBtn.addEventListener('click', function () { attachInput.click(); });
+    attachInput.addEventListener('change', function () {
+        if (attachInput.files && attachInput.files[0]) insertTextFile(attachInput.files[0]);
+        attachInput.value = '';
+    });
+}
 
 function dragHasFiles(e) {
     const t = e.dataTransfer;
@@ -1194,21 +1341,5 @@ document.addEventListener('drop', function (e) {
     e.preventDefault();
     dragCounter = 0;
     dropIndicator.classList.remove('show');
-    const file = e.dataTransfer.files[0];
-    if (!file) return;
-    if (file.size > DROP_MAX_BYTES) {
-        toast(fillT(T.fileTooLarge, DROP_MAX_BYTES / 1024), 'error');
-        return;
-    }
-    const reader = new FileReader();
-    reader.onload = function () {
-        const content = String(reader.result || '');
-        const sep = textarea.value.trim() ? '\n\n' : '';
-        textarea.value += sep + T.fileContentLabel + ' `' + file.name + '`:\n\n```\n' + content + '\n```\n';
-        autoGrow();
-        textarea.focus();
-        toast(fillT(T.fileInserted, file.name), 'success');
-    };
-    reader.onerror = function () { toast(T.fileReadFailed, 'error'); };
-    reader.readAsText(file);
+    insertTextFile(e.dataTransfer.files[0]);
 });

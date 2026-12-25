@@ -1496,6 +1496,59 @@ STRINGS: dict[str, dict[str, str]] = {
         "en": "Review in Approvals Center",
         "id": "Tinjau di Pusat Persetujuan",
     },
+    # ── UI/UX Wave 2 (Sidebar, Chat Composer, Live Ops) ─────────────────────
+    "nav.sidebar_collapse": {
+        "en": "Toggle sidebar (⌘B)",
+        "id": "Tutup/buka sidebar (⌘B)",
+    },
+    "nav.brand_sub": {
+        "en": "Control Plane",
+        "id": "Control Plane",
+    },
+    "index.attach_title": {
+        "en": "Attach text/code file (max 256 KB)",
+        "id": "Lampirkan file teks/kode (maks 256 KB)",
+    },
+    "index.scroll_bottom": {
+        "en": "Jump to bottom",
+        "id": "Ke bawah",
+    },
+    "index.provider_missing": {
+        "en": "No LLM provider is active (Ollama is offline and no cloud API key is configured).",
+        "id": "Belum ada provider LLM aktif (Ollama offline dan belum ada API key cloud).",
+    },
+    "index.provider_setup_vault": {
+        "en": "Add API Key",
+        "id": "Tambah API Key",
+    },
+    "index.provider_setup_router": {
+        "en": "Sync Ollama",
+        "id": "Sinkron Ollama",
+    },
+    "index.slash_new": {
+        "en": "Start a fresh chat session",
+        "id": "Mulai sesi obrolan baru",
+    },
+    "index.slash_role": {
+        "en": "Switch active agent role",
+        "id": "Ganti peran agent aktif",
+    },
+    "index.slash_mode": {
+        "en": "Switch single / multi-agent mode",
+        "id": "Ganti mode tunggal / multi-agent",
+    },
+    "index.slash_trust": {
+        "en": "Toggle session Trust Mode",
+        "id": "Aktif/nonaktifkan Trust Mode sesi",
+    },
+    "approvals.live_poll_on": {
+        "en": "Live refresh: ON",
+        "id": "Refresh otomatis: AKTIF",
+    },
+    "approvals.live_poll_off": {
+        "en": "Live refresh: PAUSED",
+        "id": "Refresh otomatis: JEDA",
+    },
 }
 
 

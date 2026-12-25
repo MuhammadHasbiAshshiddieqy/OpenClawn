@@ -17,12 +17,14 @@
                 <div>
                     <h2 style="margin:0;">{{ t('control.title') }}</h2>
                     <div class="muted" style="font-size:.8rem;">
-                        {{ t('control.active_runs') }}: <strong>{{ control.active_count }}</strong> ·
-                        {{ t('control.live_tokens') }}: <strong>{{ control.total_tokens }}</strong>
+                        {{ t('control.active_runs') }}: <strong id="ctrl-active-count">{{ control.active_count }}</strong> ·
+                        {{ t('control.live_tokens') }}: <strong id="ctrl-total-tokens">{{ control.total_tokens }}</strong>
                     </div>
                 </div>
                 <div class="audit-actions">
-                    <span class="tag {{ 'status-error' if control.kill_switch else 'status-active' }}">
+                    <span id="ctrl-kill-badge" class="tag {{ 'status-error' if control.kill_switch else 'status-active' }}"
+                          data-label-active="{{ t('control.kill_active') }}"
+                          data-label-ready="{{ t('control.kill_ready') }}">
                         {{ t('control.kill_active') if control.kill_switch else t('control.kill_ready') }}
                     </span>
                     {% if is_admin %}
@@ -140,4 +142,29 @@
     </ol>
     {% endif %}
 </div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+    'use strict';
+    const countEl = document.getElementById('ctrl-active-count');
+    const tokEl = document.getElementById('ctrl-total-tokens');
+    const badgeEl = document.getElementById('ctrl-kill-badge');
+    if (!countEl || !tokEl || !badgeEl) return;
+    setInterval(function () {
+        if (document.visibilityState !== 'visible') return;
+        fetch('/control/status')
+            .then(function (r) { return r.ok ? r.json() : null; })
+            .then(function (data) {
+                if (!data) return;
+                countEl.textContent = String(data.active_count || 0);
+                tokEl.textContent = String(data.total_tokens || 0);
+                badgeEl.className = 'tag ' + (data.kill_switch ? 'status-error' : 'status-active');
+                badgeEl.textContent = data.kill_switch ? badgeEl.dataset.labelActive : badgeEl.dataset.labelReady;
+            })
+            .catch(function () {});
+    }, 4000);
+})();
+</script>
 {% endblock %}

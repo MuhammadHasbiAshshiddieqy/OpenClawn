@@ -27,6 +27,14 @@
 </div>
 
 <div class="chat-scroll">
+    <div id="provider-setup-banner" class="provider-setup-banner" hidden role="status">
+        <span class="provider-setup-text">{{ t('index.provider_missing') }}</span>
+        <div class="provider-setup-actions">
+            <a href="/settings#vault" class="btn-primary btn-sm">{{ t('index.provider_setup_vault') }}</a>
+            <a href="/router" class="btn-ghost btn-sm">{{ t('index.provider_setup_router') }}</a>
+            <button type="button" id="provider-setup-dismiss" class="btn-ghost btn-sm" aria-label="Dismiss">×</button>
+        </div>
+    </div>
     <div id="chat-box" class="chat-box" aria-live="polite">
         <div id="empty" class="empty">
             <div class="empty-logo-wrap">
@@ -55,6 +63,7 @@
         </div>
     </div>
     <div id="status-line" class="status-line" aria-live="polite" hidden></div>
+    <button type="button" id="scroll-bottom-btn" class="scroll-bottom-btn" hidden title="{{ t('index.scroll_bottom') }}" aria-label="{{ t('index.scroll_bottom') }}">↓</button>
 </div>
 
 <div class="composer-wrap">
@@ -107,10 +116,15 @@
         </div>
     </div>
 
+    <div id="slash-menu" class="slash-menu" hidden role="listbox"></div>
     <form id="chat-form" class="composer">
         <input type="hidden" name="role" value="{{ role }}">
         <input type="hidden" name="session_id" value="{{ session_id }}">
         <input type="hidden" name="workdir" id="workdir-hidden" value="">
+        <input type="file" id="attach-file-input" hidden>
+        <button type="button" id="attach-file-btn" class="attach-btn" title="{{ t('index.attach_title') }}" aria-label="{{ t('index.attach_title') }}">
+            <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 9.5l-5.8 5.8a3.2 3.2 0 01-4.5-4.5l6.5-6.5a2.1 2.1 0 013 3l-6.5 6.5a1 1 0 01-1.4-1.4l5.8-5.8"/></svg>
+        </button>
         <textarea name="message" placeholder="{{ t('index.composer_placeholder') }}" rows="1" autofocus></textarea>
         <button type="submit" class="send-btn" title="{{ t('index.send_title') }}" aria-label="{{ t('index.send_title') }}">
             <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 10h12M11 5l5 5-5 5"/></svg>
@@ -235,6 +249,10 @@
             subagentDone: {{ t('index.subagent_done')|tojson }},
             subagentError: {{ t('index.subagent_error')|tojson }},
             subagentTools: {{ t('index.subagent_tools')|tojson }},
+            slashNew: {{ t('index.slash_new')|tojson }},
+            slashRole: {{ t('index.slash_role')|tojson }},
+            slashMode: {{ t('index.slash_mode')|tojson }},
+            slashTrust: {{ t('index.slash_trust')|tojson }},
         },
         CSRF_TOKEN: {{ csrf_token|tojson }},
         fillT: function (template, value) {

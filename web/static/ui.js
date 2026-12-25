@@ -162,18 +162,66 @@
         });
     }
 
-    // ── Sidebar live pending approvals badge (non-blocking) ─────────────────
+    // ── Desktop sidebar collapse (⌘B / Ctrl+B) & collapsible nav groups ─────
+    const collapseBtn = document.getElementById('sidebar-collapse-btn');
+    function setDesktopCollapsed(collapsed) {
+        document.documentElement.classList.remove('sidebar-collapsed-init');
+        document.body.classList.toggle('sidebar-collapsed', collapsed);
+        if (collapseBtn) collapseBtn.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+        try { localStorage.setItem('openclawn_sidebar_collapsed', collapsed ? '1' : '0'); } catch (_) {}
+    }
+    try {
+        if (localStorage.getItem('openclawn_sidebar_collapsed') === '1') {
+            setDesktopCollapsed(true);
+        }
+    } catch (_) {}
+    if (collapseBtn) {
+        collapseBtn.addEventListener('click', function () {
+            setDesktopCollapsed(!document.body.classList.contains('sidebar-collapsed'));
+        });
+    }
+
+    const navGroups = Array.from(document.querySelectorAll('details.nav-section[data-nav-group]'));
+    if (navGroups.length) {
+        let savedGroups = {};
+        try { savedGroups = JSON.parse(localStorage.getItem('openclawn_nav_groups') || '{}') || {}; } catch (_) {}
+        navGroups.forEach(function (det) {
+            const key = det.dataset.navGroup;
+            const hasActive = !!det.querySelector('.nav-link.active');
+            if (hasActive) {
+                det.open = true;
+            } else if (Object.prototype.hasOwnProperty.call(savedGroups, key)) {
+                det.open = !!savedGroups[key];
+            }
+            det.addEventListener('toggle', function () {
+                savedGroups[key] = det.open;
+                try { localStorage.setItem('openclawn_nav_groups', JSON.stringify(savedGroups)); } catch (_) {}
+            });
+        });
+    }
+
+    // ── Sidebar live pending approvals badge (non-blocking + 20s poll) ──────
     const approvalsBadge = document.getElementById('approvals-nav-badge');
-    if (approvalsBadge) {
+    function refreshApprovalsBadge() {
+        if (!approvalsBadge) return;
         fetch('/approvals/summary')
             .then(function (r) { return r.ok ? r.json() : null; })
             .then(function (data) {
-                if (data && data.total_pending > 0) {
+                if (!data) return;
+                if (data.total_pending > 0) {
                     approvalsBadge.textContent = String(data.total_pending);
                     approvalsBadge.hidden = false;
+                } else {
+                    approvalsBadge.hidden = true;
                 }
             })
             .catch(function () {});
+    }
+    if (approvalsBadge) {
+        refreshApprovalsBadge();
+        setInterval(function () {
+            if (document.visibilityState === 'visible') refreshApprovalsBadge();
+        }, 20000);
     }
 
     // ── Tabbed panel controller (.tabs-bar / .tab-btn / .tab-panel) ─────────
@@ -433,6 +481,13 @@
             e.preventDefault();
             if (cmdOverlay && !cmdOverlay.hidden) closeCmdPalette();
             else openCmdPalette();
+        } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'b') {
+            const tag = (e.target && e.target.tagName) || '';
+            const editable = e.target && e.target.isContentEditable;
+            if (tag !== 'INPUT' && tag !== 'TEXTAREA' && tag !== 'SELECT' && !editable && window.innerWidth > 900) {
+                e.preventDefault();
+                setDesktopCollapsed(!document.body.classList.contains('sidebar-collapsed'));
+            }
         } else if (e.key === 'Escape') {
             if (confirmModal && !confirmModal.hidden) closeConfirm();
             else if (cmdOverlay && !cmdOverlay.hidden) closeCmdPalette();

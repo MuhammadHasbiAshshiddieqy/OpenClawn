@@ -6,6 +6,15 @@
     <div class="sub">{{ t('approvals.subtitle') }}</div>
 {% endblock %}
 
+{% block topbar_actions %}
+    <button type="button" class="btn-ghost btn-sm" id="approvals-live-toggle"
+            data-live="{{ live_pending|length }}"
+            data-orphan="{{ orphan_pending|length }}"
+            data-proposals="{{ proposals|length }}"
+            data-label-on="{{ t('approvals.live_poll_on') }}"
+            data-label-off="{{ t('approvals.live_poll_off') }}">{{ t('approvals.live_poll_on') }}</button>
+{% endblock %}
+
 {% block content %}
 <div class="page page-wide">
     <div class="kpi-grid">
@@ -133,7 +142,7 @@
                 <pre class="diff-block">{% for line in p.diff_preview.splitlines() %}<span class="diff-line {{ 'diff-add' if line.startswith('+') and not line.startswith('+++') else ('diff-del' if line.startswith('-') and not line.startswith('---') else ('diff-hunk' if line.startswith('@@') else '')) }}">{{ line }}</span>
 {% endfor %}</pre>
                 {% endif %}
-                <pre class="code-preview">{{ p.tool_input }}</pre>
+                <pre class="code-preview">{{ p.tool_input_pretty or p.tool_input }}</pre>
                 <div class="audit-actions">
                     <form method="post" action="/proposals/resolve" class="inline-form">
                         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
@@ -184,4 +193,29 @@
         {% endif %}
     </section>
 </div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+    'use strict';
+    const btn = document.getElementById('approvals-live-toggle');
+    if (!btn) return;
+    let enabled = true;
+    const initTotal = (Number(btn.dataset.live) || 0) + (Number(btn.dataset.orphan) || 0) + (Number(btn.dataset.proposals) || 0);
+    btn.addEventListener('click', function () {
+        enabled = !enabled;
+        btn.textContent = enabled ? btn.dataset.labelOn : btn.dataset.labelOff;
+    });
+    setInterval(function () {
+        if (!enabled || document.visibilityState !== 'visible') return;
+        fetch('/approvals/summary')
+            .then(function (r) { return r.ok ? r.json() : null; })
+            .then(function (data) {
+                if (data && data.total_pending !== initTotal) window.location.reload();
+            })
+            .catch(function () {});
+    }, 5000);
+})();
+</script>
 {% endblock %}
