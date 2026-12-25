@@ -4,20 +4,19 @@ import uuid
 from dataclasses import dataclass, field
 from typing import AsyncGenerator
 
-from infra.chat_sessions import ChatSessionStore, truncate_for_title_prompt
+from infra.chat_sessions import ChatSessionStore
 from infra.config import AppConfig, CONFIG
 from infra.database import DatabaseManager
 from infra.logging import log
 from infra.settings import SettingsStore
-from infra.workspace import (
-    CURRENT_WORKDIR_ROOTS,
-    CURRENT_WORKSPACE_ROOT,
-    SessionWorkspaceStore,
-    validate_workdir_candidate,
+from infra.workspace import CURRENT_WORKSPACE_ROOT
+from core.post_turn import (
+    generate_session_title,
+    generator_model_of,
+    render_history,
+    run_post_turn,
 )
-from infra.sandbox_image import CURRENT_SANDBOX_IMAGE, SessionSandboxImageStore
-from infra.sandbox_lifecycle import CURRENT_PERSISTENT_SANDBOX, SessionSandboxContainerStore
-from tools.sandbox import DockerSandbox
+from core.session_env import session_runtime_context
 from core.router import SmartRouter
 from core.agent_identity import agent_identity
 from core.audit import RoutingAuditor
@@ -30,7 +29,7 @@ from core.checkpoint import RunCheckpointer, make_idempotency_key
 from core.crystallizer import ConfidenceCrystallizer
 from core.llm_client import LLMClient
 from core.runtime_control import RUNTIME_CONTROL
-from infra.tenant import CURRENT_TENANT_ID, current_tenant_id
+from infra.tenant import current_tenant_id
 from memory.layers import MemoryManager, load_workspace_knowledge
 from memory.skill_decay import SkillDecayManager
 from memory.skill_feedback import SkillFeedback
@@ -165,17 +164,6 @@ class Turn:
     # fallback), bukan cuma pilihan router. Dipakai crystallizer agar evaluator
     # dipilih terhadap generator sebenarnya.
     models_used: list = field(default_factory=list)
-
-
-def generator_model_of(turn: "Turn") -> str:
-    """Generator yang dilaporkan ke crystallizer. Lebih dari satu model
-    berkontribusi (fallback di tengah turn) → label gabungan yang SENGAJA tak ada
-    di EVALUATOR_FOR, sehingga crystallizer menandainya unverified (draft) —
-    tak ada cara menjamin satu evaluator setara dengan SEMUA generator itu."""
-    distinct = list(dict.fromkeys(turn.models_used))
-    if len(distinct) > 1:
-        return "mixed:" + "+".join(distinct)
-    return distinct[0] if distinct else turn.model_used
 
 
 # Audit 2026-09-25: referensi kuat ke task _post_turn yang sedang berjalan. Event
@@ -339,124 +327,9 @@ class AgentLoop:
             return self.history
 
     async def run(self, user_message: str) -> AsyncGenerator[AgentEvent, None]:
-        # Working directory adaptif (§ user request): kalau user mengisi folder
-        # kerja untuk sesi ini, tool file/shell/git memakainya lewat ContextVar
-        # (bukan CONFIG.workspace_root global) untuk SELURUH turn ini. Token
-        # di-reset di finally agar tak "bocor" ke request lain yang berbagi loop
-        # event yang sama (contextvars per-Task, tapi reset eksplisit tetap lebih aman
-        # daripada mengandalkan garbage collection Task).
-        #
-        # Prioritas: (1) form UI diisi eksplisit request ini → menang (user sadar
-        # mengetik folder baru); (2) kalau kosong, folder yang agent SENDIRI set
-        # lewat tool set_workdir di turn sebelumnya (§ user request "pindah
-        # direktori dinamis lewat chat", persist di session_workspace — AgentLoop
-        # baru tiap request, jadi harus dimuat balik dari DB); (3) default global.
-        tenant_token = CURRENT_TENANT_ID.set(current_tenant_id(self.cfg.tenant_id))
-        roots_token = None
-        if self.cfg.workdir_roots is not None:
-            roots_token = CURRENT_WORKDIR_ROOTS.set(tuple(self.cfg.workdir_roots))
-
-        effective_override = self.cfg.workspace_override
-        try:
-            if not effective_override and self.cfg.persist_history:
-                effective_override = await SessionWorkspaceStore(self.db).get(self.cfg.session_id)
-            # Audit 2026-09-25 (#1): validasi ULANG terhadap allowlist turn ini — nilai
-            # tersimpan di session_workspace bisa berasal dari sebelum perbaikan (mis.
-            # "/") atau dari user dengan hak berbeda. Tak lolos → abaikan (workspace
-            # default), bukan dipakai diam-diam.
-            if effective_override:
-                validated, err = validate_workdir_candidate(effective_override)
-                if err:
-                    log.warning(
-                        "workdir_override_rejected",
-                        session=self.cfg.session_id,
-                        workdir=effective_override,
-                        reason=err,
-                    )
-                effective_override = validated
-
-            ws_token = None
-            if effective_override:
-                ws_token = CURRENT_WORKSPACE_ROOT.set(effective_override)
-
-            # Sandbox image proyek adaptif (§ Prioritas 8.3): sama pola & alasan
-            # persis dengan folder kerja di atas — bila sesi ini pernah sukses
-            # `build_sandbox_image`, code_run/shell_run untuk SISA sesi (termasuk
-            # lintas restart server, dipulihkan dari session_sandbox_image) harus
-            # otomatis memakai image itu, bukan diam-diam balik ke SANDBOX_IMAGE
-            # dasar. Token di-reset di finally — sama alasan (jangan bocor ke
-            # request lain yang berbagi loop event).
-            sandbox_image = None
-            if self.cfg.persist_history:
-                sandbox_image = await SessionSandboxImageStore(self.db).get(self.cfg.session_id)
-            img_token = None
-            if sandbox_image:
-                img_token = CURRENT_SANDBOX_IMAGE.set(sandbox_image)
-
-            # Sandbox PERSISTEN (§ Fase 3, sandbox lifecycle — owner disetujui
-            # eksplisit): sama pola & alasan persis dengan dua ContextVar di atas.
-            # Bila sesi ini pernah sukses `sandbox_persist_enable`, code_run untuk
-            # SISA sesi (termasuk lintas restart server — container Docker & baris
-            # DB sama-sama bertahan lintas restart proses app) otomatis exec ke
-            # container itu, bukan diam-diam balik ke ephemeral. `touch()` menandai
-            # container ini BENAR-BENAR dipakai turn ini (dibaca `core/sandbox_reaper.py`
-            # untuk keputusan idle/destroy) — dan bila sempat di-pause karena idle,
-            # bangunkan otomatis DI SINI, transparan bagi model (tak perlu tool baru
-            # untuk "resume", `code_run` biasa saja cukup).
-            # Audit produksi 2026-09-15: seluruh blok ini dibungkus try/except — Docker
-            # yang sepenuhnya tak tersedia (binary hilang/daemon berhenti) membuat
-            # `resume_persistent` RAISE `SandboxUnavailable` (bukan return dict error),
-            # dan itu terjadi SEBELUM `try/finally` di bawah mulai. Tanpa guard ini,
-            # SETIAP turn berikutnya untuk sesi itu crash total sebelum LLM sempat
-            # dipanggil sama sekali (tak ada routing/audit/jawaban) — DAN kondisi
-            # `state='paused'` di DB tak pernah berubah, jadi sesi itu rusak PERMANEN
-            # sampai operator turun tangan manual. Melanggar CLAUDE.md §1.3 ("setiap
-            # dependency eksternal punya kegagalan yang anggun") — dependency Docker
-            # di sini diperlakukan berbeda dari di titik lain (mis. `_execute_tool`
-            # sudah menangkap SEMUA exception tool). Fail-safe: log lalu lanjut TANPA
-            # persist_token (turn ini jatuh ke jalur ephemeral seperti sesi yang tak
-            # pernah opt-in — `code_run` tetap bisa gagal anggun lewat `_execute_tool`
-            # seperti biasa, bukan menjatuhkan seluruh turn).
-            persist_token = None
-            if self.cfg.persist_history:
-                try:
-                    container = await SessionSandboxContainerStore(self.db).get(self.cfg.session_id)
-                    if container is not None:
-                        await SessionSandboxContainerStore(self.db).touch(self.cfg.session_id)
-                        if container["state"] == "paused":
-                            sandbox = DockerSandbox()
-                            result = await sandbox.resume_persistent(container["container_id"])
-                            if result["ok"]:
-                                await SessionSandboxContainerStore(self.db).set_state(
-                                    self.cfg.session_id, "running"
-                                )
-                            else:
-                                log.warning(
-                                    "sandbox_persistent_resume_failed",
-                                    session=self.cfg.session_id,
-                                    error=result["error"],
-                                )
-                        persist_token = CURRENT_PERSISTENT_SANDBOX.set(container["container_id"])
-                except Exception as e:  # noqa: BLE001 — Docker mati tak boleh jatuhkan seluruh turn
-                    log.warning(
-                        "sandbox_persistent_restore_failed",
-                        session=self.cfg.session_id,
-                        error=str(e),
-                    )
-            try:
-                async for ev in self._run(user_message):
-                    yield ev
-            finally:
-                if ws_token is not None:
-                    CURRENT_WORKSPACE_ROOT.reset(ws_token)
-                if img_token is not None:
-                    CURRENT_SANDBOX_IMAGE.reset(img_token)
-                if persist_token is not None:
-                    CURRENT_PERSISTENT_SANDBOX.reset(persist_token)
-        finally:
-            if roots_token is not None:
-                CURRENT_WORKDIR_ROOTS.reset(roots_token)
-            CURRENT_TENANT_ID.reset(tenant_token)
+        async with session_runtime_context(self.cfg, self.db):
+            async for ev in self._run(user_message):
+                yield ev
 
     async def _run(self, user_message: str) -> AsyncGenerator[AgentEvent, None]:
         start = time.monotonic()
@@ -1329,80 +1202,14 @@ class AgentLoop:
         self, user_message: str, turn: Turn, active_skills: list, history_snapshot: list
     ) -> None:
         """Background: tulis memori + decay pass + crystallize jika syarat terpenuhi."""
-        # Sidebar riwayat chat (§ user report): tandai sesi aktif (urutan terbaru
-        # dulu) + generate judul SEKALI di turn pertama. Hanya single-agent
-        # (persist_history) — multi-agent tak punya entri sidebar sendiri.
-        if self.cfg.persist_history:
-            await self.chat_sessions.touch(self.cfg.session_id)
-            if not await self.chat_sessions.has_title(self.cfg.session_id):
-                await self._generate_session_title(user_message)
-
-        # Memori L1: checkpoint state terakhir tiap turn agar turn berikut punya konteks
-        # ringkas tanpa memuat seluruh history (token-first, §1.4).
-        if turn.content:
-            await self.memory.update_checkpoint(turn.content)
-
-        # Memori L4: arsipkan sesi yang sudah cukup panjang untuk cross-session search.
-        # Tidak tiap turn — hanya saat bermakna (ambang archive_after_turns).
-        if len(history_snapshot) >= self.config.archive_after_turns:
-            await self.memory.archive_session(
-                summary=turn.content[:200],
-                full_content=self._render_history(history_snapshot),
-            )
-
-        await self.decay.maybe_run_decay_pass()
-
-        # Compounding (I2/I3): catat skill yang DIPAKAI turn ini agar turn berikutnya
-        # bisa menilai outcome-nya (sukses → revive/promote; dikoreksi → reset/refine).
-        used_ids = [s["id"] for s in active_skills if s.get("id") is not None]
-        await self.skill_feedback.record_usage(self.cfg.session_id, used_ids)
-
-        # Compounding (I1): konsolidasi skill mirip — throttled (1×/hari), mayoritas no-op.
-        await self.curator.maybe_run_curation_pass()
-        # Compounding (I4): router menyetel diri dalam rem — opt-in, throttled, default no-op.
-        await self.calibration.maybe_auto_apply(self.config)
-        # Compounding (I5, opsional): perbarui profil user — default nonaktif, throttled.
-        await self.user_model.maybe_update()
-
-        if self.crystallizer.should_attempt(history_snapshot):
-            await self.crystallizer.crystallize(
-                task=user_message,
-                solution=turn.content,
-                history=history_snapshot,
-                generator_model=generator_model_of(turn),
-            )
+        await run_post_turn(self, user_message, turn, active_skills, history_snapshot)
 
     async def _generate_session_title(self, user_message: str) -> None:
-        """Judul sidebar dari pesan pertama sesi, via LLM lokal kecil (§ user request).
-
-        `truncate_for_title_prompt` memotong pesan panjang jadi head+tail kata
-        SEBELUM dikirim ke LLM — pesan pertama user bisa panjang, tak perlu
-        membayar token generate judul untuk seluruh isinya (§ user request).
-        Fail-safe (§1.3): LLM/parsing gagal → sesi tetap tanpa judul (sidebar
-        fallback ke potongan mentah pesan), bukan menjatuhkan turn.
-        """
-        try:
-            prov, mdl = self.config.compaction_local_model
-            prompt = (
-                "Buat judul chat SANGAT singkat (maksimal 6 kata, tanpa tanda kutip, "
-                "tanpa titik di akhir) yang merangkum topik pesan berikut:\n\n"
-                + truncate_for_title_prompt(user_message)
-            )
-            title = ""
-            async for chunk in self.llm.stream_with_fallback(
-                prov, mdl, [{"role": "user", "content": prompt}]
-            ):
-                if chunk.type == "text":
-                    title += chunk.text
-            title = title.strip()
-            if title:
-                await self.chat_sessions.set_title(self.cfg.session_id, title)
-        except Exception as e:  # noqa: BLE001 — judul kosmetik, tak boleh jatuhkan turn
-            log.warning(
-                "session_title_generation_failed", session=self.cfg.session_id, error=str(e)
-            )
+        await generate_session_title(
+            self.llm, self.chat_sessions, self.config, self.cfg.session_id, user_message
+        )
 
     @staticmethod
     def _render_history(history: list[Turn]) -> str:
         """Serialisasi history jadi teks untuk arsip L4 (full_content yang bisa di-search)."""
-        return "\n".join(f"{t.role}: {t.content}" for t in history if t.content)
+        return render_history(history)

@@ -67,6 +67,7 @@ from web.routers import (
     evals,
     metrics,
     ops,
+    settings,
     skills,
     studio,
     tasks,
@@ -722,6 +723,7 @@ app.include_router(skills.router)
 app.include_router(tasks.router)
 app.include_router(ops.router)
 app.include_router(studio.router)
+app.include_router(settings.router)
 app.include_router(bots.router)
 app.include_router(tools_ui.router)
 app.include_router(a2a.router)
