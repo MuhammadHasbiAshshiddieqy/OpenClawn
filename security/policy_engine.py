@@ -116,3 +116,97 @@ class PolicyEngine:
             )
 
         return PolicyDecision(action="allow")
+
+
+def evaluate_tool_policy(
+    role: str,
+    tool_name: str,
+    tool_input: dict | None = None,
+    roles_dir: str = "roles",
+) -> dict:
+    """Evaluasi dry-run kebijakan efektif satu tool untuk satu role (tanpa eksekusi).
+
+    Dipakai bersama oleh Web UI (`/policy/simulate`) dan CLI (`openclawn policy-test`).
+    Selalu fail-closed terhadap role tak dikenal (cegah path traversal) atau tool tak ada.
+    """
+    import tomllib
+    from pathlib import Path
+
+    from core.tool_dispatch import _soul_allows_tool
+    from roles.registry import available_roles
+    from tools import TOOL_REGISTRY
+
+    payload = tool_input if isinstance(tool_input, dict) else {}
+    known_roles = available_roles(roles_dir)
+    if role not in known_roles:
+        return {
+            "ok": False,
+            "role": role,
+            "tool_name": tool_name,
+            "effective_decision": "deny",
+            "soul_allowed": False,
+            "static_requires_approval": False,
+            "policy_action": "deny",
+            "reason": f"unknown role: '{role}'",
+        }
+
+    soul_path = Path(roles_dir) / role / "soul.toml"
+    try:
+        with soul_path.open("rb") as f:
+            soul = tomllib.load(f)
+    except OSError as exc:
+        return {
+            "ok": False,
+            "role": role,
+            "tool_name": tool_name,
+            "effective_decision": "deny",
+            "soul_allowed": False,
+            "static_requires_approval": False,
+            "policy_action": "deny",
+            "reason": f"failed to load soul.toml: {exc}",
+        }
+
+    tool_obj = TOOL_REGISTRY.get(tool_name)
+    if tool_obj is None:
+        return {
+            "ok": True,
+            "role": role,
+            "tool_name": tool_name,
+            "effective_decision": "deny",
+            "soul_allowed": False,
+            "static_requires_approval": False,
+            "policy_action": "deny",
+            "reason": f"tool '{tool_name}' is not registered",
+        }
+
+    soul_allowed = _soul_allows_tool(soul, tool_name)
+    static_req = bool(tool_obj.requires_approval)
+    policy_dec = PolicyEngine(soul.get("policy") or {}).evaluate(tool_name, payload)
+
+    if not soul_allowed:
+        effective = "deny"
+        reason = f"role '{role}' does not allow '{tool_name}' in [tools].allowed"
+    elif policy_dec.action == "deny":
+        effective = "deny"
+        reason = policy_dec.reason
+    elif policy_dec.action == "require_approval":
+        effective = "require_approval"
+        reason = policy_dec.reason
+    elif static_req:
+        effective = "require_approval"
+        reason = f"tool '{tool_name}' has static requires_approval=True"
+    else:
+        effective = "allow"
+        reason = "allowed by soul.toml and policy rules"
+
+    return {
+        "ok": True,
+        "role": role,
+        "tool_name": tool_name,
+        "effective_decision": effective,
+        "soul_allowed": soul_allowed,
+        "static_requires_approval": static_req,
+        "policy_action": policy_dec.action,
+        "policy_reason": policy_dec.reason,
+        "reason": reason,
+    }

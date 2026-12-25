@@ -2,6 +2,21 @@
 
 FastAPI app dengan HTMX dan Server-Sent Events (SSE) streaming. Interface utama untuk berinteraksi dengan agent.
 
+> **Arsitektur modular (`web/runtime.py` + `web/routers/`):** Semua route dipecah ke modul `web/routers/{auth,chat,approvals,metrics,skills,tasks,ops,studio,a2a}.py`. Tiap handler mengakses state runtime (`db`, `CONFIG`, `approval_gate`, `AgentLoop`, dll.) secara dinamis lewat `web.runtime.get_main()` agar `importlib.reload(web.main)` dan monkeypatching di test tetap berfungsi penuh.
+>
+> **Halaman & API baru (P0–P2):**
+> - **Inline Evidence & Rating:** `chat.js` membaca `event_id` dari SSE `usage`, menampilkan tombol Evidence (`GET /evidence/{event_id}`) dan rating bintang 1–5 (`POST /feedback/{event_id}` dengan `CSRF_TOKEN`).
+> - **Task Graph UI:** `GET /tasks` (`tasks.html` dengan SVG DAG & replay timeline), `GET /tasks/list` (JSON ringkasan status per graph).
+> - **Approval & Proposal Center:** `GET /approvals/center` (`approvals.html`), `GET /approvals/summary` (badge sidebar live), `POST /proposals/resolve` (approve/execute fail-closed atau dismiss proposal).
+> - **Policy Engine UI & Simulator:** `GET /policy`, `POST /policy/simulate` (dry-run via `security/policy_engine.py::evaluate_tool_policy`), `POST /policy/apply-yaml` (admin-only, atomic write).
+> - **Soul & Role Studio:** `GET /studio`, `GET /studio/roles` (identitas non-manusia, matriks 30 tool, schema kontrak Pydantic, riwayat drift), `GET /studio/manifest.yaml` (admin-only export `clawn.yaml`).
+> - **Per-User Memory L2 & Profile:** `GET/POST /memory/facts`, `POST /memory/facts/delete`, `POST /memory/profile/clear` (terintegrasi di `skills.html`).
+> - **Budget & OTel GenAI:** `GET /metrics/budget` (estimasi biaya harian + kartu di `metrics.html`), `GET /metrics/otel` (snapshot semantik `gen_ai.*`, dijaga `OPENCLAWN_METRICS_TOKEN`).
+> - **A2A Protocol Gateway:** `GET /.well-known/agent.json` (Agent Card read-only), `POST /a2a/tasks/send` (JSON-RPC 2.0 atau flat JSON, `autopilot=True`, dukung `OPENCLAWN_A2A_TOKEN`), `GET /a2a/tasks/{task_id}`.
+> - **Orca-style Bot Builder (`/bots`):** `GET /bots`, `GET /bots/list`, `GET /bots/{slug}/export` (unduh `soul.toml`), `POST /bots/generate` (preview prompt→bot, wajib `X-CSRF-Token` saat auth aktif), `POST /bots/create`, `POST /bots/quick-create`, `POST /bots/{slug}/update`, `POST /bots/{slug}/delete` (admin-only mutasi, CSRF, slug ketat), tombol Clone 1-klik & filter pencarian langsung.
+> - **Performa & T3 Code UI:** `GET /bundle.css` (single cached CSS bundle + ETag + 304 + cache-busting `?v={{ asset_v }}` di semua template termasuk `login.html`, `404.html`, `500.html`), `_SseSafeGZipMiddleware` (GZip non-SSE + `Cache-Control`), `_with_heartbeat` berbasis satu producer `asyncio.Task` + `asyncio.Queue` (mencegah crash `ContextVar.reset()` lintas-context pada SSE `/chat/stream` & `/converse/stream`), streaming markdown 60fps via `requestAnimationFrame`, token permukaan semantik dark/light dengan `[hidden] { display: none !important; }`, perbaikan duplikasi `PM Agent Agent` & `.brand .tag`, zero-FOUC theme init, serta indikator `budget_warning`/`budget_downgrade` dan warna dot bot kustom di `chat.js`.
+> - **Hardening A2A & Converse:** `POST /a2a/tasks/send` menangani event `error` (status `failed`) dan `guardrail` (`blocked`); `POST /converse/stream` mem-parsing `rounds` secara aman (jepit `0..10`).
+
 ---
 
 ## `web/main.py`
@@ -31,10 +46,10 @@ ditandatangani `CONFIG.session_secret` (BUKAN `auth_token` langsung, lihat
 `docs/security.md` § `security/auth.py` untuk kenapa):
 1. Sesi tak valid → redirect `/login` (GET) atau 401 JSON (non-GET). `/health`, `/login`,
    `/login/oidc`, `/auth/callback`, `/static/*` selalu publik.
-2. POST form biasa tanpa `csrf_token` cocok (cookie vs field form) → 403 JSON. Endpoint
+2. POST form biasa maupun JSON (`POST /bots/generate`, `POST /policy/simulate`) wajib membawa token CSRF cocok (`X-CSRF-Token` header atau field form `csrf_token` vs cookie `openclawn_csrf`) → 403 `csrf_failed` bila hilang/tak cocok. **[Audit 2026-12-25, kritis]** `await request.body()` wajib dipanggil sebelum `await request.form()` di dalam middleware — Starlette `BaseHTTPMiddleware` (`_CachedRequest`) hanya memutar ulang body ke route handler bila `_body` sudah ter-cache; sebelumnya `request.form()` langsung menguras stream sehingga seluruh POST form ber-CSRF menerima form kosong saat auth aktif (`/settings`, `/router`, `/autopilots*`, `/mcp/*`, `/skills/*`, `/admin/users/set-role`, `/calibration/apply`, `/blockers/resolve`, `/feedback/{event_id}`). Endpoint
    SSE/fetch JS (`/chat/stream`, `/converse/stream`, `/converse/interject`,
-   `/converse/stop`, `/answer`, `/approve`) di-exempt — dilindungi cookie auth +
-   `SameSite=lax`, bukan form CSRF biasa.
+   `/converse/stop`, `/answer`, `/approve`, `/a2a/tasks/send`) di-exempt — dilindungi cookie auth +
+   `SameSite=lax` (atau Bearer token A2A).
 3. `/chat/stream` & `/converse/stream` dibatasi `RateLimiter` (default 20/60 detik per
    `user_id` terautentikasi, fallback IP bila auth nonaktif/user tak dikenal) → 429 JSON
    + header `Retry-After` bila terlampaui. **[Audit 2026-08-27]** kunci sebelumnya
@@ -75,8 +90,7 @@ client.
 #### `GET /health`
 
 **Health check** untuk monitoring self-hosted (single-user, §7) + Docker healthcheck.
-Verifikasi DB (`SELECT 1` murah) + Ollama (`GET /api/tags`, timeout 2s) + key cloud yang
-terkonfigurasi. Return JSON `{ok, service, database: "up"|"down", ollama: "up"|"down",
+Verifikasi DB (`SELECT 1` murah) + Ollama via `core/llm_client.py::check_ollama_reachable` (shared TTL cache 15s up / 10s down) + key cloud yang terkonfigurasi. Return JSON `{ok, service, database: "up"|"down", ollama: "up"|"down",
 cloud_keys: {anthropic, gemini}, auth_enabled, oidc_enabled, tools}` — `auth_enabled`
 mencerminkan `CONFIG.auth_active` (shared-secret ATAU OIDC), `oidc_enabled` khusus
 menandai apakah OIDC spesifiknya dikonfigurasi (TODO.md § Prioritas 5). `ok` hanya bergantung DB — Ollama
@@ -581,7 +595,7 @@ Menjalankan:
 
 Context yang dikirim:
 - `report` — list data per complexity label (total, corrections, correction_rate, avg_cost)
-- `role_report` — Runtime Evaluation Engine (§ Prioritas 2 TODO.md): list data per **role/agent** (total, corrections, correction_rate, avg_cost, avg_latency_ms, avg_human_feedback) — `RoutingAuditor.role_report()`, `docs/core.md`. Dikirim ke template context tapi belum ada tabel HTML untuk ini (scope backend+API, bukan UI) — konsumsi via `GET /metrics/roles` di bawah
+- `role_report` — Runtime Evaluation Engine (§ Prioritas 2 TODO.md): list data per **role/agent** (total, corrections, correction_rate, avg_cost, avg_latency_ms, avg_human_feedback) — `RoutingAuditor.role_report()`, `docs/core.md`. Dirender sebagai tabel **Role Performance** di `metrics.html` dan tersedia pula sebagai JSON via `GET /metrics/roles` di bawah
 - `calibration` — dict `{total_events, has_enough_data, net_offset_delta, recommendations, current_offset, history}`
 - `tool_stats` — list per tool `{tool_name, total, errors, timeouts, fail_rate, avg_latency_ms}`
 - `cost_savings` — Estimasi penghematan hybrid routing (§ Prioritas 9.4): `RoutingAuditor.cost_savings_report()`, `docs/core.md`. Dirender sebagai kartu ringkasan (bukan tabel) — lihat `GET /metrics/cost-savings` di bawah untuk skema lengkap. **Selalu berlabel estimasi** (`is_estimate: true`) di UI, tidak pernah ditampilkan seolah tagihan nyata.
@@ -681,7 +695,9 @@ scrape_configs:
 
 `event_id` = `id` baris `routing_events` (sama dengan `GET /evidence/{event_id}`). Form data: `rating` (int 1-5).
 
-Response sukses: `{"ok": true, "event_id": 141, "rating": 5}`. `400` bila `rating` di luar 1-5 atau bukan angka (`{"ok": false, "error": "rating harus 1-5"}`); `404` bila `event_id` tak ditemukan. Beda dari `had_correction` (`core/audit.py::check_correction`) yang disimpulkan IMPLISIT dari kata di pesan berikutnya — ini sinyal eksplisit yang sengaja diberi user.
+Response sukses: `{"ok": true, "event_id": 141, "rating": 5}`. `400` bila `rating` di luar 1-5 atau bukan angka (`{"ok": false, "error": "rating harus 1-5"}`); `404` bila `event_id` tak ditemukan; `403` bila bukan pemilik event / admin (saat auth aktif). Beda dari `had_correction` (`core/audit.py::check_correction`) yang disimpulkan IMPLISIT dari kata di pesan berikutnya — ini sinyal eksplisit yang sengaja diberi user.
+
+**Kepemilikan (audit 2026-12-25):** mengecek `routing_events.user_id` lewat `_can_access_owned_resource()` sebelum memanggil `set_human_feedback()` (pola sama `GET /evidence/{event_id}` — `"default"` diperlakukan sebagai tanpa owner tercatat). Sebelumnya member mana pun dapat merusak kalibrasi dan menyuntik entri `routing.human_feedback` ke `audit_chain` milik user lain.
 
 ---
 
@@ -886,6 +902,10 @@ Admin bisa demote diri sendiri — TIDAK dicegah secara khusus (konsisten "admin
 
 ## `web/templates/`
 
+### `_base.html` & `web/static/ui.js`
+
+Layout dasar bersama (`{% extends "_base.html" %}`) untuk seluruh halaman aplikasi (`index`, `activity`, `autopilots`, `mcp`, `metrics`, `skills`, `conversations`, `router`, `settings`, `admin_users`). Menyediakan `<html lang="{{ locale or 'en' }}">`, `<header class="topbar">` dengan tombol menu drawer responsif (`#mobile-menu-btn`), backdrop off-canvas, dan memuat `web/static/ui.js` (drawer responsif, toggle field transpor MCP, serta verifikasi/anchor rantai audit di `/metrics`).
+
 ### `_sidebar.html`
 
 Sidebar bersama, di-`{% include %}` oleh semua halaman lewat context `_ui_ctx()`
@@ -909,12 +929,16 @@ Template halaman chat. Fitur:
 ### `metrics.html`
 
 Template dashboard `/metrics`. Menampilkan:
-- Tabel data per complexity label: total event, koreksi, correction rate, avg cost
+- KPI ringkas di atas (Total Turn Audit, Offset Aktif, Auto-Tune, Est. Hemat)
+- Tabel data per complexity label: total event, koreksi, correction rate (dengan bar visual), avg cost
+- Tabel **Role Performance** (`role_report`): turn, correction rate, avg latency, avg cost, avg rating
 - Bagian **Tuning Recommendations** (dari `RoutingCalibrator`):
   - Badge untuk "cukup data" vs "belum cukup data"
   - Daftar rekomendasi: label, issue (under/over-provisioned), sample size, saran teks
   - Offset threshold aktif + tombol **Apply**/**Revert** (loop tertutup) + tabel riwayat kalibrasi
-- Bagian **Penggunaan Tool** (`tool_stats`): tabel per tool — dipakai, error, timeout, fail rate, avg latency
+- Bagian **Penggunaan Tool** (`tool_stats`): tabel per tool — dipakai, error, timeout, fail rate (dengan bar visual), avg latency
+- Kartu **Estimasi Penghematan Hybrid Routing** (`cost_savings`)
+- Kartu **Audit Chain Integrity** (khusus admin): tombol verifikasi (`GET /audit/verify`) & tulis anchor (`POST /audit/anchor` dengan `csrf_token`)
 
 ### `skills.html`
 

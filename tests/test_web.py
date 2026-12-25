@@ -767,3 +767,87 @@ def test_prometheus_requires_bearer_when_token_configured(tmp_path, monkeypatch)
         )
         ok = c.get("/metrics/prometheus", headers={"Authorization": "Bearer scrape-secret"})
         assert ok.status_code == 200
+
+
+# ── UI Overhaul 2026-12-25: regresi tampilan metrics & skills ────────────────
+
+
+def test_metrics_renders_role_performance_and_audit_chain_card(client):
+    """/metrics merender tabel Role Performance (dari role_report) dan kartu Audit Chain."""
+    import os
+    import sqlite3
+
+    conn = sqlite3.connect(os.environ["OPENCLAWN_DB"])
+    conn.execute(
+        """INSERT INTO routing_events (session_id, role, query_text, complexity_label,
+               model_chosen, provider, had_correction, latency_ms, human_feedback)
+           VALUES ('s-ui','dev','cek','simple','gemma4:e4b','ollama',0,120,5)"""
+    )
+    conn.commit()
+    conn.close()
+
+    resp = client.get("/metrics")
+    assert resp.status_code == 200
+    assert "Role Performance" in resp.text
+    assert "120ms" in resp.text
+    assert "5.00" in resp.text
+    assert 'id="audit-chain-card"' in resp.text
+
+
+def test_skills_uses_english_days_suffix_by_default(client):
+    """Default locale 'en' menampilkan suffix hari 'd', bukan 'h' hardcoded."""
+    import os
+    import sqlite3
+
+    conn = sqlite3.connect(os.environ["OPENCLAWN_DB"])
+    conn.execute(
+        """INSERT INTO skills (role, skill_name, skill_content, status,
+           confidence, use_count, decay_score, last_used_at)
+           VALUES ('dev', 'fmt_json', 'isi', 'active', 4.0, 2, 0.95, datetime('now', '-2 days'))"""
+    )
+    conn.commit()
+    conn.close()
+
+    html = client.get("/skills").text
+    assert "2.0d" in html
+    assert "2.0h" not in html
+
+
+def test_converse_stream_handles_non_numeric_rounds(client):
+    """rounds='notanumber' pada /converse/stream tidak boleh memicu HTTP 500."""
+    resp = client.post(
+        "/converse/stream",
+        data={
+            "message": "hello team",
+            "pattern": "debate",
+            "participants": "pm,dev",
+            "rounds": "notanumber",
+        },
+    )
+    assert resp.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_with_heartbeat_preserves_contextvars_across_yields():
+    """_with_heartbeat harus menjalankan generator dalam satu Task agar reset() ContextVar aman."""
+    import asyncio
+    import contextvars
+
+    from web.main import _with_heartbeat
+
+    var: contextvars.ContextVar[str] = contextvars.ContextVar("test_hb_var", default="unset")
+
+    async def _gen():
+        token = var.set("active")
+        try:
+            yield "frame-1"
+            await asyncio.sleep(0.06)
+            assert var.get() == "active"
+            yield "frame-2"
+            yield "frame-3"
+        finally:
+            var.reset(token)
+
+    frames = [f async for f in _with_heartbeat(_gen(), interval=0.02)]
+    assert ": ping\n\n" in frames
+    assert [f for f in frames if f.startswith("frame-")] == ["frame-1", "frame-2", "frame-3"]

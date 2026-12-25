@@ -1,16 +1,67 @@
-/* Arsip percakapan multi-agent (/conversations) */
+/* ── Multi-agent conversation archive (/conversations) ──────────────────── */
+
+.convo-archive-list { display: flex; flex-direction: column; gap: 12px; }
+
 .convo-archive {
-    border: 1px solid var(--border); border-radius: var(--radius-sm);
-    margin-bottom: 12px; background: var(--panel); overflow: hidden;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--panel);
+    overflow: hidden;
+    box-shadow: var(--shadow-sm);
+    transition: border-color .14s;
 }
+.convo-archive:hover { border-color: var(--border-2); }
 .convo-archive summary {
-    padding: 12px 16px; cursor: pointer; display: flex; align-items: center;
-    gap: 10px; flex-wrap: wrap; font-size: .88rem;
+    padding: 14px 16px;
+    cursor: pointer;
+    list-style: none;
+    display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+    font-size: .88rem;
+    transition: background .14s;
 }
-.convo-archive summary:hover { background: var(--panel-2); }
-.convo-parts { font-weight: 600; color: var(--text); letter-spacing: .03em; }
-.convo-archive-body { padding: 8px 16px 16px; border-top: 1px solid var(--border); }
-.archive-msg { padding: 10px 12px; border-radius: var(--radius-sm); margin: 8px 0; border-left: 3px solid var(--border-2); }
-.archive-msg.archive-user { border-left-color: var(--purple-bright); background: var(--panel-2); }
-.archive-role { font-size: .68rem; font-weight: 700; letter-spacing: .06em; color: var(--text-dim); margin-bottom: 4px; }
-.archive-text { font-size: .9rem; white-space: pre-wrap; color: var(--text); }
+.convo-archive summary::-webkit-details-marker { display: none; }
+.convo-archive summary:hover { background: var(--surface-hover); }
+
+.pattern-tag {
+    text-transform: uppercase;
+    color: var(--purple-bright);
+    border-color: var(--accent-border);
+    background: var(--accent-soft);
+}
+.convo-parts { font-weight: 600; color: var(--text); letter-spacing: .02em; font-family: var(--mono); font-size: .82rem; }
+.convo-meta { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: .78rem; }
+.meta-pill {
+    padding: 2px 8px; border-radius: 999px;
+    background: var(--panel-2); border: 1px solid var(--border);
+    font-size: .72rem; color: var(--text-dim);
+}
+.meta-pill.is-accent { color: var(--green); border-color: rgba(52, 211, 153, .3); }
+.convo-time { font-size: .74rem; color: var(--text-faint); font-variant-numeric: tabular-nums; }
+
+.convo-archive-body {
+    padding: 10px 16px 16px;
+    border-top: 1px solid var(--border);
+    background: var(--bg-2);
+}
+.archive-msg {
+    padding: 11px 14px;
+    border-radius: var(--radius-sm);
+    margin: 9px 0;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-left: 3px solid var(--border-2);
+}
+.archive-msg.archive-user  { border-left-color: var(--purple-bright); background: var(--accent-soft); }
+.archive-msg.role-pm       { border-left-color: var(--role-pm); }
+.archive-msg.role-dev      { border-left-color: var(--role-dev); }
+.archive-msg.role-qa       { border-left-color: var(--role-qa); }
+.archive-msg.role-data     { border-left-color: var(--role-data); }
+.archive-msg.role-security { border-left-color: var(--role-security); }
+
+.archive-role {
+    display: flex; align-items: center;
+    font-size: .68rem; font-weight: 700; letter-spacing: .07em;
+    color: var(--text-dim); margin-bottom: 5px;
+}
+.archive-role .role-dot { width: 6px; height: 6px; margin-right: 6px; box-shadow: none; }
+.archive-text { font-size: .89rem; white-space: pre-wrap; word-break: break-word; color: var(--text); line-height: 1.55; }

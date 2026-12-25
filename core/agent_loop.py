@@ -1,7 +1,5 @@
 import asyncio
-import json
 import time
-import tomllib
 import uuid
 from dataclasses import dataclass, field
 from typing import AsyncGenerator
@@ -23,6 +21,7 @@ from tools.sandbox import DockerSandbox
 from core.router import SmartRouter
 from core.agent_identity import agent_identity
 from core.audit import RoutingAuditor
+from core.budget import CostBudgetGuard
 from core.calibration import CalibrationStore
 from core.router_config import RouterConfigStore
 from core.tool_audit import ToolAudit
@@ -34,8 +33,23 @@ from memory.skill_decay import SkillDecayManager
 from memory.skill_feedback import SkillFeedback
 from memory.curator import SkillCuratorManager
 from memory.user_model import UserModel
+from core.tool_dispatch import (
+    APPROVAL_PREVIEW_MAX_CHARS,
+    ToolLoopDetector,
+    _EXFIL_TOOLS,
+    _FILE_WRITE_TOOLS,
+    _PRIVATE_DATA_TOOLS,
+    _TRUST_MODE_EXEMPT,
+    _format_tool_params,
+    _format_tool_result,
+    _reads_private_data,
+    _soul_allows_tool,
+    _trust_mode_exempt,
+    _validate_tool_input,
+    approval_preview,
+    truncate_tool_output,
+)
 from tools import TOOL_REGISTRY
-from tools.web import uses_vault_credential
 from security.vault import Vault
 from security.approval import ApprovalGate
 from security.question import QuestionGate
@@ -43,7 +57,7 @@ from security.shield import Shield
 from security.guardrails import GuardrailEngine, RailStage
 from security.policy_engine import PolicyEngine
 from core.guardrails_config import GuardrailConfigStore
-from roles.registry import available_roles
+from roles.registry import load_soul
 
 
 @dataclass
@@ -153,174 +167,32 @@ def generator_model_of(turn: "Turn") -> str:
     return distinct[0] if distinct else turn.model_used
 
 
-# Tool yang menulis/menimpa file di workspace — sukses dari salah satu ini memicu
-# AgentEvent(type="file_created") agar UI bisa menawarkan link download.
-_FILE_WRITE_TOOLS = frozenset(
-    {"file_write", "file_edit", "file_append", "apply_patch", "doc_write", "pdf_write"}
-)
-
-# Tool yang TIDAK PERNAH boleh dilewati oleh AgentConfig.trust_mode — approval-nya
-# adalah aturan keras CLAUDE.md §1 ("code_run → True selalu"), bukan preferensi tool
-# yang bisa dilonggarkan fitur otonomi. Toggle trust mode di UI tetap memblokir ini
-# ke jalur ApprovalGate.request() normal (menunggu klik manusia), sama seperti mode biasa.
-# "build_sandbox_image" (§ Prioritas 8.3): sekelas sensitivitas dengan code_run —
-# `docker build`-nya sendiri membuka network sementara (§ residual risk didokumentasikan
-# `DockerSandbox.build_project_image`), jadi tak boleh lolos trust mode juga.
-# "sandbox_persist_enable" (§ Fase 3, sandbox lifecycle): SEKALIGUS lebih sensitif —
-# membuat state WRITABLE yang bertahan lintas panggilan (bukan cuma network
-# sesaat saat build), jadi non-negotiable sama seperti dua tool di atas.
-_TRUST_MODE_EXEMPT = frozenset({"code_run", "build_sandbox_image", "sandbox_persist_enable"})
-
-# Keputusan 2026-09-26 ("lethal trifecta": data privat + konten tak tepercaya +
-# kanal keluar). Tool yang MEMBACA data privat (workspace, DB internal, memori,
-# layanan pihak ketiga via MCP) menandai turn ini "tercemar"; setelah itu tool
-# yang bisa MENGIRIM data keluar tanpa approval (web_fetch — URL bisa memuat data
-# di query/path/subdomain) wajib approval. Riset web murni (tanpa membaca data
-# lokal) tetap tanpa klik — inti UX agent riset. Trust mode BOLEH melewatinya
-# (pilihan sadar otonomi, tetap tercatat auto:trust_mode); credential sudah
-# dilindungi terpisah (infra/workspace.py::is_sensitive_path, tools/web.py).
-_PRIVATE_DATA_TOOLS = frozenset(
-    {
-        "file_read",
-        "read_many",
-        "grep",
-        "pdf_read",
-        "db_query",
-        "memory_search",
-        "shell_run",
-        "git_diff",
-        "git_log",
-        "git_status",
-    }
-)
-_EXFIL_TOOLS = frozenset({"web_fetch"})
-
-
-def _reads_private_data(name: str) -> bool:
-    return name in _PRIVATE_DATA_TOOLS or name.startswith("mcp__")
-
-
 # Audit 2026-09-25: referensi kuat ke task _post_turn yang sedang berjalan. Event
 # loop hanya memegang weak reference ke Task (dokumentasi asyncio.create_task) —
 # tanpa ini task post-turn (tulis memori, decay, crystallize) bisa di-GC di
 # tengah jalan setelah request web selesai.
 _BACKGROUND_TASKS: set[asyncio.Task] = set()
 
-
-def _trust_mode_exempt(name: str, tool_input: dict) -> bool:
-    """True bila panggilan ini TAK boleh dilewati trust mode.
-
-    Selain `_TRUST_MODE_EXEMPT`, audit 2026-09-25 (#3): http_request yang
-    menyuntik credential `vault:KEY` ke header — tanpa ini trust mode membuat
-    prompt injection bisa mengirim credential ke host mana pun tanpa satu klik."""
-    if name in _TRUST_MODE_EXEMPT:
-        return True
-    return name == "http_request" and uses_vault_credential(tool_input)
-
-
-def _format_tool_params(tool_name: str, params: dict) -> str:
-    """Buat label ringkas 'tool_name(param=value)' untuk action chip di UI."""
-    KEY_MAP = {
-        "list_dir": "path",
-        "file_read": "path",
-        "file_write": "path",
-        "shell_run": "command",
-        "web_fetch": "url",
-        "code_run": "code",
-        "ask_user": "question",
-    }
-    key = KEY_MAP.get(tool_name)
-    if key and key in params:
-        val = str(params[key])
-        if len(val) > 60:
-            val = "…" + val[-57:]
-        return f"{tool_name}({val})"
-    return tool_name
-
-
-# Audit 2026-09-26: batas pratinjau input tool di kartu approval. Cukup untuk
-# membaca kode/URL/SQL/patch yang realistis; di atas itu ditandai eksplisit.
-APPROVAL_PREVIEW_MAX_CHARS = 4000
-
-
-def approval_preview(tool_input: dict) -> str:
-    """Input tool lengkap (JSON rapi) untuk ditampilkan ke manusia yang MEMUTUSKAN
-    approval. Field internal berawalan `_` (disuntik AgentLoop) dibuang.
-
-    Audit 2026-09-26: kartu approval SEBELUMNYA hanya berisi `_format_tool_params`
-    — 57 char TERAKHIR satu parameter (code_run: awal kode tak terlihat, payload
-    bisa ditaruh di sana) atau sekadar nama tool (http_request/db_query/apply_patch/
-    MCP: URL, header vault:, SQL, isi patch tak terlihat sama sekali). Approval
-    yang diberikan tanpa melihat isinya bukan kontrol HITL (CLAUDE.md §1)."""
-    visible = {k: v for k, v in (tool_input or {}).items() if not str(k).startswith("_")}
-    text = json.dumps(visible, ensure_ascii=False, indent=2, default=str)
-    if len(text) > APPROVAL_PREVIEW_MAX_CHARS:
-        extra = len(text) - APPROVAL_PREVIEW_MAX_CHARS
-        text = text[:APPROVAL_PREVIEW_MAX_CHARS] + f"\n…[dipotong, {extra} char lagi]"
-    return text
-
-
-def _format_tool_result(tool_name: str, result: dict) -> str:
-    """Ubah hasil tool jadi teks yang JELAS untuk model, bukan repr dict Python.
-
-    Model lokal kecil (Gemma, DeepSeek) sering tak mengenali `{'ok': True, ...}`
-    sebagai "sukses, selesai" lalu mengulang panggilan (§ user report: menulis file
-    berulang). Kalimat eksplisit sukses/gagal + instruksi "jangan ulangi" jauh lebih
-    mudah dipatuhi. Fallback ke str(result) untuk bentuk tak terduga.
-    """
-    if not isinstance(result, dict):
-        return str(result)
-    if result.get("error"):
-        return f"ERROR: {result['error']}"
-    if tool_name in _FILE_WRITE_TOOLS and result.get("ok") and result.get("path"):
-        # Sinyal terminal yang tegas: file sudah ditulis, JANGAN tulis ulang.
-        return (
-            f"SUCCESS: file written to {result['path']} "
-            f"({result.get('bytes', result.get('appended', result.get('replacements', 0)))} bytes). "
-            "The file is now saved. Do NOT write it again — report completion to the user."
-        )
-    if result.get("ok"):
-        return "SUCCESS: " + ", ".join(f"{k}={v}" for k, v in result.items() if k != "ok")
-    return str(result)
-
-
-def _validate_tool_input(tool, input_data: dict) -> str | None:
-    """Validasi ringan input vs `input_schema` tool: required fields ada & tipe dasar cocok.
-
-    Mengembalikan pesan error (untuk dikirim balik ke model agar memperbaiki) atau None
-    bila valid. Sengaja minimal — bukan validator JSON-Schema penuh; cukup menangkap
-    kesalahan umum model lokal (field hilang/null) tanpa dependency baru.
-    """
-    try:
-        schema = tool.schema().get("input_schema", {})
-    except Exception:  # noqa: BLE001 — schema rusak tak boleh menjatuhkan eksekusi
-        return None
-    if not isinstance(input_data, dict):
-        return f"Input untuk '{tool.name}' harus objek, bukan {type(input_data).__name__}"
-    required = schema.get("required", [])
-    missing = [f for f in required if input_data.get(f) in (None, "")]
-    if missing:
-        return f"Tool '{tool.name}' butuh field: {', '.join(missing)}"
-    return None
-
-
-def _soul_allows_tool(soul: dict, name: str) -> bool:
-    """Cek `[tools] allowed` di satu soul.toml SUDAH DIMUAT (dict), tanpa perlu instance
-    `AgentLoop`. Diekstrak dari `AgentLoop._tool_allowed` (yang delegasi ke sini dengan
-    `self._soul`) agar `core/late_execute.py` (durable execution, TODO.md § Prioritas 8.1)
-    bisa memvalidasi ulang izin role untuk approval yatim lintas restart tanpa
-    menduplikasi logika keamanan ini di dua tempat."""
-    allowed = soul.get("tools", {}).get("allowed", [])
-    if name in allowed:
-        return True
-    # Izin MCP via wildcard agar role tak perlu mendaftar tiap tool yang
-    # di-discover dinamis: "mcp__*" (semua MCP) atau "mcp__<server>__*" (satu server).
-    # Tetap OPT-IN eksplisit (§1) — tanpa wildcard di soul, MCP tool ditolak.
-    if name.startswith("mcp__"):
-        for pat in allowed:
-            if pat == "mcp__*" or (pat.endswith("*") and name.startswith(pat[:-1])):
-                return True
-    return False
+# Re-export untuk kompatibilitas mundur (lihat core/tool_dispatch.py).
+__all__ = [
+    "APPROVAL_PREVIEW_MAX_CHARS",
+    "AgentConfig",
+    "AgentEvent",
+    "AgentLoop",
+    "Turn",
+    "_EXFIL_TOOLS",
+    "_FILE_WRITE_TOOLS",
+    "_PRIVATE_DATA_TOOLS",
+    "_TRUST_MODE_EXEMPT",
+    "_format_tool_params",
+    "_format_tool_result",
+    "_reads_private_data",
+    "_soul_allows_tool",
+    "_trust_mode_exempt",
+    "_validate_tool_input",
+    "approval_preview",
+    "generator_model_of",
+]
 
 
 class AgentLoop:
@@ -358,8 +230,8 @@ class AgentLoop:
         )
         # Compounding (I1): konsolidasi skill mirip (throttled post-turn).
         self.curator = SkillCuratorManager(agent_cfg.role, db, self.llm, config)
-        # Compounding (I5, opsional): profil user naratif (default nonaktif).
-        self.user_model = UserModel(agent_cfg.role, db, self.llm, config)
+        # Compounding (I5, opsional): profil user naratif (default nonaktif, per-user scoped).
+        self.user_model = UserModel(agent_cfg.role, db, self.llm, config, user_id=agent_cfg.user_id)
         # ApprovalGate & QuestionGate di-inject dari Web UI agar resolve() mengenai
         # Future yang sama (AgentLoop dibuat baru per request, tapi gate harus shared).
         self.approval = approval or ApprovalGate(db, config)
@@ -394,18 +266,7 @@ class AgentLoop:
         self.policy_engine = PolicyEngine(self._soul.get("policy", {}))
 
     def _load_soul_once(self) -> dict:
-        # Audit produksi 2026-09-18 (kritis, privilege escalation): `role`
-        # bisa datang MENTAH dari form field (`/chat/stream`, `/converse/stream`
-        # participants) atau argumen tool (`task_graph_submit`) — TANPA
-        # validasi apa pun sebelumnya, string traversal memuat soul.toml
-        # ARBITRER dari luar roles/ (tool allow-list/system-prompt bikinan
-        # penyerang). Lihat roles/registry.py::available_roles untuk detail
-        # & reproduksi. Ini titik pertahanan UTAMA — melindungi SEMUA caller
-        # AgentLoop, bukan cuma web/main.py.
-        if self.cfg.role not in available_roles():
-            raise ValueError(f"role tidak dikenal: '{self.cfg.role}'")
-        with open(f"roles/{self.cfg.role}/soul.toml", "rb") as f:
-            return tomllib.load(f)
+        return load_soul(self.cfg.role)
 
     async def _maybe_compact(self, memory_ctx: dict, user_message: str) -> list[Turn]:
         """Pre-pass compaction headroom (opt-in /settings). Kembalikan history untuk build().
@@ -609,29 +470,38 @@ class AgentLoop:
         except Exception as e:  # noqa: BLE001 — lihat komentar di atas
             log.warning("skill_feedback_resolve_failed", session=self.cfg.session_id, error=str(e))
 
-        # 2. Load skill aktif (belum decayed) [#2]
-        active_skills = await self.decay.get_active_skills(query=user_message)
+        # 2–5a. Batch read independen secara paralel (skill, history, profile, router cfg, override)
+        need_turns = self.cfg.persist_history and not self.history
 
-        # 2b. Muat riwayat percakapan SESI INI dari DB ke self.history (§ user report:
-        # agent seolah tak pernah baca chat sebelumnya, bahkan di sesi yang sama).
-        # AgentLoop dibuat baru tiap request web → self.history kosong; tanpa ini
-        # build() hanya melihat system + pesan baru, jadi "Mana file-nya?" tak punya
-        # rujukan. Muat hanya bila history di-memori masih kosong (hindari duplikasi
-        # bila loop yang sama dipakai ulang untuk >1 turn, mis. di test/CLI).
-        if self.cfg.persist_history and not self.history:
-            past = await self.memory.load_turns(limit=self.config.session_history_turns)
+        async def _load_past_turns() -> list[dict]:
+            if not need_turns:
+                return []
+            return await self.memory.load_turns(limit=self.config.session_history_turns)
+
+        (
+            active_skills,
+            past,
+            profile,
+            threshold_offset,
+            model_map,
+            override,
+        ) = await asyncio.gather(
+            self.decay.get_active_skills(query=user_message),
+            _load_past_turns(),
+            self.user_model.get_active_profile(),
+            self.calibration.get_offset(),
+            self.router_config.get_map(),
+            self.settings.get_model_override(),
+        )
+        if need_turns:
             self.history = [Turn(role=t["role"], content=t["content"]) for t in past]
 
         # 3. Memory context (+ profil user I5 bila diaktifkan)
         memory_ctx = await self.memory.load_context(user_message, active_skills)
-        profile = await self.user_model.get_active_profile()
         if profile:
             memory_ctx["user_model"] = profile
 
-        # 4. Compaction headroom (opt-in /settings, default OFF): bila diaktifkan &
-        # history melebihi budget, ringkas turn lama jadi satu blok alih-alih dibuang
-        # (truncation). Pre-pass async sebelum build() sinkron tetap utuh. Fail-safe:
-        # mode 'off' / error / ringkasan kosong → history apa adanya (truncation lama).
+        # 4. Compaction headroom (opt-in /settings, default OFF)
         history_for_build = await self._maybe_compact(memory_ctx, user_message)
 
         # 4b. Build messages
@@ -645,20 +515,43 @@ class AgentLoop:
         context_tokens = self.compactor.estimate_context_tokens(messages)
 
         # 5. Route (soul-aware) + log [#1]
-        # Terapkan offset kalibrasi + peta model terbaru sebelum memutuskan.
-        self.router.threshold_offset = await self.calibration.get_offset()
-        self.router.model_map = await self.router_config.get_map()
+        self.router.threshold_offset = threshold_offset
+        self.router.model_map = model_map
         route = self.router.decide(messages, user_message)
-        # Override model dari /settings: pilihan sadar user untuk memaksa 1 model
-        # (mis. Gemini) melewati keputusan otomatis. Audit tetap mencatat keputusan
-        # router ASLI di reason agar transparansi routing tidak hilang.
-        override = await self.settings.get_model_override()
         if override:
             ov_provider, ov_model = override
             route.reason = f"[override→{ov_provider}:{ov_model}] {route.reason}"
             route.provider = ov_provider
             route.model = ov_model
             route.cost_per_1k = 0.0  # biaya nyata model override tak dipetakan; jangan tebak
+        if self.config.daily_budget_usd is not None:
+            try:
+                budget_status = await CostBudgetGuard(self.db, self.config).check_today()
+                if budget_status.hard_stopped and route.provider != "ollama":
+                    local_prov, local_model = next(
+                        ((p, m) for p, m in self.config.fallback_chain if p == "ollama"),
+                        ("ollama", "gemma4:e4b"),
+                    )
+                    route.reason = f"[budget_downgrade→{local_prov}:{local_model}] {route.reason}"
+                    route.provider = local_prov
+                    route.model = local_model
+                    route.cost_per_1k = 0.0
+                    yield AgentEvent(
+                        type="status",
+                        text="budget_downgrade",
+                        detail=f"{local_prov}:{local_model}",
+                    )
+                elif budget_status.soft_warning:
+                    yield AgentEvent(
+                        type="status",
+                        text="budget_warning",
+                        detail=(
+                            f"${budget_status.daily_spend_usd:.4f} / "
+                            f"${budget_status.daily_budget_usd:.2f}"
+                        ),
+                    )
+            except Exception as e:  # noqa: BLE001 — gagal cek budget tak boleh mematikan turn
+                log.warning("budget_check_failed", session=self.cfg.session_id, error=str(e))
         event_id = await self.auditor.log_decision(
             self.cfg.session_id,
             self.cfg.role,
@@ -745,6 +638,7 @@ class AgentLoop:
         yield AgentEvent(
             type="usage",
             usage={
+                "event_id": event_id,
                 "tokens_in": turn.tokens_in,
                 "tokens_out": turn.tokens_out,
                 "cost_usd": turn.cost_usd,
@@ -778,19 +672,7 @@ class AgentLoop:
     ) -> AsyncGenerator[AgentEvent, None]:
         """Audit #10: iterative, bukan rekursif."""
         hop = 0
-        # Deteksi loop: track (tool_name, input_repr) dari panggilan sebelumnya.
-        # Jika model memanggil tool yang sama dengan input identik berturut-turut,
-        # injeksi peringatan ke context agar model tidak stuck looping.
-        last_call: tuple[str, str] | None = None
-        repeat_count = 0
-        # Deteksi loop KEDUA, lebih longgar (§ user report: approval berkali-kali
-        # untuk task simpel): model kadang menulis ULANG file yang SAMA dengan isi
-        # SEDIKIT beda tiap kali (whitespace/newline) — deteksi input-identik di atas
-        # tak pernah kena karena call_key selalu "beda". Untuk tool penulis file,
-        # tool+path yang sama berturut-turut ≥3× dalam SATU turn sudah cukup
-        # mencurigakan (menulis file yang sama berulang bukan alur kerja normal).
-        last_write_target: tuple[str, str] | None = None
-        write_repeat_count = 0
+        loop_detector = ToolLoopDetector()
 
         # Cap output lebih longgar saat tool tersedia (§ user report: "No answer"
         # — model reasoning-heavy kehabisan giliran SAAT MASIH merencanakan tool
@@ -847,61 +729,23 @@ class AgentLoop:
             executed: list[tuple] = []  # (chunk, call_id, result)
             stop = False
             for pending_tool in pending_tools:
-                # Deteksi panggilan identik berturut-turut (tool + input sama persis).
-                # Gemma lokal mengabaikan pesan peringatan di context, jadi hard-break
-                # langsung tanpa memberi kesempatan model lagi.
-                call_key = (pending_tool.tool_name, repr(sorted(pending_tool.tool_input.items())))
-                if call_key == last_call:
-                    repeat_count += 1
-                    if repeat_count >= 2:
-                        log.warning(
-                            "tool_loop_detected",
-                            tool=pending_tool.tool_name,
-                            repeat=repeat_count + 1,
-                            session=self.cfg.session_id,
-                        )
-                        yield AgentEvent(
-                            type="status",
-                            text="loop_stopped",
-                            detail=pending_tool.tool_name,
-                        )
-                        stop = True
-                        break  # hard stop — model mengabaikan pesan peringatan
-                else:
-                    repeat_count = 0
-                last_call = call_key
-
-                # Deteksi loop kedua (path sama, konten boleh beda) — hanya untuk tool
-                # penulis file, karena menulis file BERBEDA berulang (mis. banyak file
-                # dalam satu turn) adalah pola normal & tak boleh kena ini.
-                if pending_tool.tool_name in _FILE_WRITE_TOOLS:
-                    write_target = (
-                        pending_tool.tool_name,
-                        str(pending_tool.tool_input.get("path", "")),
+                loop_reason, loop_count = loop_detector.check(
+                    pending_tool.tool_name, pending_tool.tool_input
+                )
+                if loop_reason:
+                    log.warning(
+                        loop_reason,
+                        tool=pending_tool.tool_name,
+                        repeat=loop_count,
+                        session=self.cfg.session_id,
                     )
-                    if write_target == last_write_target and write_target[1]:
-                        write_repeat_count += 1
-                        # Menulis path yang SAMA dua kali berturut-turut sudah cukup
-                        # mencurigakan (menulis ulang file identik bukan alur kerja normal).
-                        # Sebelumnya ≥3 — terlalu longgar, "hello world" pun ditulis 4×.
-                        if write_repeat_count >= 1:
-                            log.warning(
-                                "tool_loop_detected_same_path",
-                                tool=pending_tool.tool_name,
-                                path=write_target[1],
-                                repeat=write_repeat_count + 1,
-                                session=self.cfg.session_id,
-                            )
-                            yield AgentEvent(
-                                type="status",
-                                text="loop_stopped",
-                                detail=pending_tool.tool_name,
-                            )
-                            stop = True
-                            break  # hard stop — menulis path yang sama berulang kali
-                    else:
-                        write_repeat_count = 0
-                    last_write_target = write_target
+                    yield AgentEvent(
+                        type="status",
+                        text="loop_stopped",
+                        detail=pending_tool.tool_name,
+                    )
+                    stop = True
+                    break
 
                 # Policy Engine (TODO.md § Prioritas 3): dievaluasi DI SINI (bukan hanya
                 # di _execute_tool) agar status UI & keputusan trust-mode-bypass di bawah
@@ -1091,6 +935,7 @@ class AgentLoop:
             "report_blocker",
             "set_workdir",
             "memory_search",
+            "memory_write",
             "build_sandbox_image",
             "task_graph_submit",
             "sandbox_persist_enable",
@@ -1100,10 +945,8 @@ class AgentLoop:
                 "_session_id": self.cfg.session_id,
                 "_role": self.cfg.role,
             }
-        # task_graph_submit (§ Task Graph) SEKALIGUS butuh identitas user pemilik
-        # graph (task_graphs.owner_user_id) — tool lain di atas tak memakainya,
-        # jadi tak ikut disuntik agar tak menambah field yang tak dipakai siapa pun.
-        if name == "task_graph_submit":
+        # task_graph_submit, memory_search, dan memory_write butuh identitas user.
+        if name in ("task_graph_submit", "memory_search", "memory_write"):
             input_data = {**input_data, "_user_id": self.cfg.user_id}
         # Audit 2026-09-25 (#11): db_query butuh access_role user sesi (admin-only
         # saat auth aktif). Disuntik sistem — model tak bisa mengarangnya karena
@@ -1215,35 +1058,8 @@ class AgentLoop:
         return name in _EXFIL_TOOLS and self._private_data_read
 
     def _truncate_tool_output(self, result: dict) -> dict:
-        """Potong field teks panjang ke tool_max_output (token-first §1.4) secara seragam.
-
-        Tiap tool sebelumnya memotong sendiri dengan batas berbeda; ini jaring akhir
-        agar tidak ada satu tool pun yang membanjiri context window.
-        """
-        if not isinstance(result, dict):
-            return result
-        limit = self.config.tool_max_output
-        out: dict = {}
-        for k, v in result.items():
-            if isinstance(v, str):
-                text = v
-            elif isinstance(v, (dict, list, tuple)):
-                # Audit 2026-09-26: nilai bersarang SEBELUMNYA lolos utuh (hanya str
-                # yang dipotong) — dict/list besar (json_query tanpa path, baris
-                # db_query panjang, hasil MCP) membanjiri context. Diserialisasi
-                # dan dipotong seperti teks bila melebihi batas.
-                text = json.dumps(v, ensure_ascii=False, default=str)
-                if len(text) <= limit:
-                    out[k] = v
-                    continue
-            else:
-                out[k] = v
-                continue
-            if len(text) > limit:
-                out[k] = text[:limit] + f"\n…[dipotong, {len(text) - limit} char lagi]"
-            else:
-                out[k] = v
-        return out
+        """Potong field teks panjang ke tool_max_output (token-first §1.4) secara seragam."""
+        return truncate_tool_output(result, self.config.tool_max_output)
 
     def _tool_allowed(self, name: str) -> bool:
         return _soul_allows_tool(self._soul, name)

@@ -1,5 +1,6 @@
 import json
-from pathlib import Path
+import os
+import tomllib
 
 from pydantic import BaseModel, ValidationError
 
@@ -7,33 +8,51 @@ from infra.database import DatabaseManager
 from roles.contracts import CONTRACT_REGISTRY
 
 _DEFAULT_ROLES_DIR = "roles"
+_SOUL_CACHE: dict[str, tuple[int, int, dict]] = {}
+
+
+def clear_soul_cache() -> None:
+    """Bersihkan cache in-memory `soul.toml` (dipanggil saat bot dibuat/diubah/dihapus)."""
+    _SOUL_CACHE.clear()
 
 
 def available_roles(roles_dir: str = _DEFAULT_ROLES_DIR) -> set[str]:
     """Nama role yang BENAR-BENAR ada (subdirektori `roles_dir` berisi `soul.toml`).
 
-    Audit produksi 2026-09-18 — path traversal kritis: `role` yang datang dari
-    luar (form field `/chat/stream`/`/converse/stream`, argumen tool
-    `task_graph_submit`) SEBELUMNYA dipakai MENTAH untuk membangun path
-    filesystem (`f"roles/{role}/soul.toml"`) di `core/agent_loop.py`,
-    `core/router.py`, `core/late_execute.py` — TANPA validasi apa pun. String
-    seperti `"../../../../tmp/evil"` memuat `soul.toml` ARBITRER dari mana pun
-    di filesystem yang bisa dibaca proses (dikonfirmasi lewat reproduksi
-    terisolasi: `AgentLoop` sukses memuat `[tools] allowed` bikinan sendiri
-    dari luar `roles/`) — privilege escalation TOTAL, membypass seluruh model
-    permission berbasis soul.toml/RBAC, dan bisa dipicu tanpa login sama
-    sekali (auth default OFF).
-
-    Fungsi ini SATU-SATUNYA validasi yang aman: `role in available_roles()`
-    HARUS dicek SEBELUM `role` menyentuh path filesystem apa pun. Sekadar cek
-    `Path(...).exists()` (pola lama `core/task_graph.py::TaskGraph.validate`)
-    TIDAK CUKUP — exists() tetap True untuk path traversal yang benar-benar
-    punya `soul.toml` di ujungnya, tidak mencegah traversal itu sendiri.
-    `p.parent.name` selalu SATU komponen path (hasil glob satu-level, tak
-    pernah mengandung `/` atau `..`), jadi keanggotaan set ini aman dipakai
-    sebagai allow-list tertutup.
+    Memakai `os.scandir` (jauh lebih cepat dari `Path.glob`) dan tetap satu-level
+    tanpa `/` atau `..` agar aman sebagai allow-list tertutup (audit 2026-09-18).
     """
-    return {p.parent.name for p in Path(roles_dir).glob("*/soul.toml")}
+    found: set[str] = set()
+    try:
+        with os.scandir(roles_dir) as it:
+            for entry in it:
+                if entry.is_dir(follow_symlinks=False) and os.path.isfile(
+                    os.path.join(entry.path, "soul.toml")
+                ):
+                    found.add(entry.name)
+    except OSError:
+        return set()
+    return found
+
+
+def load_soul(role: str, roles_dir: str = _DEFAULT_ROLES_DIR) -> dict:
+    """Muat `soul.toml` dengan validasi allow-list & cache mtime/size.
+
+    Selalu memeriksa `role in available_roles(roles_dir)` terlebih dahulu
+    (cegah path traversal, audit 2026-09-18). Cache otomatis invalidate bila
+    `st_mtime_ns` atau `st_size` berubah.
+    """
+    if role not in available_roles(roles_dir):
+        raise ValueError(f"role tidak dikenal: '{role}'")
+    soul_path = os.path.abspath(os.path.join(roles_dir, role, "soul.toml"))
+    st = os.stat(soul_path)
+    cached = _SOUL_CACHE.get(soul_path)
+    if cached is not None and cached[0] == st.st_mtime_ns and cached[1] == st.st_size:
+        return cached[2]
+    with open(soul_path, "rb") as f:
+        data = tomllib.load(f)
+    _SOUL_CACHE[soul_path] = (st.st_mtime_ns, st.st_size, data)
+    return data
 
 
 def parse_contract(raw: str, contract_cls: type[BaseModel]) -> tuple[dict, bool]:

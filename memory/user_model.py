@@ -20,27 +20,52 @@ PROFILE_MAX_CHARS = 600
 class UserModel:
     """Bangun & sajikan profil user naratif per role. Default nonaktif."""
 
-    def __init__(self, role: str, db: DatabaseManager, llm, config: AppConfig):
+    def __init__(
+        self,
+        role: str,
+        db: DatabaseManager,
+        llm,
+        config: AppConfig,
+        user_id: str = "default",
+    ):
         self.role = role
         self.db = db
         self.llm = llm
         self.config = config
-        self._ts_key = f"user_model_last_ts:{role}"
+        self.user_id = user_id or "default"
+        self._ts_key = (
+            f"user_model_last_ts:{role}"
+            if self.user_id == "default"
+            else f"user_model_last_ts:{role}:{self.user_id}"
+        )
 
     def _usable(self) -> bool:
-        """Audit 2026-09-26: profil disimpan PER ROLE, bukan per user — di mode
-        multi-user (auth aktif) profil satu user akan disuntik ke prompt SEMUA
-        user role itu. Fitur ini hanya bermakna single-user; dinonaktifkan saat
-        auth aktif walau `user_model_enabled=True`."""
-        return self.config.user_model_enabled and not self.config.auth_active
+        """Profil aktif bila user_model_enabled=True dan terisolasi per user.
+
+        Saat auth aktif dengan `user_id=='default'` (unscoped/legacy), tetap
+        diblokir agar tak bocor lintas user (menjaga perilaku audit 2026-09-26).
+        Dengan `user_id` konkret, query `memory_l2` dan `user_model` di-scope
+        ketat per `(role, user_id)`."""
+        if not self.config.user_model_enabled:
+            return False
+        if self.config.auth_active and self.user_id == "default":
+            return False
+        return True
+
+    def _user_clause(self) -> tuple[str, tuple]:
+        if self.user_id == "default":
+            return "(user_id='default' OR user_id IS NULL)", ()
+        return "user_id=?", (self.user_id,)
 
     async def get_active_profile(self) -> str:
         """Profil aktif untuk disuntik ke context (string kosong bila tak ada/nonaktif)."""
         if not self._usable():
             return ""
+        u_sql, u_params = self._user_clause()
         row = await self.db.fetchone(
-            "SELECT profile FROM user_model WHERE role=? AND active=1 ORDER BY version DESC LIMIT 1",
-            (self.role,),
+            f"SELECT profile FROM user_model WHERE role=? AND {u_sql} AND active=1 "
+            "ORDER BY version DESC LIMIT 1",
+            (self.role, *u_params),
         )
         return row["profile"] if row else ""
 
@@ -62,9 +87,11 @@ class UserModel:
             (self._ts_key, str(now)),
         )
 
+        u_sql, u_params = self._user_clause()
         facts = await self.db.fetchall(
-            "SELECT fact FROM memory_l2 WHERE role=? ORDER BY importance DESC LIMIT 30",
-            (self.role,),
+            f"SELECT fact FROM memory_l2 WHERE role=? AND {u_sql} "
+            "ORDER BY importance DESC LIMIT 30",
+            (self.role, *u_params),
         )
         if not facts:
             return {"skipped": True, "reason": "no_facts"}
@@ -90,18 +117,26 @@ class UserModel:
         if not profile:
             return {"skipped": True, "reason": "empty"}
 
-        # Versioned: nonaktifkan versi lama, simpan versi baru aktif.
+        # Versioned per (role, user_id): nonaktifkan versi lama, simpan versi baru aktif.
         last = await self.db.fetchone(
-            "SELECT MAX(version) AS v FROM user_model WHERE role=?", (self.role,)
+            f"SELECT MAX(version) AS v FROM user_model WHERE role=? AND {u_sql}",
+            (self.role, *u_params),
         )
         next_ver = (last["v"] or 0) + 1
-        await self.db.execute("UPDATE user_model SET active=0 WHERE role=?", (self.role,))
         await self.db.execute(
-            "INSERT INTO user_model (role, version, profile, active) VALUES (?,?,?,1)",
-            (self.role, next_ver, profile),
+            f"UPDATE user_model SET active=0 WHERE role=? AND {u_sql}",
+            (self.role, *u_params),
+        )
+        await self.db.execute(
+            "INSERT INTO user_model (role, user_id, version, profile, active) VALUES (?,?,?,?,1)",
+            (self.role, self.user_id, next_ver, profile),
         )
         return {"skipped": False, "version": next_ver}
 
     async def clear(self) -> None:
         """Hapus profil user (privasi §1 — user dapat menghapus kapan saja)."""
-        await self.db.execute("DELETE FROM user_model WHERE role=?", (self.role,))
+        u_sql, u_params = self._user_clause()
+        await self.db.execute(
+            f"DELETE FROM user_model WHERE role=? AND {u_sql}",
+            (self.role, *u_params),
+        )

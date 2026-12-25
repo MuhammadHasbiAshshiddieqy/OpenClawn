@@ -28,7 +28,7 @@ Buat instance terikat pada satu role, satu sesi, dan satu user (`AgentConfig.use
 **Isolasi (audit 2026-09-25 #2, kritis):** sebelumnya L1 `last_summary` satu baris per ROLE dan L4 dicari lintas semua sesi role itu — jawaban terakhir user A disuntik ke prompt user B. Sekarang:
 - L1 checkpoint per sesi (key `last_summary:<session_id>`, fungsi `checkpoint_key()`); baca lewat `L1_VISIBLE_SQL` = key non-checkpoint (fakta role bersama) + checkpoint sesi ini saja. Baris `last_summary` global lama diabaikan (tak dihapus).
 - L4 difilter `l4_owner_filter(user_id)`: user login → hanya sesi yang `chat_sessions.owner_user_id`-nya dia; `"default"` → semua sesi KECUALI yang dimiliki user login.
-- L2 tetap per role (tak ada penulis di produksi saat ini).
+- L2 & `UserModel` (I5) sekarang di-scope per `(role, user_id)` (`user_id` default `'default'`). Saat auth aktif dengan `user_id=='default'`, `UserModel` tetap nonaktif (fail-safe). Dengan `user_id` konkret, tiap user punya fakta L2 dan profil dialektik terisolasi penuh. `MemoryManager` menyediakan `list_facts()` dan `delete_fact()`.
 
 **`load_context(query, skills) → dict`** *(async)*  
 Load semua layer dan kembalikan sebagai dict:

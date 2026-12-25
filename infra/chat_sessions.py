@@ -91,21 +91,34 @@ class ChatSessionStore:
         )
         return bool(row and row["title"])
 
-    async def list_active(self, limit: int = 200, owner_user_id: str | None = None) -> list[dict]:
+    async def list_active(
+        self,
+        limit: int = 200,
+        owner_user_id: str | None = None,
+        strict_ownership: bool = False,
+    ) -> list[dict]:
         """Sesi belum dihapus MILIK TENANT INI, terbaru dulu — mentah untuk sidebar
         mengelompokkan sendiri (per-waktu DAN per-role, § user request keduanya).
         Isolasi tenant: sesi tenant lain tak pernah muncul di sidebar ini.
 
         `owner_user_id` (audit produksi 2026-07-29): bila diisi, HANYA sesi
-        milik user ini ATAU sesi tanpa owner tercatat (`NULL` — dibuat sebelum
-        fitur ini ada, atau saat auth nonaktif) yang dikembalikan. None
-        (default, dipakai admin/auth nonaktif) = tanpa filter kepemilikan."""
+        milik user ini ATAU sesi tanpa owner tercatat (`NULL` — kecuali
+        `strict_ownership=True`) yang dikembalikan. None (default, dipakai
+        admin/auth nonaktif) = tanpa filter kepemilikan."""
         if owner_user_id is None:
             rows = await self.db.fetchall(
                 """SELECT session_id, role, title, created_at, updated_at
                    FROM chat_sessions WHERE deleted_at IS NULL AND tenant_id=?
                    ORDER BY updated_at DESC LIMIT ?""",
                 (self.tenant_id, limit),
+            )
+        elif strict_ownership:
+            rows = await self.db.fetchall(
+                """SELECT session_id, role, title, created_at, updated_at
+                   FROM chat_sessions WHERE deleted_at IS NULL AND tenant_id=?
+                   AND owner_user_id=?
+                   ORDER BY updated_at DESC LIMIT ?""",
+                (self.tenant_id, owner_user_id, limit),
             )
         else:
             rows = await self.db.fetchall(

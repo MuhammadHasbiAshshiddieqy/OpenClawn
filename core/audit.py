@@ -237,9 +237,30 @@ class RoutingAuditor:
             )
         return True
 
+    async def _estimate_costs_by_key(self, key_col: str) -> dict[str, tuple[float, float]]:
+        """Hitung `(total_est_usd, avg_est_usd)` per nilai `key_col` dari tarif publik."""
+        rows = await self.db.fetchall(
+            f"SELECT {key_col} AS grp, model_chosen, tokens_in, tokens_out "
+            "FROM routing_events WHERE tokens_in IS NOT NULL AND tokens_out IS NOT NULL"
+        )
+        totals: dict[str, float] = {}
+        counts: dict[str, int] = {}
+        for r in rows:
+            est = estimate_cost_usd(r["model_chosen"], r["tokens_in"] or 0, r["tokens_out"] or 0)
+            if est is None:
+                continue
+            grp = r["grp"]
+            totals[grp] = totals.get(grp, 0.0) + est
+            counts[grp] = counts.get(grp, 0) + 1
+        out: dict[str, tuple[float, float]] = {}
+        for grp, tot in totals.items():
+            cnt = counts[grp]
+            out[grp] = (round(tot, 6), round(tot / cnt, 6) if cnt else 0.0)
+        return out
+
     async def calibration_report(self) -> list[dict]:
         """Complexity label mana yang sering memicu koreksi → router under-provisioned."""
-        return await self.db.fetchall(
+        rows = await self.db.fetchall(
             """
             SELECT complexity_label,
                    COUNT(*) as total,
@@ -251,6 +272,12 @@ class RoutingAuditor:
             ORDER BY correction_rate DESC
             """
         )
+        estimates = await self._estimate_costs_by_key("complexity_label")
+        for r in rows:
+            tot, avg = estimates.get(r["complexity_label"], (0.0, 0.0))
+            r["estimated_cost_usd"] = tot
+            r["estimated_avg_cost"] = avg
+        return rows
 
     async def role_report(self) -> list[dict]:
         """Runtime Evaluation Engine (TODO.md § Prioritas 2): KPI per-role/agent —
@@ -261,7 +288,7 @@ class RoutingAuditor:
         otomatis mengabaikan NULL) — NULL di sini berarti "belum ada yang menilai",
         beda dari 0 yang berarti "dinilai buruk".
         """
-        return await self.db.fetchall(
+        rows = await self.db.fetchall(
             """
             SELECT role,
                    COUNT(*) as total,
@@ -275,6 +302,12 @@ class RoutingAuditor:
             ORDER BY correction_rate DESC
             """
         )
+        estimates = await self._estimate_costs_by_key("role")
+        for r in rows:
+            tot, avg = estimates.get(r["role"], (0.0, 0.0))
+            r["estimated_cost_usd"] = tot
+            r["estimated_avg_cost"] = avg
+        return rows
 
     async def set_human_feedback(self, event_id: int, rating: int) -> bool:
         """Runtime Evaluation Engine: simpan rating eksplisit user (1-5) untuk satu

@@ -1,80 +1,73 @@
-<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>OpenCLAWN · Activity</title>
-    <link rel="icon" type="image/png" href="/static/logo.png">
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="/static/style.css">
-</head>
-<body>
-<div class="app">
-    {% include '_sidebar.html' %}
+{% extends "_base.html" %}
+{% block title %}OpenCLAWN · Activity{% endblock %}
 
-    <main class="main">
-        <div class="topbar">
-            <div>
-                <h1>{{ t('activity.title') }}</h1>
-                <div class="sub">{{ t('activity.subtitle') }}</div>
-            </div>
+{% block topbar_title %}
+    <h1>{{ t('activity.title') }}</h1>
+    <div class="sub">{{ t('activity.subtitle') }}</div>
+{% endblock %}
+
+{% block content %}
+<div class="page">
+    <p class="case-file-note muted">{{ t('activity.case_note') }}</p>
+
+    <div class="activity-filter" role="tablist" aria-label="{{ t('nav.roles') }}">
+        <a href="/activity" class="chip-filter {{ 'on' if not active_role }}">{{ t('activity.all_roles') }}</a>
+        {% for r in roles %}
+        <a href="/activity?role={{ r }}" class="chip-filter {{ 'on' if active_role == r }}">
+            <span class="role-dot role-{{ r }}"></span>{{ r|upper }}
+        </a>
+        {% endfor %}
+    </div>
+
+    {% if open_blockers %}
+    <div class="blocker-panel">
+        <div class="blocker-panel-head">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M8 1.8l6.8 12.2H1.2L8 1.8z"/><path d="M8 6v4M8 12h.01"/></svg>
+            <span>{{ t('activity.open_blockers') }} ({{ open_blockers|length }})</span>
         </div>
-
-        <div class="page">
-            <p class="case-file-note muted">{{ t('activity.case_note') }}</p>
-            <div class="activity-filter">
-                <a href="/activity" class="chip-filter {{ 'on' if not active_role }}">{{ t('activity.all_roles') }}</a>
-                {% for r in roles %}
-                <a href="/activity?role={{ r }}" class="chip-filter {{ 'on' if active_role == r }}">{{ r|upper }}</a>
-                {% endfor %}
-            </div>
-
-            {% if open_blockers %}
-            <div class="blocker-panel">
-                <div class="blocker-panel-head">⚠ {{ t('activity.open_blockers') }} ({{ open_blockers|length }})</div>
-                {% for b in open_blockers %}
-                <div class="blocker-row sev-{{ b.severity }}">
-                    <span class="blocker-sev">{{ b.severity }}</span>
-                    <div class="blocker-text">
-                        <span class="blocker-role">{{ b.role|upper }}</span>
-                        <span class="blocker-summary">{{ b.summary }}</span>
-                        {% if b.detail %}<div class="blocker-detail">{{ b.detail }}</div>{% endif %}
-                    </div>
-                    <form method="post" action="/blockers/resolve">
-                        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-                        <input type="hidden" name="blocker_id" value="{{ b.id }}">
-                        <button type="submit" class="btn-resolve">{{ t('activity.resolve') }}</button>
-                    </form>
+        {% for b in open_blockers %}
+        <div class="blocker-row sev-{{ b.severity }}">
+            <span class="blocker-sev">{{ b.severity }}</span>
+            <div class="blocker-text">
+                <div class="blocker-head-line">
+                    <span class="role-tag role-tag-{{ b.role }}">{{ b.role|upper }}</span>
+                    <span class="blocker-summary">{{ b.summary }}</span>
                 </div>
-                {% endfor %}
+                {% if b.detail %}<div class="blocker-detail">{{ b.detail }}</div>{% endif %}
             </div>
-            {% endif %}
-
-            {% if not events %}
-            <p class="muted">{{ t('activity.no_events') }}{% if active_role %} {{ t('activity.no_events_for_role') }} {{ active_role|upper }}{% endif %}. {{ t('activity.no_events_hint') }}</p>
-            {% else %}
-            <ol class="timeline">
-                {% for e in events %}
-                <li class="tl-item role-{{ e.role }}">
-                    <span class="tl-kind kind-{{ e.kind }}">{{ kinds.get(e.kind, e.kind) }}</span>
-                    <div class="tl-body">
-                        <div class="tl-head">
-                            <span class="tl-role">{{ e.role|upper }}</span>
-                            <span class="tl-title">{{ e.title }}</span>
-                            {% if e.outcome %}
-                            <span class="tl-outcome outcome-{{ e.outcome }}">{{ e.outcome }}</span>
-                            {% endif %}
-                        </div>
-                        {% if e.detail %}<div class="tl-detail">{{ e.detail }}</div>{% endif %}
-                    </div>
-                    <span class="tl-time muted">{{ e.created_at }}</span>
-                </li>
-                {% endfor %}
-            </ol>
-            {% endif %}
+            <form method="post" action="/blockers/resolve" class="inline-form">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <input type="hidden" name="blocker_id" value="{{ b.id }}">
+                <button type="submit" class="btn-resolve">{{ t('activity.resolve') }}</button>
+            </form>
         </div>
-    </main>
+        {% endfor %}
+    </div>
+    {% endif %}
+
+    {% if not events %}
+    <div class="empty-state muted">
+        {{ t('activity.no_events') }}{% if active_role %} {{ t('activity.no_events_for_role') }} {{ active_role|upper }}{% endif %}. {{ t('activity.no_events_hint') }}
+    </div>
+    {% else %}
+    <ol class="timeline">
+        {% for e in events %}
+        <li class="tl-item role-{{ e.role }}">
+            <span class="tl-kind kind-{{ e.kind }}">{{ kinds.get(e.kind, e.kind) }}</span>
+            <div class="tl-body">
+                <div class="tl-head">
+                    <span class="tl-role"><span class="role-dot role-{{ e.role }}"></span>{{ e.role|upper }}</span>
+                    <span class="tl-title">{{ e.title }}</span>
+                    {% if e.outcome %}
+                    <span class="tl-outcome outcome-{{ e.outcome }}">{{ e.outcome }}</span>
+                    {% endif %}
+                </div>
+                {% if e.detail %}<div class="tl-detail">{{ e.detail }}</div>{% endif %}
+            </div>
+            <span class="tl-time muted">{{ e.created_at }}</span>
+        </li>
+        {% endfor %}
+    </ol>
+    {% endif %}
 </div>
-</body>
-</html>
+{% endblock %}

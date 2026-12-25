@@ -20,6 +20,24 @@ pytest tests/test_router.py -v   # satu file saja
 
 ## Daftar File Test
 
+### Test Suite Fitur Baru (P0–P2)
+
+| File | Cakupan |
+|---|---|
+| `tests/test_inline_evidence_ui.py` | `event_id` di SSE `usage`, `CSRF_TOKEN` & kunci evidence/rating di `index.html` |
+| `tests/test_tasks_ui.py` | `GET /tasks`, `GET /tasks/list`, isolasi owner Task Graph DAG |
+| `tests/test_approval_center.py` | `GET /approvals/center`, `/approvals/summary`, `POST /proposals/resolve` (RBAC/ownership/fail-closed) |
+| `tests/test_policy_studio.py` | `evaluate_tool_policy`, `GET /policy`, `POST /policy/simulate`, `/policy/apply-yaml`, `GET /studio*` |
+| `tests/test_memory_l2_per_user.py` | Isolasi per-user `MemoryManager` L2 & `UserModel` I5, endpoint `/memory/*` |
+| `tests/test_budget_guard.py` | `CostBudgetGuard`, downgrade lokal saat hard-stop, `estimated_avg_cost`, `GET /metrics/budget` |
+| `tests/test_cli_runner.py` | `openclawn policy-test`, `audit-verify`, `run --json --contract` |
+| `tests/test_otel_a2a.py` | `build_otel_genai_snapshot`, `GET /metrics/otel`, `/.well-known/agent.json`, `/a2a/tasks/*` |
+| `tests/test_postgres_adapter.py` | `translate_sql_to_postgres`, `pg_fts_query`, `PostgresDatabaseManager` mock pool, parity DDL 31 tabel |
+| `tests/test_performance.py` | Pragma turbo SQLite, cache `load_soul()`, regex precompiled router, TTL health cache Ollama (`check_ollama_reachable`), KV cache `SettingsStore` + invalidasi SQL mentah, `/bundle.css` ETag/304/GZip, template standalone (`login`/`404`/`500`), batched `/tasks/list` |
+| `tests/test_bot_builder.py` | Generator Prompt-to-Bot (ID/EN + read-only + fallback LLM), CRUD terisolasi `tmp_path`, `/bots/{slug}/export`, endpoint `/bots*`, RBAC admin-only + `X-CSRF-Token` |
+| `tests/test_all_tools_matrix.py` | Matrix menyeluruh untuk seluruh **40 tool** di `TOOL_REGISTRY`: validasi schema provider (`to_ollama_tools`), paritas `TOOL_GROUPS`, roundtrip `doc_write`/`doc_read`/`pdf_write`/`pdf_read`, `csv_query`, isolasi `memory_write`/`memory_search`, `db_query` regex bypass, `calc` AST aman, `diff_text`, `datetime_now`, `file_delete`/`file_move`/`file_info`/`dir_tree`, dan verifikasi `TESTED_TOOLS == set(TOOL_REGISTRY.keys())` |
+| `scripts/e2e_live_test.py` | Verifikasi E2E server `uvicorn` (`uvloop` + `httptools`) nyata: Skenario A (29 rute, gzip/ETag/304, audit raw i18n, CRUD Bot Builder + export TOML, Policy simulator, Memory L2 CRUD, konsistensi live cache `/settings`, burst 30 request paralel), Skenario B (auth, form CSRF + body replay, JSON `X-CSRF-Token`, Bearer metrics, public A2A card), dan Skenario C (mock Ollama server: SSE + thinking + evidence + feedback, `file_read` tool, HITL `code_run` approval pause/reject/resume, pipeline `pm->dev`, Bot Builder LLM sanitize, A2A JSON-RPC, OTel GenAI, Prometheus, audit chain — dengan asersi nol `event: error`) |
+
 ### `tests/conftest.py`
 
 Fixture autouse `_restore_global_config` — memulihkan `infra.config.CONFIG` setelah tiap test. Test web me-`reload` modul config dengan auth aktif; modul yang membaca config saat dipanggil (`infra/workspace.py`, `tools/data.py`, audit 2026-09-25) akan terpengaruh di test berikutnya tanpa ini.

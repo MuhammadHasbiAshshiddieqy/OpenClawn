@@ -16,6 +16,7 @@ import time
 from dataclasses import dataclass
 
 from infra.database import DatabaseManager
+from infra.settings import SettingsStore
 
 # Key di app_settings tempat offset threshold aktif disimpan (dibaca SmartRouter).
 ROUTER_OFFSET_KEY = "router_threshold_offset"
@@ -178,13 +179,11 @@ class CalibrationStore:
 
     async def get_offset(self) -> int:
         """Offset threshold aktif. Default 0 (router asli) bila belum pernah diset."""
-        row = await self.db.fetchone(
-            "SELECT value FROM app_settings WHERE key=?", (ROUTER_OFFSET_KEY,)
-        )
-        if not row or row["value"] is None:
+        val = await SettingsStore(self.db).get(ROUTER_OFFSET_KEY)
+        if val is None:
             return 0
         try:
-            return int(row["value"])
+            return int(val)
         except (ValueError, TypeError):
             return 0  # fail-safe: nilai korup → anggap netral, jangan crash router
 

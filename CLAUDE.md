@@ -174,7 +174,7 @@ async def test_sesuatu():
 
 - ❌ Jangan pakai SDK Anthropic/OpenAI. Raw httpx only.
 - ❌ Jangan pakai LangChain, LlamaIndex, atau framework agent besar. Ini proyek minimal.
-- ❌ Jangan pakai `localStorage`/`sessionStorage` di Web UI (tidak relevan di sini, tapi juga tidak perlu state browser).
+- ❌ Jangan simpan transkrip/secret/credential di `localStorage`/`sessionStorage` (riwayat chat disimpan server-side di `chat_sessions`/`session_turns`; `localStorage` hanya boleh menyimpan pointer ringan seperti `session_id` aktif per role & preferensi UI lokal).
 - ❌ Jangan jalankan `code_run` di luar Docker sandbox.
 - ❌ Jangan hardcode domain ("ServisIn") atau locale (Bahasa Indonesia) di core.
 - ❌ Jangan buat koneksi DB baru di tiap metode — pakai `DatabaseManager`.

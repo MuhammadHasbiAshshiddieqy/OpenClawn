@@ -1,0 +1,202 @@
+"""Helper murni tool dispatch yang diekstrak dari `core/agent_loop.py`.
+
+Berisi validasi input, format parameter/hasil tool, pratinjau approval HITL,
+cek allow-list soul.toml, guard privasi/eksfiltrasi, truncator output, dan
+detektor loop panggilan tool berulang. Semua simbol dire-export oleh
+`core/agent_loop.py` untuk kompatibilitas mundur penuh.
+"""
+
+import json
+
+from tools.web import uses_vault_credential
+
+# Tool yang menulis/menimpa file di workspace — sukses dari salah satu ini memicu
+# AgentEvent(type="file_created") agar UI bisa menawarkan link download.
+_FILE_WRITE_TOOLS = frozenset(
+    {"file_write", "file_edit", "file_append", "apply_patch", "file_move", "doc_write", "pdf_write"}
+)
+
+# Tool yang TIDAK PERNAH boleh dilewati oleh AgentConfig.trust_mode — approval-nya
+# adalah aturan keras CLAUDE.md §1 ("code_run → True selalu").
+_TRUST_MODE_EXEMPT = frozenset({"code_run", "build_sandbox_image", "sandbox_persist_enable"})
+
+# Keputusan 2026-09-26 ("lethal trifecta"): tool pembaca data privat menandai
+# turn "tercemar"; setelah itu tool kanal keluar (_EXFIL_TOOLS) wajib approval.
+_PRIVATE_DATA_TOOLS = frozenset(
+    {
+        "file_read",
+        "read_many",
+        "file_info",
+        "dir_tree",
+        "grep",
+        "pdf_read",
+        "doc_read",
+        "csv_query",
+        "diff_text",
+        "db_query",
+        "memory_search",
+        "shell_run",
+        "git_diff",
+        "git_log",
+        "git_status",
+    }
+)
+_EXFIL_TOOLS = frozenset({"web_fetch"})
+
+# Audit 2026-09-26: batas pratinjau input tool di kartu approval.
+APPROVAL_PREVIEW_MAX_CHARS = 4000
+_LOOP_THRESHOLD = 2
+
+
+def _reads_private_data(name: str) -> bool:
+    return name in _PRIVATE_DATA_TOOLS or name.startswith("mcp__")
+
+
+def _trust_mode_exempt(name: str, tool_input: dict) -> bool:
+    """True bila panggilan ini TAK boleh dilewati trust mode."""
+    if name in _TRUST_MODE_EXEMPT:
+        return True
+    return name == "http_request" and uses_vault_credential(tool_input)
+
+
+def _format_tool_params(tool_name: str, params: dict) -> str:
+    """Buat label ringkas 'tool_name(param=value)' untuk action chip di UI."""
+    key_map = {
+        "list_dir": "path",
+        "dir_tree": "path",
+        "file_read": "path",
+        "file_write": "path",
+        "file_delete": "path",
+        "file_move": "destination",
+        "file_info": "path",
+        "doc_read": "path",
+        "csv_query": "path",
+        "memory_write": "fact",
+        "calc": "expression",
+        "diff_text": "path_a",
+        "datetime_now": "timezone",
+        "shell_run": "command",
+        "web_fetch": "url",
+        "code_run": "code",
+        "ask_user": "question",
+    }
+    key = key_map.get(tool_name)
+    if key and key in params:
+        val = str(params[key])
+        if len(val) > 60:
+            val = "…" + val[-57:]
+        return f"{tool_name}({val})"
+    return tool_name
+
+
+def approval_preview(tool_input: dict) -> str:
+    """Input tool lengkap (JSON rapi) untuk ditampilkan di kartu approval HITL.
+
+    Field internal berawalan `_` (disuntik AgentLoop) dibuang."""
+    visible = {k: v for k, v in (tool_input or {}).items() if not str(k).startswith("_")}
+    text = json.dumps(visible, ensure_ascii=False, indent=2, default=str)
+    if len(text) > APPROVAL_PREVIEW_MAX_CHARS:
+        extra = len(text) - APPROVAL_PREVIEW_MAX_CHARS
+        text = text[:APPROVAL_PREVIEW_MAX_CHARS] + f"\n…[dipotong, {extra} char lagi]"
+    return text
+
+
+def _format_tool_result(tool_name: str, result: dict) -> str:
+    """Ubah hasil tool jadi teks yang JELAS untuk model, bukan repr dict Python."""
+    if not isinstance(result, dict):
+        return str(result)
+    if result.get("error"):
+        return f"ERROR: {result['error']}"
+    if tool_name in _FILE_WRITE_TOOLS and result.get("ok") and result.get("path"):
+        return (
+            f"SUCCESS: file written to {result['path']} "
+            f"({result.get('bytes', result.get('appended', result.get('replacements', 0)))} bytes). "
+            "The file is now saved. Do NOT write it again — report completion to the user."
+        )
+    if result.get("ok"):
+        return "SUCCESS: " + ", ".join(f"{k}={v}" for k, v in result.items() if k != "ok")
+    return str(result)
+
+
+def _validate_tool_input(tool, input_data: dict) -> str | None:
+    """Validasi ringan input vs `input_schema` tool (required fields ada & tak kosong)."""
+    try:
+        schema = tool.schema().get("input_schema", {})
+    except Exception:  # noqa: BLE001 — schema rusak tak boleh menjatuhkan eksekusi
+        return None
+    if not isinstance(input_data, dict):
+        return f"Input untuk '{tool.name}' harus objek, bukan {type(input_data).__name__}"
+    required = schema.get("required", [])
+    missing = [f for f in required if input_data.get(f) in (None, "")]
+    if missing:
+        return f"Tool '{tool.name}' butuh field: {', '.join(missing)}"
+    return None
+
+
+def _soul_allows_tool(soul: dict, name: str) -> bool:
+    """Cek `[tools] allowed` di satu soul.toml dict (mendukung wildcard MCP)."""
+    allowed = soul.get("tools", {}).get("allowed", [])
+    if name in allowed:
+        return True
+    if name.startswith("mcp__"):
+        for pat in allowed:
+            if pat == "mcp__*" or (pat.endswith("*") and name.startswith(pat[:-1])):
+                return True
+    return False
+
+
+def truncate_tool_output(result: dict, limit: int) -> dict:
+    """Potong field teks maupun dict/list bersarang ke `limit` char (token-first §1.4)."""
+    if not isinstance(result, dict):
+        return result
+    out: dict = {}
+    for k, v in result.items():
+        if isinstance(v, str):
+            text = v
+        elif isinstance(v, (dict, list, tuple)):
+            text = json.dumps(v, ensure_ascii=False, default=str)
+            if len(text) <= limit:
+                out[k] = v
+                continue
+        else:
+            out[k] = v
+            continue
+        if len(text) > limit:
+            out[k] = text[:limit] + f"\n…[dipotong, {len(text) - limit} char lagi]"
+        else:
+            out[k] = v
+    return out
+
+
+class ToolLoopDetector:
+    """Detektor panggilan tool berulang (input identik atau tulis path sama)."""
+
+    def __init__(self, exact_threshold: int = _LOOP_THRESHOLD, write_threshold: int = 1):
+        self.exact_threshold = exact_threshold
+        self.write_threshold = write_threshold
+        self._last_call: tuple[str, str] | None = None
+        self._repeat_count = 0
+        self._last_write_target: tuple[str, str] | None = None
+        self._write_repeat_count = 0
+
+    def check(self, tool_name: str, tool_input: dict) -> tuple[str | None, int]:
+        """Return `(reason, count)` bila terdeteksi loop, atau `(None, 0)` bila aman."""
+        call_key = (tool_name, repr(sorted(tool_input.items())))
+        if call_key == self._last_call:
+            self._repeat_count += 1
+            if self._repeat_count >= self.exact_threshold:
+                return ("tool_loop_detected", self._repeat_count + 1)
+        else:
+            self._repeat_count = 0
+        self._last_call = call_key
+
+        if tool_name in _FILE_WRITE_TOOLS:
+            write_target = (tool_name, str(tool_input.get("path", "")))
+            if write_target == self._last_write_target and write_target[1]:
+                self._write_repeat_count += 1
+                if self._write_repeat_count >= self.write_threshold:
+                    return ("tool_loop_detected_same_path", self._write_repeat_count + 1)
+            else:
+                self._write_repeat_count = 0
+            self._last_write_target = write_target
+        return (None, 0)

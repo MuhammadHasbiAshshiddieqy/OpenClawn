@@ -14,6 +14,7 @@ CREATE TABLE IF NOT EXISTS memory_l1 (
 
 CREATE TABLE IF NOT EXISTS memory_l2 (
     id INTEGER PRIMARY KEY, tenant_id TEXT DEFAULT 'default', role TEXT NOT NULL,
+    user_id TEXT DEFAULT 'default',
     fact TEXT NOT NULL, importance INTEGER DEFAULT 1,
     locale TEXT DEFAULT 'neutral',
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
@@ -505,6 +506,7 @@ CREATE INDEX IF NOT EXISTS idx_skill_usage_pending ON skill_usage_pending(sessio
 CREATE TABLE IF NOT EXISTS user_model (
     id INTEGER PRIMARY KEY,
     role TEXT NOT NULL,
+    user_id TEXT DEFAULT 'default',
     version INTEGER NOT NULL DEFAULT 1,
     profile TEXT NOT NULL,                   -- ringkasan naratif singkat
     active INTEGER NOT NULL DEFAULT 1,        -- 1 = versi aktif disuntik ke context

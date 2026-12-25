@@ -1,3 +1,5 @@
+import asyncio
+
 from infra.database import DatabaseManager
 from infra.logging import log
 from memory.search import fts5_query
@@ -50,25 +52,33 @@ class MemoryManager:
 
     async def load_context(self, query: str, skills: list) -> dict:
         own_key = checkpoint_key(self.session_id)
-        l1_rows = await self.db.fetchall(
-            f"SELECT key, value FROM memory_l1 WHERE role=? AND {L1_VISIBLE_SQL} LIMIT 20",
-            (self.role, own_key),
-        )
-        # Checkpoint sesi ini ditampilkan dengan nama lama "last_summary" — konsumen
-        # (compactor/prompt) tak perlu tahu skema key per-sesi.
-        l1 = {(CHECKPOINT_KEY if r["key"] == own_key else r["key"]): r["value"] for r in l1_rows}
+        uid = self.user_id or "default"
 
-        l2_rows = await self.db.fetchall(
-            "SELECT fact FROM memory_l2 WHERE role=? ORDER BY importance DESC LIMIT 30",
-            (self.role,),
-        )
-        l2 = [r["fact"] for r in l2_rows]
+        async def _load_l1() -> list[dict]:
+            return await self.db.fetchall(
+                f"SELECT key, value FROM memory_l1 WHERE role=? AND {L1_VISIBLE_SQL} LIMIT 20",
+                (self.role, own_key),
+            )
 
-        # FTS5: trigger jika query > 3 kata ATAU mengandung kata teknis spesifik.
-        # Threshold 5 kata terlalu kaku untuk query seperti "bug login OAuth" (audit)
-        l4: list[str] = []
+        async def _load_l2() -> list[dict]:
+            if uid == "default":
+                return await self.db.fetchall(
+                    "SELECT fact FROM memory_l2 WHERE role=? AND (user_id='default' OR user_id IS NULL) "
+                    "ORDER BY importance DESC LIMIT 30",
+                    (self.role,),
+                )
+            return await self.db.fetchall(
+                "SELECT fact FROM memory_l2 WHERE role=? AND user_id=? "
+                "ORDER BY importance DESC LIMIT 30",
+                (self.role, uid),
+            )
+
         match = fts5_query(query)
-        if match and (len(query.split()) > 3 or self._has_specific_term(query)):
+        need_l4 = bool(match and (len(query.split()) > 3 or self._has_specific_term(query)))
+
+        async def _load_l4() -> list[str]:
+            if not need_l4:
+                return []
             owner_sql, owner_params = l4_owner_filter(self.user_id)
             try:
                 l4_rows = await self.db.fetchall(
@@ -77,12 +87,14 @@ class MemoryManager:
                        ORDER BY rank LIMIT 3""",
                     (self.role, match, *owner_params),
                 )
-                l4 = [r["summary"] for r in l4_rows]
+                return [r["summary"] for r in l4_rows]
             except Exception as e:
-                # Safety-net: harusnya tak terjadi lagi setelah fts5_query, tapi tetap
-                # tangani agar query aneh tak meng-crash turn (CLAUDE.md §6).
                 log.debug("fts5_load_skipped", role=self.role, error=str(e))
+                return []
 
+        l1_rows, l2_rows, l4 = await asyncio.gather(_load_l1(), _load_l2(), _load_l4())
+        l1 = {(CHECKPOINT_KEY if r["key"] == own_key else r["key"]): r["value"] for r in l1_rows}
+        l2 = [r["fact"] for r in l2_rows]
         return {"l1": l1, "l2": l2, "l3": skills, "l4": l4}
 
     def _has_specific_term(self, query: str) -> bool:
@@ -123,10 +135,62 @@ class MemoryManager:
         )
 
     async def add_fact(self, fact: str, importance: int = 1, locale: str = "neutral") -> None:
+        uid = self.user_id or "default"
         await self.db.execute(
-            "INSERT INTO memory_l2 (role, fact, importance, locale) VALUES (?,?,?,?)",
-            (self.role, fact, importance, locale),
+            "INSERT INTO memory_l2 (role, user_id, fact, importance, locale) VALUES (?,?,?,?,?)",
+            (self.role, uid, fact, importance, locale),
         )
+
+    async def list_facts(self, role: str | None = None, limit: int = 100) -> list[dict]:
+        """Daftar fakta L2 milik user saat ini (opsional filter role)."""
+        uid = self.user_id or "default"
+        if role:
+            if uid == "default":
+                rows = await self.db.fetchall(
+                    "SELECT id, role, user_id, fact, importance, locale, created_at "
+                    "FROM memory_l2 WHERE role=? AND (user_id='default' OR user_id IS NULL) "
+                    "ORDER BY importance DESC, id DESC LIMIT ?",
+                    (role, limit),
+                )
+            else:
+                rows = await self.db.fetchall(
+                    "SELECT id, role, user_id, fact, importance, locale, created_at "
+                    "FROM memory_l2 WHERE role=? AND user_id=? "
+                    "ORDER BY importance DESC, id DESC LIMIT ?",
+                    (role, uid, limit),
+                )
+        elif uid == "default":
+            rows = await self.db.fetchall(
+                "SELECT id, role, user_id, fact, importance, locale, created_at "
+                "FROM memory_l2 WHERE (user_id='default' OR user_id IS NULL) "
+                "ORDER BY role, importance DESC, id DESC LIMIT ?",
+                (limit,),
+            )
+        else:
+            rows = await self.db.fetchall(
+                "SELECT id, role, user_id, fact, importance, locale, created_at "
+                "FROM memory_l2 WHERE user_id=? "
+                "ORDER BY role, importance DESC, id DESC LIMIT ?",
+                (uid, limit),
+            )
+        return [dict(r) for r in rows]
+
+    async def delete_fact(self, fact_id: int, allow_any_owner: bool = False) -> bool:
+        """Hapus satu fakta L2. Non-admin hanya boleh menghapus fakta miliknya."""
+        uid = self.user_id or "default"
+        if allow_any_owner:
+            cur = await self.db.execute("DELETE FROM memory_l2 WHERE id=?", (fact_id,))
+        elif uid == "default":
+            cur = await self.db.execute(
+                "DELETE FROM memory_l2 WHERE id=? AND (user_id='default' OR user_id IS NULL)",
+                (fact_id,),
+            )
+        else:
+            cur = await self.db.execute(
+                "DELETE FROM memory_l2 WHERE id=? AND user_id=?",
+                (fact_id, uid),
+            )
+        return cur.rowcount > 0
 
     async def archive_session(self, summary: str, full_content: str) -> None:
         """Arsipkan sesi ke L4. Idempoten per sesi: ganti arsip lama session ini

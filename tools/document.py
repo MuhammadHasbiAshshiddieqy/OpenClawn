@@ -5,6 +5,8 @@ openpyxl, reportlab) — pengecualian dependency yang disetujui owner, lihat CLA
 """
 
 import asyncio
+import csv
+from pathlib import Path
 from xml.sax.saxutils import escape as _xml_escape
 
 from pypdf import PdfReader
@@ -61,6 +63,8 @@ class PdfReadTool(Tool):
             return {"error": str(e)}
         if not safe.exists():
             return {"error": f"File tidak ditemukan: {path}"}
+        if safe.is_dir():
+            return {"error": f"'{path}' adalah direktori, bukan file PDF."}
 
         # Audit 2026-09-25: parsing PDF CPU/IO-bound → di thread, bukan event loop.
         return await asyncio.to_thread(self._extract, safe, input_data.get("page"))
@@ -136,6 +140,9 @@ class DocWriteTool(Tool):
             safe = resolve_in_current_workspace(path, CONFIG.workspace_root)
         except WorkspaceViolation as e:
             return {"error": str(e)}
+        if safe.is_dir():
+            return {"error": f"'{path}' adalah direktori."}
+        safe.parent.mkdir(parents=True, exist_ok=True)
 
         writer = {
             "md": self._write_md,
@@ -165,7 +172,12 @@ class DocWriteTool(Tool):
             parts = []
             if content.get("title"):
                 parts.append(f"# {content['title']}\n")
-            for sec in content.get("sections", []):
+            sections = content.get("sections", [])
+            if not isinstance(sections, list):
+                raise TypeError("sections harus berupa list")
+            for sec in sections:
+                if not isinstance(sec, dict):
+                    raise TypeError("setiap item sections harus objek")
                 if sec.get("heading"):
                     parts.append(f"## {sec['heading']}")
                 if sec.get("body"):
@@ -184,7 +196,12 @@ class DocWriteTool(Tool):
         doc = Document()
         if content.get("title"):
             doc.add_heading(str(content["title"]), level=0)
-        for sec in content.get("sections", []):
+        sections = content.get("sections", [])
+        if not isinstance(sections, list):
+            raise TypeError("sections harus berupa list")
+        for sec in sections:
+            if not isinstance(sec, dict):
+                raise TypeError("setiap item sections harus objek")
             if sec.get("heading"):
                 doc.add_heading(str(sec["heading"]), level=1)
             if sec.get("body"):
@@ -201,11 +218,15 @@ class DocWriteTool(Tool):
             raise TypeError("content pptx harus objek {title, slides}")
         prs = Presentation()
         slides = content.get("slides", [])
+        if not isinstance(slides, list):
+            raise TypeError("slides harus berupa list")
         if content.get("title"):  # slide judul
             layout = prs.slide_layouts[0]
             s = prs.slides.add_slide(layout)
             s.shapes.title.text = str(content["title"])
         for sl in slides:
+            if not isinstance(sl, dict):
+                raise TypeError("setiap item slides harus objek")
             layout = prs.slide_layouts[1]  # judul + konten
             s = prs.slides.add_slide(layout)
             s.shapes.title.text = str(sl.get("title", ""))
@@ -283,6 +304,9 @@ class PdfWriteTool(Tool):
             safe = resolve_in_current_workspace(path, CONFIG.workspace_root)
         except WorkspaceViolation as e:
             return {"error": str(e)}
+        if safe.is_dir():
+            return {"error": f"'{path}' adalah direktori."}
+        safe.parent.mkdir(parents=True, exist_ok=True)
 
         try:
             await asyncio.to_thread(self._render, str(safe), content)
@@ -302,7 +326,12 @@ class PdfWriteTool(Tool):
         if content.get("title"):
             flow.append(Paragraph(_plain(content["title"]), styles["Title"]))
             flow.append(Spacer(1, 12))
-        for sec in content.get("sections", []):
+        sections = content.get("sections", [])
+        if not isinstance(sections, list):
+            raise TypeError("sections harus berupa list")
+        for sec in sections:
+            if not isinstance(sec, dict):
+                raise TypeError("setiap item sections harus objek")
             if sec.get("heading"):
                 flow.append(Paragraph(_plain(sec["heading"]), styles["Heading2"]))
             if sec.get("body"):
@@ -329,5 +358,110 @@ class PdfWriteTool(Tool):
                     "content": {"description": "Struktur {title, sections} (lihat description)."},
                 },
                 "required": ["path", "content"],
+            },
+        }
+
+
+_DOC_READ_EXTS = {".docx", ".pptx", ".xlsx", ".csv", ".tsv"}
+
+
+class DocReadTool(Tool):
+    """Baca teks terstruktur dari file .docx/.pptx/.xlsx/.csv/.tsv di workspace."""
+
+    name = "doc_read"
+    requires_approval = False
+
+    async def execute(self, input_data: dict, vault, db=None) -> dict:
+        path = (input_data.get("path") or "").strip()
+        sheet = (input_data.get("sheet") or "").strip() or None
+        if not path:
+            return {"error": "path wajib diisi"}
+        try:
+            safe = resolve_in_current_workspace(path, CONFIG.workspace_root)
+        except WorkspaceViolation as e:
+            return {"error": str(e)}
+        if not safe.exists():
+            return {"error": f"File tidak ditemukan: {path}"}
+        if safe.is_dir():
+            return {"error": f"'{path}' adalah direktori, bukan dokumen."}
+        ext = safe.suffix.lower()
+        if ext not in _DOC_READ_EXTS:
+            return {
+                "error": f"Ekstensi '{ext}' tidak didukung (dukung: {', '.join(sorted(_DOC_READ_EXTS))})"
+            }
+        try:
+            text = await asyncio.to_thread(self._read_sync, safe, ext, sheet)
+        except ImportError as e:
+            return {"error": f"Library untuk {ext} tidak terpasang: {e}"}
+        except Exception as e:  # noqa: BLE001 — gagal anggun pada dokumen rusak
+            return {"error": f"Gagal membaca {path}: {e}"}
+        return {
+            "path": path,
+            "format": ext.lstrip("."),
+            "content": text[:MAX_PDF_CHARS],
+            "truncated": len(text) > MAX_PDF_CHARS,
+        }
+
+    def _read_sync(self, safe: Path, ext: str, sheet: str | None) -> str:
+        if ext == ".docx":
+            from docx import Document
+
+            doc = Document(str(safe))
+            parts = [p.text for p in doc.paragraphs if p.text]
+            for tbl in doc.tables:
+                for row in tbl.rows:
+                    parts.append(" | ".join(c.text.strip() for c in row.cells))
+            return "\n".join(parts)
+        if ext == ".pptx":
+            from pptx import Presentation
+
+            prs = Presentation(str(safe))
+            parts = []
+            for idx, slide in enumerate(prs.slides, 1):
+                parts.append(f"--- Slide {idx} ---")
+                for shape in slide.shapes:
+                    if shape.has_text_frame and shape.text_frame.text.strip():
+                        parts.append(shape.text_frame.text.strip())
+                    if shape.has_table:
+                        for row in shape.table.rows:
+                            parts.append(" | ".join(c.text.strip() for c in row.cells))
+            return "\n".join(parts)
+        if ext == ".xlsx":
+            from openpyxl import load_workbook
+
+            wb = load_workbook(str(safe), read_only=True, data_only=True)
+            try:
+                names = [sheet] if (sheet and sheet in wb.sheetnames) else wb.sheetnames
+                parts = []
+                for name in names:
+                    ws = wb[name]
+                    parts.append(f"=== Sheet: {name} ===")
+                    for row in ws.iter_rows(values_only=True):
+                        parts.append(" | ".join("" if v is None else str(v) for v in row))
+                return "\n".join(parts)
+            finally:
+                wb.close()
+        delim = "\t" if ext == ".tsv" else ","
+        with open(safe, encoding="utf-8", errors="replace", newline="") as f:
+            reader = csv.reader(f, delimiter=delim)
+            return "\n".join(" | ".join(row) for row in reader)
+
+    def schema(self) -> dict:
+        return {
+            "name": "doc_read",
+            "description": (
+                "Ekstrak teks dari dokumen .docx, .pptx, .xlsx, .csv, atau .tsv di dalam workspace. "
+                "Untuk file PDF gunakan pdf_read; untuk file teks biasa gunakan file_read."
+            ),
+            "input_schema": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "Path dokumen relatif ke workspace."},
+                    "sheet": {
+                        "type": "string",
+                        "description": "Nama sheet opsional (khusus .xlsx).",
+                    },
+                },
+                "required": ["path"],
             },
         }

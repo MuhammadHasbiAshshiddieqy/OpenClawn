@@ -14,8 +14,8 @@
     <img src="https://img.shields.io/badge/python-3.12+-blue" alt="Python 3.12+">
     <img src="https://img.shields.io/badge/license-MIT-green" alt="MIT License">
     <img src="https://img.shields.io/badge/LLM-Ollama%20%2B%20Gemini%20%2B%20Claude-purple" alt="Hybrid LLM">
-    <img src="https://img.shields.io/badge/tools-29-orange" alt="29 Tools">
-    <img src="https://img.shields.io/badge/tests-850%2B%20passing-brightgreen" alt="Tests">
+    <img src="https://img.shields.io/badge/tools-40-orange" alt="40 Tools">
+    <img src="https://img.shields.io/badge/tests-1340%2B%20passing-brightgreen" alt="Tests">
   </p>
 </div>
 
@@ -62,6 +62,8 @@ as it's used, all gated and reversible:
 | **Activity timeline** | Chronological view of every agent action across routing, tools, handoffs, conversations |
 | **Multilingual routing** | Language-agnostic complexity signals + optional script-aware tier bump |
 | **Guardrails** | NeMo-style input/output rails (native, no LangChain): block prompt-injection, block system-prompt leaks, redact PII — config-toggleable, fail-safe on |
+| **Orca-style Bot Builder (`/bots`)** | Create, clone, edit, export (`soul.toml`), search, and prompt-generate custom bots with tool presets & strict read-only safety checks |
+| **T3 Code Dark/Light UI & Turbo Runtime** | Graphite dark + crisp light theme parity, zero-FOUC init, single cached gzip `/bundle.css`, `requestAnimationFrame` 60fps streaming, and `openclawn serve` (`uvloop` + `httptools`) |
 
 **Stack:** Python 3.12 · FastAPI · HTMX · SQLite (aiosqlite) · Ollama + Gemini + Claude · httpx · Pydantic · structlog · tenacity
 
@@ -363,7 +365,7 @@ flowchart TD
 
 ### Tools & Security
 
-All 29 tools are **workspace-bounded** — every file path is resolved with `Path.resolve()`
+All 40 tools are **workspace-bounded** — every file path is resolved with `Path.resolve()`
 and rejected if it escapes the workspace root (defeats `../` and symlink escape). Tools that
 mutate state or run code require explicit approval.
 
@@ -562,15 +564,15 @@ openclawn/
 ├── memory/         # layers (L1–L4) · skill_decay · curator (merge) · skill_feedback
 │                   # user_model · search (FTS5)
 ├── roles/          # pm/qa/dev/data/security soul.toml · contracts (Pydantic) · registry
-├── tools/          # 29 tools: file_ops · read_many · search · shell · code · sandbox_image · web · git
-│                   # document (pdf_read · doc_write · pdf_write) · todo · report_blocker
-│                   # mcp_tool (external MCP servers)
+├── tools/          # 40 tools: file_ops (incl. file_delete · file_move · file_info) · read_many · search · shell (incl. dir_tree) · code · sandbox_image · web · git
+│                   # document (pdf_read · doc_read · doc_write · pdf_write) · data (db_query · csv_query · memory_search · memory_write · json_query)
+│                   # utility (calc · diff_text · datetime_now) · todo · report_blocker · mcp_tool (external MCP servers)
 ├── security/       # vault (+ encryption-at-rest) · shield (NFKD)
 │                   # guardrails (NeMo-style rails) · approval (HITL, per-user)
 │                   # policy_engine · auth · oidc · rate_limit · question · skill_scanner
 ├── web/            # FastAPI app · HTMX templates · SSE · /activity /autopilots /skills
 ├── migrations/     # 001_initial.sql · 002_multi_tenant.sql
-└── tests/          # 850+ tests — innovations, tools, web, compounding, guardrails, RBAC
+└── tests/          # 1340+ tests — innovations, 40-tool matrix, web, compounding, guardrails, RBAC, perf, E2E
 ```
 
 The 4 core innovations are stable; everything above (multi-agent, autopilots, skill
@@ -580,6 +582,7 @@ feature history.
 ```text
 (structure continued — key runtime pages)
 /                  chat · single & multi-agent modes
+/bots              Orca-style prompt-to-bot builder (create · clone · export TOML · filter)
 /activity          timeline of agent actions + open blockers
 /autopilots        scheduled runs + pending proposals
 /skills            decay curves · crystallization · curation · skill packs
@@ -614,7 +617,7 @@ Detailed reference for every module, class, and function:
 | `memory/` | [docs/memory.md](docs/memory.md) — L1–L4 layers, skill decay, curator (merge), skill feedback (promote/refine), user model, FTS5 search |
 | `roles/` | [docs/roles.md](docs/roles.md) — contracts, role registry, soul.toml format |
 | `security/` | [docs/security.md](docs/security.md) — vault (+ encryption-at-rest), shield, guardrails (NeMo-style rails), approval gate HITL (per-user), policy engine, auth, OIDC, rate limiting, skill scanner |
-| `tools/` | [docs/tools.md](docs/tools.md) — 29 tools, permission matrix, Docker sandbox |
+| `tools/` | [docs/tools.md](docs/tools.md) — 40 tools, permission matrix, Docker sandbox |
 | `web/` | [docs/web.md](docs/web.md) — FastAPI endpoints, SSE streaming |
 | Database | [docs/database.md](docs/database.md) — full schema + example queries |
 | Tests | [docs/tests.md](docs/tests.md) — test index + patterns |

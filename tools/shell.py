@@ -1,13 +1,25 @@
+import asyncio
+from pathlib import Path
+
 from infra.config import CONFIG
 from infra.workspace import (
     WorkspaceViolation,
     effective_workspace_root,
+    is_sensitive_path,
     resolve_in_current_workspace,
 )
 from tools.base import Tool
 from tools.sandbox import DockerSandbox, SandboxUnavailable
 
 MAX_CMD_LEN = 2000
+_TREE_SKIP_DIRS = {
+    ".git",
+    "node_modules",
+    ".venv",
+    "__pycache__",
+    ".pytest_cache",
+    ".ruff_cache",
+}
 
 
 class ShellRunTool(Tool):
@@ -68,6 +80,18 @@ class ShellRunTool(Tool):
         }
 
 
+def _list_dir_sync(p: Path) -> dict:
+    entries = []
+    for child in sorted(p.iterdir()):
+        try:
+            if is_sensitive_path(child.resolve()):
+                continue
+        except (OSError, RuntimeError):
+            continue
+        entries.append({"name": child.name, "type": "dir" if child.is_dir() else "file"})
+    return {"path": str(p), "entries": entries[:200], "truncated": len(entries) > 200}
+
+
 class ListDirTool(Tool):
     """List isi direktori dalam workspace. Read-only, tidak butuh approval."""
 
@@ -87,10 +111,7 @@ class ListDirTool(Tool):
             return {"error": f"Bukan direktori: {path}"}
 
         try:
-            entries = []
-            for child in sorted(p.iterdir()):
-                entries.append({"name": child.name, "type": "dir" if child.is_dir() else "file"})
-            return {"path": str(p), "entries": entries[:200]}  # batasi 200 entri
+            return await asyncio.to_thread(_list_dir_sync, p)
         except PermissionError:
             return {"error": f"Akses ditolak: {path}"}
         except OSError as e:
@@ -112,6 +133,102 @@ class ListDirTool(Tool):
                         "type": "string",
                         "description": "Path direktori relatif terhadap workspace. Default: root workspace.",
                     }
+                },
+                "required": [],
+            },
+        }
+
+
+def _dir_tree_sync(base: Path, max_depth: int, max_entries: int) -> dict:
+    lines: list[str] = [f"{base.name or '.'}/"]
+    count = 0
+    truncated = False
+
+    def _walk(cur: Path, depth: int, prefix: str) -> None:
+        nonlocal count, truncated
+        if depth > max_depth or truncated:
+            return
+        try:
+            children = sorted(cur.iterdir(), key=lambda c: (not c.is_dir(), c.name.lower()))
+        except (PermissionError, OSError):
+            return
+        safe_children: list[Path] = []
+        for child in children:
+            if child.name in _TREE_SKIP_DIRS:
+                continue
+            try:
+                if is_sensitive_path(child.resolve()):
+                    continue
+            except (OSError, RuntimeError):
+                continue
+            safe_children.append(child)
+        for idx, child in enumerate(safe_children):
+            if count >= max_entries:
+                truncated = True
+                return
+            is_last = idx == len(safe_children) - 1
+            branch = "└── " if is_last else "├── "
+            is_dir = child.is_dir()
+            lines.append(f"{prefix}{branch}{child.name}{'/' if is_dir else ''}")
+            count += 1
+            if is_dir and depth < max_depth:
+                ext = "    " if is_last else "│   "
+                _walk(child, depth + 1, prefix + ext)
+
+    _walk(base, 1, "")
+    return {
+        "path": str(base),
+        "tree": "\n".join(lines),
+        "entries": count,
+        "truncated": truncated,
+    }
+
+
+class DirTreeTool(Tool):
+    """Pohon direktori rekursif ringkas (pruning SKIP_DIRS & file sensitif)."""
+
+    name = "dir_tree"
+    requires_approval = False
+
+    async def execute(self, input_data: dict, vault, db=None) -> dict:
+        path = (input_data.get("path") or ".").strip()
+        try:
+            base = resolve_in_current_workspace(path, CONFIG.workspace_root)
+        except WorkspaceViolation as e:
+            return {"error": str(e)}
+        if not base.exists():
+            return {"error": f"Direktori tidak ditemukan: {path}"}
+        if not base.is_dir():
+            return {"error": f"Bukan direktori: {path}"}
+        try:
+            max_depth = max(1, min(6, int(input_data.get("max_depth") or 3)))
+        except (ValueError, TypeError):
+            max_depth = 3
+        try:
+            max_entries = max(1, min(300, int(input_data.get("max_entries") or 150)))
+        except (ValueError, TypeError):
+            max_entries = 150
+        return await asyncio.to_thread(_dir_tree_sync, base, max_depth, max_entries)
+
+    def schema(self) -> dict:
+        return {
+            "name": "dir_tree",
+            "description": (
+                "Tampilkan struktur pohon direktori workspace secara rekursif & ringkas "
+                "(melewati .git, node_modules, .venv, __pycache__, serta file sensitif)."
+            ),
+            "input_schema": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "Subfolder awal (default '.')."},
+                    "max_depth": {
+                        "type": "integer",
+                        "description": "Kedalaman maks (1..6, default 3).",
+                    },
+                    "max_entries": {
+                        "type": "integer",
+                        "description": "Maks entri (1..300, default 150).",
+                    },
                 },
                 "required": [],
             },

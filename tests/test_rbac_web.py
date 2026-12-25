@@ -1355,3 +1355,85 @@ def test_conversations_archive_scoped_to_owner(client_oidc):
     assert resp.status_code == 200
     assert "RAHASIA-ALICE" not in resp.text
     assert "RAHASIA-ALICE" not in client_oidc.get("/activity").text
+
+
+# ── Audit 2026-12-25: IDOR / calibration poisoning di POST /feedback/{event_id} ──
+
+
+def test_member_forbidden_from_rating_other_users_event(client_oidc):
+    """Member lain tak boleh memberi rating ke routing_events milik user lain."""
+    import asyncio
+
+    alice_id = asyncio.run(_bootstrap_admin_and_get_id())
+
+    import web.main as web_main
+
+    event_id = _seed_routing_event_row(web_main.db, "s-alice-fb", str(alice_id))
+
+    _login_via_oidc(client_oidc, "user-bob")
+    csrf = client_oidc.cookies.get("openclawn_csrf")
+    resp = client_oidc.post(
+        f"/feedback/{event_id}",
+        data={"rating": "1", "csrf_token": csrf},
+        follow_redirects=False,
+    )
+    assert resp.status_code == 403
+    row = asyncio.run(
+        web_main.db.fetchone("SELECT human_feedback FROM routing_events WHERE id=?", (event_id,))
+    )
+    assert row["human_feedback"] is None
+
+
+def test_member_and_admin_can_rate_authorized_events(client_oidc):
+    """Pemilik (member) dan admin tetap bisa memberi rating."""
+    import asyncio
+
+    from infra.users import UserStore
+
+    asyncio.run(_bootstrap_admin_and_get_id())
+    _login_via_oidc(client_oidc, "user-bob")
+
+    import web.main as web_main
+
+    bob = asyncio.run(UserStore(web_main.db).get_by_subject("user-bob"))
+    bob_event_id = _seed_routing_event_row(web_main.db, "s-bob-fb", str(bob.id))
+    csrf_bob = client_oidc.cookies.get("openclawn_csrf")
+    resp_own = client_oidc.post(
+        f"/feedback/{bob_event_id}",
+        data={"rating": "5", "csrf_token": csrf_bob},
+        follow_redirects=False,
+    )
+    assert resp_own.status_code == 200
+    assert resp_own.json()["rating"] == 5
+
+    # Admin dapat memberi rating ke event member.
+    client_oidc.cookies.clear()
+    _login_via_oidc(client_oidc, "user-alice-admin")
+    csrf_admin = client_oidc.cookies.get("openclawn_csrf")
+    resp_admin = client_oidc.post(
+        f"/feedback/{bob_event_id}",
+        data={"rating": "4", "csrf_token": csrf_admin},
+        follow_redirects=False,
+    )
+    assert resp_admin.status_code == 200
+    assert resp_admin.json()["rating"] == 4
+
+
+def test_strict_ownership_denies_ownerless_rows_for_member(tmp_path, monkeypatch):
+    """Opt-in OPENCLAWN_STRICT_OWNERSHIP=true: non-admin tidak boleh melihat
+    resource dengan owner_user_id IS NULL."""
+    import asyncio
+
+    monkeypatch.setenv("OPENCLAWN_STRICT_OWNERSHIP", "true")
+    with _make_client_oidc(tmp_path, monkeypatch) as c:
+        import web.main as web_main
+
+        asyncio.run(_bootstrap_admin_and_get_id())
+        _login_via_oidc(c, "user-bob")
+        ownerless_event_id = _seed_routing_event_row(web_main.db, "s-ownerless", None)
+        assert c.get(f"/evidence/{ownerless_event_id}").status_code == 403
+
+        # Admin tetap boleh melihat.
+        c.cookies.clear()
+        _login_via_oidc(c, "user-alice-admin")
+        assert c.get(f"/evidence/{ownerless_event_id}").status_code == 200

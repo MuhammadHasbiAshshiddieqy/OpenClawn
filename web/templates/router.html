@@ -1,69 +1,64 @@
-<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>OpenCLAWN · Router</title>
-    <link rel="icon" type="image/png" href="/static/logo.png">
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="/static/style.css">
-</head>
-<body>
-<div class="app">
-    {% include '_sidebar.html' %}
+{% extends "_base.html" %}
+{% block title %}OpenCLAWN · Router{% endblock %}
 
-    <main class="main">
-        <div class="topbar">
-            <div>
-                <h1>{{ t('router.title') }}</h1>
-                <div class="sub">{{ t('router.subtitle') }}</div>
-            </div>
+{% block topbar_title %}
+    <h1>{{ t('router.title') }}</h1>
+    <div class="sub">{{ t('router.subtitle') }}</div>
+{% endblock %}
+
+{% block content %}
+<div class="page">
+    {% if saved %}<div class="banner banner-safe saved-banner">{{ t('common.saved') }}</div>{% endif %}
+
+    <p class="muted section-lead">
+        {% set tier_b = '<b>tier</b>'|safe %}
+        {% set model_b = '<b>model</b>'|safe %}
+        {{ t('router.explain', tier=tier_b, model=model_b)|safe }}
+        <span class="router-status-line">
+            {% if overridden %}
+            <span class="tag status-draft">{{ t('router.custom_map_active') }}</span>
+            {% else %}
+            <span class="tag">{{ t('router.default_map') }}</span>
+            {% endif %}
+        </span>
+    </p>
+
+    <form method="post" action="/router">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <div class="table-wrap">
+            <table class="router-table">
+                <thead>
+                    <tr>
+                        <th>{{ t('router.tier') }}</th>
+                        <th>{{ t('common.model') }}</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for tier in tiers %}
+                    <tr>
+                        <td>
+                            <span class="tier-badge tier-{{ tier.key }}">{{ tier.label }}</span>
+                            {% if tier.is_default %}<span class="tag default-tag">default</span>{% endif %}
+                        </td>
+                        <td>
+                            <select name="tier_{{ tier.key }}">
+                                {% for prov, model, label in known_models %}
+                                <option value="{{ prov }}|{{ model }}"
+                                    {{ 'selected' if (prov == tier.provider and model == tier.model) else '' }}>
+                                    {{ label }}
+                                </option>
+                                {% endfor %}
+                            </select>
+                        </td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
         </div>
-
-        <div class="page">
-            {% if saved %}<div class="saved">{{ t('common.saved') }}</div>{% endif %}
-            <p class="muted">
-                {% set tier_b = '<b>tier</b>'|safe %}
-                {% set model_b = '<b>model</b>'|safe %}
-                {{ t('router.explain', tier=tier_b, model=model_b)|safe }}
-                {% if overridden %}<br><b>{{ t('router.custom_map_active') }}</b>{% else %}<br>{{ t('router.default_map') }}{% endif %}
-            </p>
-
-            <form method="post" action="/router">
-                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-                <table>
-                    <thead>
-                        <tr><th>{{ t('router.tier') }}</th><th>{{ t('common.model') }}</th></tr>
-                    </thead>
-                    <tbody>
-                        {% for tier in tiers %}
-                        <tr>
-                            <td>
-                                <strong>{{ tier.label }}</strong>
-                                {% if tier.is_default %}<span class="tag">default</span>{% endif %}
-                            </td>
-                            <td>
-                                <select name="tier_{{ tier.key }}">
-                                    {% for prov, model, label in known_models %}
-                                    <option value="{{ prov }}|{{ model }}"
-                                        {{ 'selected' if (prov == tier.provider and model == tier.model) else '' }}>
-                                        {{ label }}
-                                    </option>
-                                    {% endfor %}
-                                </select>
-                            </td>
-                        </tr>
-                        {% endfor %}
-                    </tbody>
-                </table>
-                <div class="router-actions">
-                    <button type="submit" class="btn">{{ t('router.save_map') }}</button>
-                    <button type="submit" name="action" value="reset" class="btn-ghost">{{ t('common.reset_default') }}</button>
-                </div>
-            </form>
+        <div class="router-actions">
+            <button type="submit" class="btn-primary">{{ t('router.save_map') }}</button>
+            <button type="submit" name="action" value="reset" class="btn-ghost">{{ t('common.reset_default') }}</button>
         </div>
-    </main>
+    </form>
 </div>
-</body>
-</html>
+{% endblock %}

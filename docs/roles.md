@@ -2,6 +2,10 @@
 
 Inovasi 4: handoff antar role menggunakan Pydantic contract yang tervalidasi. Output tidak valid disimpan dengan `validation_ok=0` untuk debugging — tidak pernah crash.
 
+> **Cache & discovery cepat (`roles/registry.py`):** `available_roles()` memakai `os.scandir` satu-level (anti path traversal) dan `load_soul()` menyimpan cache in-memory tervalidasi `(st_mtime_ns, st_size)` dengan `clear_soul_cache()` (dipanggil otomatis oleh `core/bot_builder.py` saat bot kustom dibuat/diubah/dihapus).
+>
+> **Cakupan 40 tool pada role bawaan (`roles/*/soul.toml`):** `dev` mendapat seluruh 10 tool baru (`file_delete`, `file_move`, `file_info`, `dir_tree`, `doc_read`, `csv_query`, `memory_write`, `calc`, `diff_text`, `datetime_now`); `pm`, `qa`, dan `data` mendapat 8 tool non-destruktif (`file_info`, `dir_tree`, `doc_read`, `csv_query`, `memory_write`, `calc`, `diff_text`, `datetime_now`); `security` tetap ketat read-only (tanpa `file_delete`, `file_move`, maupun `memory_write`).
+
 ---
 
 ## `roles/contracts.py`

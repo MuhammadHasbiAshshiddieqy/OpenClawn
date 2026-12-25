@@ -2,9 +2,18 @@ import re
 import tomllib
 from dataclasses import dataclass
 from enum import Enum
+from functools import lru_cache
 
 from infra.config import CONFIG, AppConfig
-from roles.registry import available_roles
+from roles.registry import load_soul
+
+
+@lru_cache(maxsize=64)
+def _compile_kw_pattern(keywords: tuple[str, ...]) -> re.Pattern | None:
+    parts = [re.escape(k.lower()) for k in keywords if k]
+    if not parts:
+        return None
+    return re.compile(r"(?<!\w)(?:" + "|".join(parts) + r")")
 
 
 class Complexity(Enum):
@@ -86,12 +95,12 @@ class SmartRouter:
     def _kw_hit(keywords, text: str) -> bool:
         """True bila salah satu keyword muncul di AWAL sebuah kata di `text`.
 
-        Audit 2026-09-26: sebelumnya substring murni — `plan` cocok di
-        "explanation", `model` di "remodel" — menaikkan skor (dan biaya model)
-        tanpa alasan, sekaligus mencemari data kalibrasi Inovasi 1. Awal kata
-        tetap menangkap bentuk turunan ("planning", "debugging", "analisisnya")."""
-        low = text.lower()
-        return any(re.search(r"(?<!\w)" + re.escape(k.lower()), low) for k in keywords)
+        Memakai satu regex precompiled ber-cache (`_compile_kw_pattern`) agar
+        jauh lebih cepat per turn tanpa mengubah semantik batas awal kata."""
+        pat = _compile_kw_pattern(tuple(keywords))
+        if pat is None:
+            return False
+        return pat.search(text.lower()) is not None
 
     @staticmethod
     def _merge_kw(defaults: tuple, routing_cfg: dict, soul_key: str) -> list[str]:
@@ -100,17 +109,9 @@ class SmartRouter:
         return sorted({str(k).lower() for k in (*defaults, *extra)})
 
     def _load_soul(self, role: str, soul_path: str | None) -> dict:
-        # Audit produksi 2026-09-18 (kritis): `role` TIDAK PERNAH divalidasi
-        # sebelum ini sebelumnya — string traversal ("../../../tmp/evil") bisa
-        # memuat soul.toml ARBITRER dari luar roles/, privilege escalation
-        # total (lihat roles/registry.py::available_roles). Validasi HANYA
-        # saat `soul_path` tak diberikan eksplisit — caller yang secara sadar
-        # meneruskan path (test/tooling internal) tetap dipercaya, sama pola
-        # trust-boundary yang sudah ada di parameter ini.
-        if soul_path is None and role not in available_roles():
-            raise ValueError(f"role tidak dikenal: '{role}'")
-        path = soul_path or f"roles/{role}/soul.toml"
-        with open(path, "rb") as f:
+        if soul_path is None:
+            return load_soul(role)
+        with open(soul_path, "rb") as f:
             return tomllib.load(f)
 
     def decide(self, messages: list, query: str) -> RouteDecision:

@@ -1,50 +1,93 @@
-/* Skill decay visualizer (Inovasi #2) */
-.skill-counts { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 18px; }
+/* ── Skill decay & packs (/skills) ──────────────────────────────────────── */
+
+.skill-counts {
+    display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+    margin-bottom: 18px;
+}
 .count-chip {
-    display: inline-flex; align-items: baseline; gap: 6px;
-    padding: 8px 16px; border-radius: var(--radius-sm);
+    display: inline-flex; align-items: baseline; gap: 8px;
+    padding: 9px 16px; border-radius: var(--radius);
     border: 1px solid var(--border); background: var(--panel);
-    font-size: .82rem; color: var(--text-dim); text-transform: uppercase; letter-spacing: .05em;
+    font-size: .78rem; font-weight: 600; color: var(--text-dim);
+    text-transform: uppercase; letter-spacing: .06em;
+    box-shadow: var(--shadow-sm);
 }
-.count-chip .num { font-size: 1.3rem; font-weight: 800; color: var(--text); }
-.count-chip.active { border-color: var(--green-deep); }
+.count-chip .num { font-size: 1.35rem; font-weight: 800; color: var(--text); font-variant-numeric: tabular-nums; }
+.count-chip.active { border-color: rgba(52, 211, 153, .35); }
 .count-chip.active .num { color: var(--green); }
-.count-chip.draft { border-color: #4a3c1c; }
-.count-chip.draft .num { color: #f0c45a; }
+.count-chip.draft { border-color: rgba(251, 191, 36, .35); }
+.count-chip.draft .num { color: var(--amber); }
 .count-chip.archived .num { color: var(--text-faint); }
-.tag.status-active { background: var(--green-deep); }
-.tag.status-draft { background: #8a6d1f; }
-.tag.status-archived { background: var(--border-2); color: var(--text-dim); }
-.tag.status-duplicate { background: var(--border-2); color: var(--text-faint); }
+.threshold-note { font-size: .82rem; margin-left: auto; }
 
-.skills-table .role-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; vertical-align: middle; }
 .skills-table tr.is-archived td { opacity: .55; }
-tr.near-archive td { background: rgba(240,196,90,.06); }
-/* Decay bar: ambang arsip ditandai garis, fill mengecil saat skor turun */
-.decay-track {
-    position: relative; display: inline-block; width: 140px; height: 8px;
-    background: var(--bg-2); border-radius: 999px; overflow: hidden; vertical-align: middle;
-}
-.decay-fill { height: 100%; border-radius: 999px; background: var(--grad-claw); transition: width .3s; }
-.decay-fill.low { background: linear-gradient(90deg, #f0c45a, #ec1e4b); }
-.decay-threshold { position: absolute; top: -2px; bottom: -2px; width: 2px; background: var(--text-faint); z-index: 2; }
-.decay-num { margin-left: 8px; font-size: .8rem; color: var(--text-dim); font-variant-numeric: tabular-nums; }
+tr.near-archive td { background: rgba(251, 191, 36, .06); }
 
-/* ── Skill packs (export/import) ────────────────────────────────────────── */
-.skill-pack { margin: 18px 0 8px; border: 1px solid var(--border); border-radius: 12px; background: var(--panel); }
-.skill-pack summary { cursor: pointer; padding: 12px 16px; font-weight: 600; font-size: .88rem; }
-.skill-pack summary:hover { color: var(--purple-bright); }
-.skill-pack-body { padding: 4px 16px 16px; }
-.pack-msg { background: rgba(52,199,89,.08); border: 1px solid rgba(52,199,89,.3); color: var(--green); border-radius: 8px; padding: 9px 12px; margin-bottom: 12px; font-size: .82rem; }
-.pack-cols { display: grid; grid-template-columns: 1fr 1.4fr; gap: 20px; }
-.pack-col h3 { font-size: .82rem; margin: 0 0 4px; }
-.pack-export-links { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 8px; }
+/* Decay bar with archive threshold marker */
+.decay-cell { display: inline-flex; align-items: center; gap: 10px; white-space: nowrap; }
+.decay-track {
+    position: relative; display: inline-block; width: 132px; height: 8px;
+    background: var(--track-bg); border-radius: 999px; overflow: hidden;
+}
+.decay-fill { height: 100%; border-radius: 999px; background: var(--grad-claw); transition: width .3s ease; }
+.decay-fill.low { background: linear-gradient(90deg, var(--amber), var(--red)); }
+.decay-threshold {
+    position: absolute; top: 0; bottom: 0; width: 2px;
+    background: var(--track-marker); z-index: 2;
+}
+.decay-num { font-size: .8rem; color: var(--text-dim); font-variant-numeric: tabular-nums; min-width: 34px; }
+
+/* ── Skill packs (export / import) ──────────────────────────────────────── */
+.skill-pack {
+    margin: 0 0 24px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--panel);
+    overflow: hidden;
+}
+.skill-pack summary {
+    cursor: pointer; list-style: none;
+    padding: 13px 16px;
+    font-weight: 600; font-size: .88rem;
+    display: flex; align-items: center; gap: 9px;
+    transition: color .14s, background .14s;
+}
+.skill-pack summary::-webkit-details-marker { display: none; }
+.skill-pack summary:hover { background: var(--surface-hover); color: var(--purple-bright); }
+.summary-ico { width: 16px; height: 16px; color: var(--purple-bright); flex: none; }
+.summary-chevron {
+    margin-left: auto; color: var(--text-faint); font-size: .85rem;
+    transition: transform .16s ease;
+}
+details[open] > summary .summary-chevron { transform: rotate(90deg); }
+
+.skill-pack-body {
+    padding: 16px;
+    border-top: 1px solid var(--border);
+}
+.pack-msg {
+    background: rgba(52, 211, 153, .08);
+    border: 1px solid rgba(52, 211, 153, .32);
+    color: var(--green);
+    border-radius: var(--radius-sm);
+    padding: 10px 13px;
+    margin-bottom: 14px;
+    font-size: .84rem;
+}
+.pack-cols { display: grid; grid-template-columns: 1fr 1.5fr; gap: 22px; }
+.pack-col h3 { font-size: .84rem; font-weight: 700; margin-bottom: 4px; color: var(--text); }
+.pack-col p { font-size: .82rem; margin-bottom: 10px; }
+.pack-export-links { display: flex; flex-wrap: wrap; gap: 7px; }
+
+.pack-import-form { display: flex; flex-direction: column; gap: 9px; }
 .pack-import-form textarea {
-    width: 100%; min-height: 80px; resize: vertical; font-family: inherit; font-size: .82rem;
-    background: var(--panel-2); border: 1px solid var(--border); color: var(--text);
-    border-radius: 9px; padding: 9px 11px; margin-bottom: 8px; box-sizing: border-box;
+    width: 100%; min-height: 86px; resize: vertical; font-size: .83rem;
 }
 .pack-import-row { display: flex; gap: 8px; flex-wrap: wrap; }
-.pack-import-row input[type=text] { flex: 1; min-width: 160px; background: var(--panel-2); border: 1px solid var(--border); color: var(--text); border-radius: 8px; padding: 8px 11px; font-size: .82rem; }
-.pack-import-row select { background: var(--panel-2); border: 1px solid var(--border); color: var(--text); border-radius: 8px; padding: 8px; font-size: .82rem; }
-@media (max-width: 720px) { .pack-cols { grid-template-columns: 1fr; } }
+.pack-import-row input[type="text"] { flex: 1; min-width: 170px; font-size: .83rem; }
+.pack-import-row select { font-size: .83rem; }
+
+@media (max-width: 780px) {
+    .pack-cols { grid-template-columns: 1fr; }
+    .threshold-note { margin-left: 0; width: 100%; }
+}

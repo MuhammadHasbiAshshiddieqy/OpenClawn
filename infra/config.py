@@ -203,6 +203,25 @@ class AppConfig:
     # diisi → wajib `Authorization: Bearer <token>` (didukung Prometheus
     # `bearer_token`/`authorization`). Env: OPENCLAWN_METRICS_TOKEN.
     metrics_token: str = ""
+    # Opt-in strict ownership: bila True saat auth aktif, resource dengan
+    # owner_user_id IS NULL disembunyikan dari non-admin (default False untuk
+    # kompatibilitas mundur DB/baris lama). Env: OPENCLAWN_STRICT_OWNERSHIP.
+    strict_ownership: bool = False
+    # Cost budget guardrails (estimasi USD harian berbasis core/cost_pricing.py).
+    # None (default) = tanpa batas. Env: OPENCLAWN_DAILY_BUDGET_USD,
+    # OPENCLAWN_BUDGET_SOFT_WARN_PCT, OPENCLAWN_BUDGET_HARD_STOP.
+    daily_budget_usd: float | None = None
+    budget_soft_warn_pct: float = 0.8
+    budget_hard_stop: bool = False
+    # URL database opsional (kosong = SQLite db_path). postgresql://... → adapter Postgres.
+    # Env: OPENCLAWN_DATABASE_URL.
+    database_url: str = ""
+    # Nama service untuk OpenTelemetry GenAI semantic conventions adapter (/metrics/otel).
+    # Env: OPENCLAWN_OTEL_SERVICE_NAME.
+    otel_service_name: str = "openclawn"
+    # Token bearer opsional untuk endpoint A2A eksternal (/a2a/tasks/*).
+    # Kosong → hanya user terautentikasi sesi (member/admin). Env: OPENCLAWN_A2A_TOKEN.
+    a2a_token: str = ""
     # Batas hasil tool agar tidak membanjiri context (token-first §1.4).
     tool_max_output: int = 10_000
     # Timeout keras per eksekusi tool (§1.3 kegagalan anggun): tool yang menggantung
@@ -326,6 +345,18 @@ class AppConfig:
                 if p.strip()
             ),
             metrics_token=os.environ.get("OPENCLAWN_METRICS_TOKEN", ""),
+            strict_ownership=os.environ.get("OPENCLAWN_STRICT_OWNERSHIP", "").strip().lower()
+            in ("1", "true", "yes"),
+            daily_budget_usd=_parse_positive_float(os.environ.get("OPENCLAWN_DAILY_BUDGET_USD")),
+            budget_soft_warn_pct=_parse_pct(
+                os.environ.get("OPENCLAWN_BUDGET_SOFT_WARN_PCT"), default=0.8
+            ),
+            budget_hard_stop=os.environ.get("OPENCLAWN_BUDGET_HARD_STOP", "").strip().lower()
+            in ("1", "true", "yes"),
+            database_url=os.environ.get("OPENCLAWN_DATABASE_URL", "").strip(),
+            otel_service_name=os.environ.get("OPENCLAWN_OTEL_SERVICE_NAME", "openclawn").strip()
+            or "openclawn",
+            a2a_token=os.environ.get("OPENCLAWN_A2A_TOKEN", "").strip(),
             allowed_hosts=tuple(
                 h.strip().lower()
                 for h in os.environ.get("OPENCLAWN_ALLOWED_HOSTS", "").split(",")
@@ -369,6 +400,26 @@ class AppConfig:
         elif explicit_session_secret:
             kwargs["session_secret"] = explicit_session_secret
         return cls(**kwargs)
+
+
+def _parse_positive_float(raw: str | None) -> float | None:
+    if not raw or not raw.strip():
+        return None
+    try:
+        val = float(raw.strip())
+    except ValueError:
+        return None
+    return val if val > 0 else None
+
+
+def _parse_pct(raw: str | None, default: float = 0.8) -> float:
+    if not raw or not raw.strip():
+        return default
+    try:
+        val = float(raw.strip())
+    except ValueError:
+        return default
+    return max(0.1, min(1.0, val))
 
 
 # Singleton global — di-inject ke semua modul via dependency injection

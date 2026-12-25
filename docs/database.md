@@ -32,6 +32,7 @@ Fakta semi-permanen yang diketahui agent per role.
 | `id` | INTEGER PK | |
 | `tenant_id` | TEXT | Multi-Tenant (TODO.md § Prioritas 5), default `'default'`. Kolom pasif — belum di-filter di kode query |
 | `role` | TEXT | Role yang punya fakta ini |
+| `user_id` | TEXT | Isolasi fakta per user (default `'default'`; index `idx_memory_l2_role_user`) |
 | `fact` | TEXT | Isi fakta |
 | `importance` | INTEGER | Prioritas load (default 1) |
 | `locale` | TEXT | Locale fakta (default `"neutral"`) |

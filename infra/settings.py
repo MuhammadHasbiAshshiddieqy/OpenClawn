@@ -43,12 +43,21 @@ class SettingsStore:
         self.db = db
 
     async def get(self, key: str) -> str | None:
+        cache = getattr(self.db, "_kv_cache", None)
+        if cache is not None and key in cache:
+            return cache[key]
         row = await self.db.fetchone("SELECT value FROM app_settings WHERE key=?", (key,))
-        return row["value"] if row else None
+        val = row["value"] if row else None
+        if cache is not None:
+            cache[key] = val
+        return val
 
     async def set(self, key: str, value: str | None) -> None:
         if value is None or value == "":
             await self.db.execute("DELETE FROM app_settings WHERE key=?", (key,))
+            cache = getattr(self.db, "_kv_cache", None)
+            if cache is not None:
+                cache[key] = None
             return
         await self.db.execute(
             """INSERT INTO app_settings (key, value) VALUES (?, ?)
@@ -56,6 +65,9 @@ class SettingsStore:
                updated_at=CURRENT_TIMESTAMP""",
             (key, value),
         )
+        cache = getattr(self.db, "_kv_cache", None)
+        if cache is not None:
+            cache[key] = value
 
     async def get_model_override(self) -> tuple[str, str] | None:
         """Return (provider, model) jika override aktif, None jika router otomatis."""

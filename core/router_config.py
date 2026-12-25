@@ -14,6 +14,7 @@ import json
 from core.router import Complexity, SmartRouter
 from infra.database import DatabaseManager
 from infra.logging import log
+from infra.settings import SettingsStore
 
 # Key di app_settings tempat peta override disimpan (JSON).
 ROUTER_MODEL_MAP_KEY = "router_model_map"
@@ -33,15 +34,13 @@ class RouterConfigStore:
         Korup/parsial → fail-safe ke default penuh agar router tak pernah kehilangan tier.
         """
         default = dict(SmartRouter.MODELS)
-        row = await self.db.fetchone(
-            "SELECT value FROM app_settings WHERE key=?", (ROUTER_MODEL_MAP_KEY,)
-        )
-        if not row or not row["value"]:
+        raw_value = await SettingsStore(self.db).get(ROUTER_MODEL_MAP_KEY)
+        if not raw_value:
             return default
         try:
-            raw = json.loads(row["value"])  # {"trivial": {"model":..,"provider":..}, ...}
+            raw = json.loads(raw_value)  # {"trivial": {"model":..,"provider":..}, ...}
         except (json.JSONDecodeError, TypeError):
-            log.warning("router_model_map_corrupt", value=row["value"][:80])
+            log.warning("router_model_map_corrupt", value=raw_value[:80])
             return default
         out = dict(default)
         for tier in Complexity:
@@ -81,7 +80,5 @@ class RouterConfigStore:
         await self.db.execute("DELETE FROM app_settings WHERE key=?", (ROUTER_MODEL_MAP_KEY,))
 
     async def is_overridden(self) -> bool:
-        row = await self.db.fetchone(
-            "SELECT value FROM app_settings WHERE key=?", (ROUTER_MODEL_MAP_KEY,)
-        )
-        return bool(row and row["value"] and row["value"] != "{}")
+        val = await SettingsStore(self.db).get(ROUTER_MODEL_MAP_KEY)
+        return bool(val and val != "{}")

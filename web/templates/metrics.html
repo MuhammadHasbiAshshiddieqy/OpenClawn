@@ -1,27 +1,38 @@
-<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>OpenCLAWN · Metrics</title>
-    <link rel="icon" type="image/png" href="/static/logo.png">
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="/static/style.css">
-</head>
-<body>
-<div class="app">
-    {% include '_sidebar.html' %}
+{% extends "_base.html" %}
+{% block title %}OpenCLAWN · Metrics{% endblock %}
 
-    <main class="main">
-        <div class="topbar">
-            <div>
-                <h1>{{ t('metrics.title') }}</h1>
-                <div class="sub">{{ t('metrics.subtitle') }}</div>
+{% block topbar_title %}
+    <h1>{{ t('metrics.title') }}</h1>
+    <div class="sub">{{ t('metrics.subtitle') }}</div>
+{% endblock %}
+
+{% block content %}
+<div class="page page-wide">
+    <div class="kpi-grid">
+        <div class="stat">
+            <div class="stat-label">{{ t('metrics.kpi_audit_turns') }}</div>
+            <div class="stat-value">{{ calibration.total_events }}</div>
+        </div>
+        <div class="stat">
+            <div class="stat-label">{{ t('metrics.kpi_active_offset') }}</div>
+            <div class="stat-value">{{ '%+d'|format(calibration.current_offset) }}</div>
+        </div>
+        <div class="stat">
+            <div class="stat-label">{{ t('metrics.kpi_auto_tune') }}</div>
+            <div class="stat-value {{ 'is-green' if calibration.auto_apply else 'is-muted' }}">
+                {{ 'ON' if calibration.auto_apply else 'OFF' }}
             </div>
         </div>
+        <div class="stat">
+            <div class="stat-label">{{ t('metrics.kpi_est_savings') }}</div>
+            <div class="stat-value is-accent">
+                {% if cost_savings.turns_counted > 0 %}${{ cost_savings.estimated_savings_usd }}{% else %}—{% endif %}
+            </div>
+        </div>
+    </div>
 
-        <div class="page">
+    <section class="page-section">
+        <div class="table-wrap">
             <table>
                 <thead>
                     <tr>
@@ -35,154 +46,282 @@
                 <tbody>
                     {% for row in report %}
                     <tr class="{{ 'warn' if row.correction_rate > 20 else '' }}">
-                        <td>{{ row.complexity_label }}</td>
-                        <td>{{ row.total }}</td>
-                        <td>{{ row.corrections }}</td>
-                        <td>{{ row.correction_rate }}%</td>
-                        <td>{{ row.avg_cost }}</td>
+                        <td><span class="tier-badge tier-{{ row.complexity_label }}">{{ row.complexity_label|upper }}</span></td>
+                        <td class="num-cell">{{ row.total }}</td>
+                        <td class="num-cell">{{ row.corrections }}</td>
+                        <td>
+                            <div class="rate-cell">
+                                <div class="rate-bar">
+                                    <div class="rate-fill {{ 'is-bad' if row.correction_rate > 20 else 'is-ok' }}" style="width: {{ [row.correction_rate or 0, 100]|min }}%"></div>
+                                </div>
+                                <span class="num-cell">{{ row.correction_rate }}%</span>
+                            </div>
+                        </td>
+                        <td class="num-cell muted">${{ '%.5f'|format(row.estimated_avg_cost if row.estimated_avg_cost else (row.avg_cost or 0)) }}</td>
                     </tr>
                     {% endfor %}
                     {% if not report %}
-                    <tr><td colspan="5" class="muted">{{ t('metrics.no_data') }}</td></tr>
+                    <tr><td colspan="5" class="muted empty-cell">{{ t('metrics.no_data') }}</td></tr>
                     {% endif %}
                 </tbody>
             </table>
-
-            <section>
-                <h2>{{ t('metrics.tuning_recs') }}</h2>
-
-                <div class="offset-bar">
-                    <span class="muted">{{ t('metrics.active_offset') }}</span>
-                    <span class="offset-pill {{ 'zero' if calibration.current_offset == 0 else '' }}">
-                        {{ '%+d'|format(calibration.current_offset) }}
-                    </span>
-                    <span class="muted">
-                        {% if calibration.current_offset < 0 %}{{ t('metrics.offset_upgrade') }}
-                        {% elif calibration.current_offset > 0 %}{{ t('metrics.offset_downgrade') }}
-                        {% else %}{{ t('metrics.offset_neutral') }}{% endif %}
-                    </span>
-                    {% if calibration.current_offset != 0 %}
-                    <form method="post" action="/calibration/revert" class="inline-form">
-                        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-                        <button type="submit" class="btn-ghost">{{ t('common.revert') }}</button>
-                    </form>
-                    {% endif %}
-                    <span class="tag {{ 'status-active' if calibration.auto_apply else '' }}" title="{{ t('metrics.auto_tune_title') }}">
-                        {{ t('metrics.auto_tune') }}: {{ 'ON' if calibration.auto_apply else 'OFF' }}
-                    </span>
-                </div>
-
-                {% if not calibration.has_enough_data %}
-                <p class="muted">
-                    {{ t('metrics.not_enough_data', n=calibration.total_events) }}
-                </p>
-                {% elif not calibration.recommendations %}
-                <p class="muted">{{ t('metrics.well_calibrated') }}</p>
-                {% else %}
-                <ul>
-                    {% for rec in calibration.recommendations %}
-                    <li class="rec rec-{{ rec.issue }}">
-                        <strong>{{ rec.label }}</strong>
-                        <span class="tag">{{ rec.issue }}</span>
-                        <span class="muted">({{ rec.correction_rate }}% {{ t('metrics.of') }} {{ rec.sample_size }} {{ t('metrics.events') }})</span>
-                        <p>{{ rec.suggestion }}</p>
-                    </li>
-                    {% endfor %}
-                </ul>
-                {% if calibration.net_offset_delta != 0 %}
-                <form method="post" action="/calibration/apply" class="inline-form apply-form">
-                    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-                    <input type="hidden" name="delta" value="{{ calibration.net_offset_delta }}">
-                    <input type="hidden" name="reason"
-                           value="{{ calibration.recommendations[0].label }}/{{ calibration.recommendations[0].issue }}">
-                    <button type="submit" class="btn-primary">
-                        {{ t('metrics.apply_suggestion', delta=('%+d'|format(calibration.net_offset_delta))) }}
-                    </button>
-                    <span class="muted">{{ t('metrics.apply_note') }}</span>
-                </form>
-                {% else %}
-                <p class="muted">{{ t('metrics.no_clear_direction') }}</p>
-                {% endif %}
-                {% endif %}
-            </section>
-
-            {% if calibration.history %}
-            <section>
-                <h2>{{ t('metrics.history') }}</h2>
-                <table>
-                    <thead>
-                        <tr><th>{{ t('metrics.time') }}</th><th>{{ t('metrics.from') }}</th><th>{{ t('metrics.to') }}</th><th>{{ t('metrics.source') }}</th><th>{{ t('metrics.reason') }}</th><th></th></tr>
-                    </thead>
-                    <tbody>
-                        {% for h in calibration.history %}
-                        <tr class="{{ 'active-row' if h.active else '' }}">
-                            <td class="muted">{{ h.created_at }}</td>
-                            <td>{{ '%+d'|format(h.old_offset) }}</td>
-                            <td>{{ '%+d'|format(h.new_offset) }}</td>
-                            <td><span class="tag">{{ h.source }}</span></td>
-                            <td class="muted">{{ h.reason }}</td>
-                            <td>{% if h.active %}<span class="tag active">{{ t('common.active') }}</span>{% endif %}</td>
-                        </tr>
-                        {% endfor %}
-                    </tbody>
-                </table>
-            </section>
-            {% endif %}
-
-            <section>
-                <h2>{{ t('metrics.tool_usage') }}</h2>
-                {% if not tool_stats %}
-                <p class="muted">{{ t('metrics.no_tools') }}</p>
-                {% else %}
-                <table>
-                    <thead>
-                        <tr><th>{{ t('metrics.tool') }}</th><th>{{ t('metrics.used') }}</th><th>{{ t('metrics.error') }}</th><th>{{ t('metrics.timeout') }}</th><th>{{ t('metrics.fail_rate') }}</th><th>{{ t('metrics.avg_latency') }}</th></tr>
-                    </thead>
-                    <tbody>
-                        {% for tool in tool_stats %}
-                        <tr class="{{ 'warn' if tool.fail_rate and tool.fail_rate > 20 else '' }}">
-                            <td><strong>{{ tool.tool_name }}</strong></td>
-                            <td>{{ tool.total }}</td>
-                            <td>{{ tool.errors }}</td>
-                            <td>{{ tool.timeouts }}</td>
-                            <td>{{ tool.fail_rate }}%</td>
-                            <td class="muted">{{ tool.avg_latency_ms }}ms</td>
-                        </tr>
-                        {% endfor %}
-                    </tbody>
-                </table>
-                {% endif %}
-            </section>
-
-            <section>
-                <h2>{{ t('metrics.cost_savings') }}</h2>
-                {% if cost_savings.turns_counted == 0 %}
-                <p class="muted">{{ t('metrics.no_data') }}</p>
-                {% else %}
-                <div class="cost-savings-grid">
-                    <div class="stat">
-                        <div class="stat-value">${{ cost_savings.estimated_savings_usd }}</div>
-                        <div class="stat-label">{{ t('metrics.est_savings') }} ({{ cost_savings.estimated_savings_pct }}%)</div>
-                    </div>
-                    <div class="stat">
-                        <div class="stat-value">${{ cost_savings.actual_cost_usd }}</div>
-                        <div class="stat-label">{{ t('metrics.actual_cost') }}</div>
-                    </div>
-                    <div class="stat">
-                        <div class="stat-value">${{ cost_savings.counterfactual_cost_usd }}</div>
-                        <div class="stat-label">{{ t('metrics.baseline_cost', model=cost_savings.baseline_model) }}</div>
-                    </div>
-                </div>
-                <p class="muted">
-                    {{ t('metrics.cost_estimate_disclaimer', date=cost_savings.pricing_verified_on) }}
-                    {% if cost_savings.turns_unpriced > 0 %}
-                    {{ t('metrics.turns_unpriced', n=cost_savings.turns_unpriced) }}
-                    {% endif %}
-                </p>
-                {% endif %}
-            </section>
         </div>
-    </main>
+    </section>
+
+    <section class="page-section">
+        <h2>{{ t('metrics.role_performance') }}</h2>
+        {% if not role_report %}
+        <div class="empty-state muted">{{ t('metrics.no_data') }}</div>
+        {% else %}
+        <div class="table-wrap">
+            <table>
+                <thead>
+                    <tr>
+                        <th>{{ t('metrics.role_col_role') }}</th>
+                        <th>{{ t('metrics.role_col_turns') }}</th>
+                        <th>{{ t('metrics.role_col_correction') }}</th>
+                        <th>{{ t('metrics.role_col_latency') }}</th>
+                        <th>{{ t('metrics.role_col_cost') }}</th>
+                        <th>{{ t('metrics.role_col_feedback') }}</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for r in role_report %}
+                    <tr class="{{ 'warn' if r.correction_rate and r.correction_rate > 20 else '' }}">
+                        <td><span class="role-dot role-{{ r.role }}"></span><strong>{{ r.role|upper }}</strong></td>
+                        <td class="num-cell">{{ r.total }}</td>
+                        <td>
+                            <div class="rate-cell">
+                                <div class="rate-bar">
+                                    <div class="rate-fill {{ 'is-bad' if r.correction_rate and r.correction_rate > 20 else 'is-ok' }}" style="width: {{ [r.correction_rate or 0, 100]|min }}%"></div>
+                                </div>
+                                <span class="num-cell">{{ r.correction_rate }}%</span>
+                            </div>
+                        </td>
+                        <td class="num-cell muted">{{ r.avg_latency_ms|int if r.avg_latency_ms is not none else '—' }}{% if r.avg_latency_ms is not none %}ms{% endif %}</td>
+                        <td class="num-cell muted">${{ '%.5f'|format(r.estimated_avg_cost if r.estimated_avg_cost else (r.avg_cost or 0)) }}</td>
+                        <td class="num-cell">
+                            {% if r.avg_human_feedback is not none %}
+                            <span class="rating-pill">★ {{ '%.2f'|format(r.avg_human_feedback) }}</span>
+                            {% else %}
+                            <span class="muted">—</span>
+                            {% endif %}
+                        </td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% endif %}
+    </section>
+
+    <section class="page-section">
+        <h2>{{ t('metrics.tuning_recs') }}</h2>
+
+        <div class="offset-bar">
+            <span class="muted">{{ t('metrics.active_offset') }}</span>
+            <span class="offset-pill {{ 'zero' if calibration.current_offset == 0 else '' }}">
+                {{ '%+d'|format(calibration.current_offset) }}
+            </span>
+            <span class="muted offset-desc">
+                {% if calibration.current_offset < 0 %}{{ t('metrics.offset_upgrade') }}
+                {% elif calibration.current_offset > 0 %}{{ t('metrics.offset_downgrade') }}
+                {% else %}{{ t('metrics.offset_neutral') }}{% endif %}
+            </span>
+            {% if calibration.current_offset != 0 %}
+            <form method="post" action="/calibration/revert" class="inline-form">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <button type="submit" class="btn-ghost btn-sm">{{ t('common.revert') }}</button>
+            </form>
+            {% endif %}
+            <span class="tag {{ 'status-active' if calibration.auto_apply else '' }}" title="{{ t('metrics.auto_tune_title') }}">
+                {{ t('metrics.auto_tune') }}: {{ 'ON' if calibration.auto_apply else 'OFF' }}
+            </span>
+        </div>
+
+        {% if not calibration.has_enough_data %}
+        <div class="empty-state muted">
+            {{ t('metrics.not_enough_data', n=calibration.total_events) }}
+        </div>
+        {% elif not calibration.recommendations %}
+        <div class="banner banner-safe">{{ t('metrics.well_calibrated') }}</div>
+        {% else %}
+        <ul class="rec-list">
+            {% for rec in calibration.recommendations %}
+            <li class="rec rec-{{ rec.issue }}">
+                <div class="rec-head">
+                    <strong>{{ rec.label }}</strong>
+                    <span class="tag">{{ rec.issue }}</span>
+                    <span class="muted">({{ rec.correction_rate }}% {{ t('metrics.of') }} {{ rec.sample_size }} {{ t('metrics.events') }})</span>
+                </div>
+                <p>{{ rec.suggestion }}</p>
+            </li>
+            {% endfor %}
+        </ul>
+        {% if calibration.net_offset_delta != 0 %}
+        <form method="post" action="/calibration/apply" class="inline-form apply-form">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <input type="hidden" name="delta" value="{{ calibration.net_offset_delta }}">
+            <input type="hidden" name="reason"
+                   value="{{ calibration.recommendations[0].label }}/{{ calibration.recommendations[0].issue }}">
+            <button type="submit" class="btn-primary">
+                {{ t('metrics.apply_suggestion', delta=('%+d'|format(calibration.net_offset_delta))) }}
+            </button>
+            <span class="muted">{{ t('metrics.apply_note') }}</span>
+        </form>
+        {% else %}
+        <p class="muted">{{ t('metrics.no_clear_direction') }}</p>
+        {% endif %}
+        {% endif %}
+    </section>
+
+    {% if calibration.history %}
+    <section class="page-section">
+        <h2>{{ t('metrics.history') }}</h2>
+        <div class="table-wrap">
+            <table>
+                <thead>
+                    <tr><th>{{ t('metrics.time') }}</th><th>{{ t('metrics.from') }}</th><th>{{ t('metrics.to') }}</th><th>{{ t('metrics.source') }}</th><th>{{ t('metrics.reason') }}</th><th></th></tr>
+                </thead>
+                <tbody>
+                    {% for h in calibration.history %}
+                    <tr class="{{ 'active-row' if h.active else '' }}">
+                        <td class="muted">{{ h.created_at }}</td>
+                        <td class="num-cell">{{ '%+d'|format(h.old_offset) }}</td>
+                        <td class="num-cell">{{ '%+d'|format(h.new_offset) }}</td>
+                        <td><span class="tag">{{ h.source }}</span></td>
+                        <td class="muted">{{ h.reason }}</td>
+                        <td>{% if h.active %}<span class="tag status-active">{{ t('common.active') }}</span>{% endif %}</td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </section>
+    {% endif %}
+
+    <section class="page-section">
+        <h2>{{ t('metrics.tool_usage') }}</h2>
+        {% if not tool_stats %}
+        <div class="empty-state muted">{{ t('metrics.no_tools') }}</div>
+        {% else %}
+        <div class="table-wrap">
+            <table>
+                <thead>
+                    <tr><th>{{ t('metrics.tool') }}</th><th>{{ t('metrics.used') }}</th><th>{{ t('metrics.error') }}</th><th>{{ t('metrics.timeout') }}</th><th>{{ t('metrics.fail_rate') }}</th><th>{{ t('metrics.avg_latency') }}</th></tr>
+                </thead>
+                <tbody>
+                    {% for tool in tool_stats %}
+                    <tr class="{{ 'warn' if tool.fail_rate and tool.fail_rate > 20 else '' }}">
+                        <td><code>{{ tool.tool_name }}</code></td>
+                        <td class="num-cell">{{ tool.total }}</td>
+                        <td class="num-cell">{{ tool.errors }}</td>
+                        <td class="num-cell">{{ tool.timeouts }}</td>
+                        <td>
+                            <div class="rate-cell">
+                                <div class="rate-bar">
+                                    <div class="rate-fill {{ 'is-bad' if tool.fail_rate and tool.fail_rate > 20 else 'is-ok' }}" style="width: {{ [tool.fail_rate or 0, 100]|min }}%"></div>
+                                </div>
+                                <span class="num-cell">{{ tool.fail_rate }}%</span>
+                            </div>
+                        </td>
+                        <td class="num-cell muted">{{ tool.avg_latency_ms }}ms</td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% endif %}
+    </section>
+
+    <section class="page-section">
+        <h2>{{ t('metrics.budget_title') }}</h2>
+        <div class="card">
+            <div class="section-head-row">
+                <div>
+                    <div class="stat-label">{{ t('metrics.budget_today') }}</div>
+                    <div class="stat-value">
+                        ${{ '%.4f'|format(budget.daily_spend_usd or 0) }}
+                        <span class="muted" style="font-size:.9rem;font-weight:500;">
+                            / {% if budget.daily_budget_usd is not none %}${{ '%.2f'|format(budget.daily_budget_usd) }}{% else %}{{ t('metrics.budget_unlimited') }}{% endif %}
+                        </span>
+                    </div>
+                </div>
+                {% if budget.hard_stopped %}
+                <span class="tag status-error">{{ t('metrics.budget_hard_stopped') }}</span>
+                {% elif budget.soft_warning %}
+                <span class="tag status-pending">{{ t('metrics.budget_soft_warn') }}</span>
+                {% else %}
+                <span class="tag status-active">{{ t('metrics.budget_ok') }}</span>
+                {% endif %}
+            </div>
+            {% if budget.utilization_pct is not none %}
+            <div class="budget-card-bar">
+                <div class="budget-card-fill {{ 'crit' if budget.hard_stopped else ('warn' if budget.soft_warning else '') }}"
+                     style="width: {{ [budget.utilization_pct, 100]|min }}%"></div>
+            </div>
+            {% endif %}
+            {% if budget.per_role_usd %}
+            <div class="budget-roles-row">
+                {% for rname, usd in budget.per_role_usd.items() %}
+                <span class="budget-role-chip"><strong>{{ rname|upper }}</strong>: ${{ '%.4f'|format(usd) }}</span>
+                {% endfor %}
+            </div>
+            {% endif %}
+            <p class="muted section-note">{{ t('metrics.budget_hint') }}</p>
+        </div>
+    </section>
+
+    <section class="page-section">
+        <h2>{{ t('metrics.cost_savings') }}</h2>
+        {% if cost_savings.turns_counted == 0 %}
+        <div class="empty-state muted">{{ t('metrics.no_data') }}</div>
+        {% else %}
+        <div class="cost-savings-grid">
+            <div class="stat">
+                <div class="stat-label">{{ t('metrics.est_savings') }} ({{ cost_savings.estimated_savings_pct }}%)</div>
+                <div class="stat-value is-green">${{ cost_savings.estimated_savings_usd }}</div>
+            </div>
+            <div class="stat">
+                <div class="stat-label">{{ t('metrics.actual_cost') }}</div>
+                <div class="stat-value">${{ cost_savings.actual_cost_usd }}</div>
+            </div>
+            <div class="stat">
+                <div class="stat-label">{{ t('metrics.baseline_cost', model=cost_savings.baseline_model) }}</div>
+                <div class="stat-value">${{ cost_savings.counterfactual_cost_usd }}</div>
+            </div>
+        </div>
+        <p class="muted section-note">
+            {{ t('metrics.cost_estimate_disclaimer', date=cost_savings.pricing_verified_on) }}
+            {% if cost_savings.turns_unpriced > 0 %}
+            {{ t('metrics.turns_unpriced', n=cost_savings.turns_unpriced) }}
+            {% endif %}
+        </p>
+        {% endif %}
+    </section>
+
+    {% if is_admin %}
+    <section class="page-section">
+        <h2>{{ t('metrics.audit_chain_title') }}</h2>
+        <div class="card audit-chain-card"
+             id="audit-chain-card"
+             data-csrf="{{ csrf_token }}"
+             data-label-valid="{{ t('metrics.audit_status_valid') }}"
+             data-label-invalid="{{ t('metrics.audit_status_invalid') }}"
+             data-label-entries="{{ t('metrics.audit_entries') }}"
+             data-label-anchors="{{ t('metrics.audit_anchors') }}"
+             data-label-head="{{ t('metrics.audit_head') }}"
+             data-label-written="{{ t('metrics.audit_anchor_written') }}"
+             data-label-noop="{{ t('metrics.audit_anchor_noop') }}"
+             data-label-error="{{ t('metrics.audit_error') }}">
+            <p class="muted audit-subtitle">{{ t('metrics.audit_chain_subtitle') }}</p>
+            <div class="audit-actions">
+                <button type="button" class="btn-primary" id="btn-audit-verify">{{ t('metrics.audit_verify_btn') }}</button>
+                <button type="button" class="btn-ghost" id="btn-audit-anchor">{{ t('metrics.audit_anchor_btn') }}</button>
+            </div>
+            <div id="audit-chain-status" class="audit-result" hidden aria-live="polite"></div>
+        </div>
+    </section>
+    {% endif %}
 </div>
-</body>
-</html>
+{% endblock %}

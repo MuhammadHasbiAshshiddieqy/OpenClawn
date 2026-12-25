@@ -259,13 +259,17 @@ class WebSearchTool(Tool):
                 )
             }
         try:
+            max_results = max(1, min(20, int(input_data.get("max_results") or 5)))
+        except (ValueError, TypeError):
+            max_results = 5
+        try:
             async with _outbound_client() as client:
                 resp = await client.post(
                     "https://api.tavily.com/search",
                     json={
                         "api_key": api_key,
                         "query": query,
-                        "max_results": int(input_data.get("max_results", 5)),
+                        "max_results": max_results,
                     },
                 )
                 resp.raise_for_status()

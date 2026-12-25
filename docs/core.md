@@ -2,6 +2,15 @@
 
 Modul core berisi logika utama: agent loop, LLM client, router, audit, crystallizer, compactor, calibration advisor, dan multi-agent conversation.
 
+> **Modul tambahan:**
+> - `core/tool_dispatch.py`: helper murni tool dispatch (validasi input, format parameter/hasil, `approval_preview`, `_soul_allows_tool`, guard privasi/eksfiltrasi, `truncate_tool_output`, `ToolLoopDetector`); dire-export oleh `core/agent_loop.py`.
+> - `core/budget.py`: `CostBudgetGuard` & `BudgetStatus` berbasis `core/cost_pricing.py` (peringatan dini & hard-stop downgrade ke model lokal Ollama di `AgentLoop._run()`).
+> - `core/cli.py`: runner headless/CI (`openclawn run`, `openclawn audit-verify`, `openclawn policy-test`) dengan `[project.scripts]` di `pyproject.toml`.
+> - `core/otel_adapter.py`: builder snapshot JSON OpenTelemetry GenAI (`stability: "development"`, zero-dep).
+> - `core/a2a.py`: builder Agent Card & parser/formatter task A2A v0.2.
+> - `core/bot_builder.py`: Orca-style Bot Builder + Prompt-to-Bot Generator (heuristic EN/ID + opsional LLM, preset tool/policy, validasi slug & `tomllib.loads()` sebelum tulis atomik, proteksi role bawaan).
+> - `core/cli.py`: juga menyediakan `openclawn serve` (`uvloop` + `httptools` + fallback otomatis).
+
 ---
 
 ## `core/conversation.py` — Multi-Agent Conversation

@@ -1,5 +1,5 @@
 from tools.base import Tool
-from tools.sandbox import DockerSandbox
+from tools.sandbox import DockerSandbox, SandboxUnavailable
 
 
 class CodeRunTool(Tool):
@@ -13,7 +13,10 @@ class CodeRunTool(Tool):
         code = input_data.get("code", "")
         if not code:
             return {"error": "Tidak ada kode untuk dijalankan"}
-        return await self.sandbox.run_python(code)
+        try:
+            return await self.sandbox.run_python(code)
+        except SandboxUnavailable as e:
+            return {"error": f"{e}. code_run butuh Docker dan tidak akan jalan di host."}
 
     def schema(self) -> dict:
         return {

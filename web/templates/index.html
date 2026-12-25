@@ -1,162 +1,137 @@
-<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>OpenCLAWN</title>
-    <link rel="icon" type="image/png" href="/static/logo.png">
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="/static/style.css">
-    <!-- Render markdown jawaban agent → HTML, lalu sanitasi (cegah XSS).
-         SRI (integrity=) memverifikasi konten CDN cocok dengan yang diklaim
-         jsdelivr saat versi ini dipin — hash dihitung dari file asli (ui-review.md). -->
+{% extends "_base.html" %}
+{% block title %}OpenCLAWN{% endblock %}
+{% block head_extra %}
     <script src="https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js" integrity="sha384-/TQbtLCAerC3jgaim+N78RZSDYV7ryeoBCVqTuzRrFec2akfBkHS7ACQ3PQhvMVi" crossorigin="anonymous"></script>
     <script src="https://cdn.jsdelivr.net/npm/dompurify@3.1.6/dist/purify.min.js" integrity="sha384-+VfUPEb0PdtChMwmBcBmykRMDd+v6D/oFmB3rZM/puCMDYcIvF968OimRh4KQY9a" crossorigin="anonymous"></script>
-    <!-- Syntax highlighting untuk code blocks (highlight.js v11.9.0).
-         Di-host LOKAL di web/static/ (local-first, tanpa dependency CDN runtime).
-         OPSIONAL: bila gagal load, finalizeBody() men-skip highlight secara
-         senyap (guard `typeof hljs`). -->
     <link rel="stylesheet" href="/static/highlight-atom-one-dark.min.css">
     <script src="/static/highlight.min.js"></script>
-</head>
-<body>
-<button class="sidebar-toggle" id="sidebar-toggle" title="{{ t('index.toggle_sidebar') }}">☰</button>
-<div class="app">
-    {% include '_sidebar.html' %}
+{% endblock %}
 
-    <main class="main">
-        <div class="topbar">
-            <div>
-                <h1 id="topbar-title">{{ roles_meta.get(role, ['Agent',''])[0] }} {{ t('index.agent_suffix') }}</h1>
-                <div class="sub" id="topbar-sub">{{ roles_meta.get(role, ['',''])[1] }}</div>
-            </div>
-            <span class="role-pill" id="role-pill">{{ role.upper() }}</span>
-        </div>
+{% block topbar_title %}
+    {% set _rt = roles_meta.get(role, ['Agent',''])[0] %}
+    <h1 id="topbar-title">{{ _rt }}{% if not _rt.lower().endswith('agent') %} {{ t('index.agent_suffix') }}{% endif %}</h1>
+    <div class="sub" id="topbar-sub">{{ roles_meta.get(role, ['',''])[1] }}</div>
+{% endblock %}
 
-        <div class="chat-scroll">
-            <div id="chat-box" class="chat-box" aria-live="polite">
-                <div id="empty" class="empty">
-                    <img src="/static/logo.png" alt="">
-                    <h2>{{ t('index.hello') }} <span class="accent">CLAWN</span></h2>
-                    <p>{{ t('index.intro') }}</p>
-                    <div class="suggest">
-                        <button data-q="{{ t('index.suggest_explore_q') }}">
-                            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M1 4.5C1 3.67 1.67 3 2.5 3H6l1.5 1.5H13.5c.83 0 1.5.67 1.5 1.5v6c0 .83-.67 1.5-1.5 1.5h-11C1.67 13.5 1 12.83 1 12V4.5z"/></svg>
-                            {{ t('index.suggest_explore') }}
-                        </button>
-                        <button data-q="{{ t('index.suggest_search_q') }}">
-                            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="6.5" cy="6.5" r="4"/><path d="M10.5 10.5l3.5 3.5"/></svg>
-                            {{ t('index.suggest_search') }}
-                        </button>
-                        <button data-q="{{ t('index.suggest_intro_q') }}">
-                            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M8 1l1.8 3.6L14 5.3l-3 2.9.7 4.1L8 10.1l-3.7 2.2.7-4.1L2 5.3l4.2-.7z"/></svg>
-                            {{ t('index.suggest_intro') }}
-                        </button>
-                    </div>
-                </div>
-            </div>
-            <!-- Indikator proses efemeral: SIBLING langsung dari #chat-box di dalam
-                 .chat-scroll (bukan child #chat-box) — position:sticky butuh containing
-                 block yang jelas terhadap scrolling ancestor (.chat-scroll). Sebelumnya
-                 bersarang di dalam #chat-box (flex-column, tinggi otomatis mengikuti
-                 konten) → sticky-nya terjebak di posisi awal render alih-alih menempel
-                 ke bawah viewport yang terlihat (§ user report: status selalu di atas,
-                 harus scroll ke atas untuk lihat). -->
-            <div id="status-line" class="status-line" aria-live="polite" hidden></div>
-        </div>
+{% block topbar_actions %}
+    <span class="role-pill role-{{ role }}" id="role-pill">{{ role.upper() }}</span>
+{% endblock %}
 
-        <div class="composer-wrap">
-            <div class="mode-bar">
-                <label class="mode-pick">
-                    <span>{{ t('index.mode_label') }}</span>
-                    <select id="mode">
-                        <option value="single">{{ t('index.mode_single') }}</option>
-                        <option value="pipeline">{{ t('index.mode_pipeline') }}</option>
-                        <option value="debate">{{ t('index.mode_debate') }}</option>
-                        <option value="orchestrator">{{ t('index.mode_orchestrator') }}</option>
-                    </select>
-                </label>
-                <span id="convo-hint" class="convo-hint" hidden>{{ t('index.convo_hint') }}</span>
-                <!-- Working directory adaptif (§ user request, ala Claude Code/OpenClaw):
-                     folder kerja untuk SESI ini saja (bukan .env global). Kosong = pakai
-                     default server (OPENCLAWN_WORKSPACE). Divalidasi server-side sebelum
-                     dipakai (lihat web/main.py:_validate_workdir) — fail-closed. -->
-                <label class="workdir-pick" title="{{ t('index.workdir_title') }}">
-                    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M1.5 4.5C1.5 3.67 2.17 3 3 3h3l1.5 1.5H13c.83 0 1.5.67 1.5 1.5v6c0 .83-.67 1.5-1.5 1.5H3c-.83 0-1.5-.67-1.5-1.5v-7z"/></svg>
-                    <input type="text" id="workdir-input" placeholder="{{ t('index.workdir_placeholder') }}" autocomplete="off">
-                </label>
-                <!-- Trust mode (§ user request otonomi): toggle per-sesi, harus dipilih
-                     sadar tiap kali (tak persist antar reload). Saat aktif, tool yang
-                     butuh approval (kecuali code_run — CLAUDE.md §1) tetap dieksekusi
-                     tanpa menunggu klik Approve/Reject. Divalidasi/dieksekusi server-side
-                     di web/main.py + core/agent_loop.py; ini murni switch pengiriman form. -->
-                <label class="trust-pick" title="{{ t('index.trust_title') }}">
-                    <input type="checkbox" id="trust-toggle">
-                    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M8 1.5l6 3v4c0 3.5-2.5 5.5-6 6.5-3.5-1-6-3-6-6.5v-4l6-3z"/></svg>
-                    <span>{{ t('index.trust_label') }}</span>
-                </label>
-            </div>
-
-            <!-- Konfigurasi percakapan: muncul hanya saat mode non-single.
-                 Chip peserta bisa dicentang. Default aktif = conversation_default_participants
-                 (inti: pm/dev/qa); role lain (data, security) opt-in. Untuk
-                 orchestrator, peserta aktif pertama menjadi lead (ditandai bintang). -->
-            <div id="convo-config" class="convo-config" hidden>
-                <div class="convo-row">
-                    <span class="convo-row-label" id="participants-label">{{ t('index.participants') }}</span>
-                    <div id="participants" class="participants">
-                        {% set chip_labels = {'pm': 'PM', 'qa': 'QA', 'dev': 'DEV', 'data': 'DATA', 'security': 'SEC'} %}
-                        {% for r in available_roles %}
-                        <button type="button" class="role-chip {{ 'active' if r in default_participants else '' }}" data-role="{{ r }}"
-                                title="{{ roles_meta.get(r, [r])[0] }}">
-                            <span class="lead-star" title="{{ t('index.lead_title') }}">★</span>
-                            <span class="chip-name">{{ chip_labels.get(r, r.upper()) }}</span>
-                        </button>
-                        {% endfor %}
-                    </div>
-                </div>
-                <div class="convo-row" id="rounds-row" hidden>
-                    <span class="convo-row-label">{{ t('index.rounds') }}</span>
-                    <div class="rounds-pick">
-                        <button type="button" class="round-btn" data-delta="-1" title="{{ t('index.reduce') }}">−</button>
-                        <span id="rounds-val">2</span>
-                        <button type="button" class="round-btn" data-delta="1" title="{{ t('index.add') }}">+</button>
-                    </div>
-                </div>
-                <div class="convo-row" id="lead-hint-row" hidden>
-                    <span class="lead-hint">{{ t('index.lead_hint') }} <b>{{ t('index.lead_title')|lower }}</b> (★)</span>
-                </div>
-            </div>
-            <form id="chat-form" class="composer">
-                <input type="hidden" name="role" value="{{ role }}">
-                <input type="hidden" name="session_id" value="{{ session_id }}">
-                <input type="hidden" name="workdir" id="workdir-hidden" value="">
-                <textarea name="message" placeholder="{{ t('index.composer_placeholder') }}" rows="1" autofocus></textarea>
-                <button type="submit" class="send-btn" title="{{ t('index.send_title') }}">
-                    <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 10h12M11 5l5 5-5 5"/></svg>
-                </button>
-                <button type="button" id="stop-btn" class="stop-btn" title="{{ t('index.stop_title') }}" hidden>
-                    <svg viewBox="0 0 16 16" fill="currentColor"><rect x="3" y="3" width="10" height="10" rx="1.5"/></svg>
-                </button>
-            </form>
-            <div class="composer-foot">
-                <div class="composer-hint">{{ t('index.composer_hint') }}</div>
-                <!-- Token budget meter (§1.4 token-first): context window terpakai
-                     pada giliran terakhir vs batas. Kosong sampai turn pertama selesai. -->
-                <div id="budget-meter" class="budget-meter" hidden title="{{ t('index.budget_title') }}">
-                    <div class="budget-track"><div id="budget-fill" class="budget-fill"></div></div>
-                    <span id="budget-label" class="budget-label"></span>
-                </div>
-            </div>
-        </div>
-    </main>
+{% block content %}
+<div id="pending-approvals-bar" class="pending-approvals-bar" hidden aria-live="polite">
+    <div class="pending-approvals-head">
+        <span class="status-tag approval">{{ t('index.pending_approvals') }}</span>
+        <span id="pending-approvals-count" class="pending-approvals-count"></span>
+    </div>
+    <div id="pending-approvals-list" class="pending-approvals-list"></div>
 </div>
 
+<div class="chat-scroll">
+    <div id="chat-box" class="chat-box" aria-live="polite">
+        <div id="empty" class="empty">
+            <div class="empty-logo-wrap">
+                <img src="/static/logo.png" alt="OpenCLAWN">
+            </div>
+            <h2>{{ t('index.hello') }} <span class="accent">CLAWN</span></h2>
+            <p>{{ t('index.intro') }}</p>
+            <div class="suggest">
+                <button type="button" data-q="{{ t('index.suggest_explore_q') }}">
+                    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M1 4.5C1 3.67 1.67 3 2.5 3H6l1.5 1.5H13.5c.83 0 1.5.67 1.5 1.5v6c0 .83-.67 1.5-1.5 1.5h-11C1.67 13.5 1 12.83 1 12V4.5z"/></svg>
+                    <span>{{ t('index.suggest_explore') }}</span>
+                </button>
+                <button type="button" data-q="{{ t('index.suggest_search_q') }}">
+                    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="6.5" cy="6.5" r="4"/><path d="M10.5 10.5l3.5 3.5"/></svg>
+                    <span>{{ t('index.suggest_search') }}</span>
+                </button>
+                <button type="button" data-q="{{ t('index.suggest_intro_q') }}">
+                    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M8 1l1.8 3.6L14 5.3l-3 2.9.7 4.1L8 10.1l-3.7 2.2.7-4.1L2 5.3l4.2-.7z"/></svg>
+                    <span>{{ t('index.suggest_intro') }}</span>
+                </button>
+                <a href="/bots" class="suggest-link">
+                    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M8 3v10M3 8h10"/></svg>
+                    <span>{{ t('index.suggest_new_bot') }}</span>
+                </a>
+            </div>
+        </div>
+    </div>
+    <div id="status-line" class="status-line" aria-live="polite" hidden></div>
+</div>
+
+<div class="composer-wrap">
+    <div class="mode-bar">
+        <label class="mode-pick">
+            <span>{{ t('index.mode_label') }}</span>
+            <select id="mode">
+                <option value="single">{{ t('index.mode_single') }}</option>
+                <option value="pipeline">{{ t('index.mode_pipeline') }}</option>
+                <option value="debate">{{ t('index.mode_debate') }}</option>
+                <option value="orchestrator">{{ t('index.mode_orchestrator') }}</option>
+            </select>
+        </label>
+        <span id="convo-hint" class="convo-hint" hidden>{{ t('index.convo_hint') }}</span>
+        <label class="workdir-pick" title="{{ t('index.workdir_title') }}">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M1.5 4.5C1.5 3.67 2.17 3 3 3h3l1.5 1.5H13c.83 0 1.5.67 1.5 1.5v6c0 .83-.67 1.5-1.5 1.5H3c-.83 0-1.5-.67-1.5-1.5v-7z"/></svg>
+            <input type="text" id="workdir-input" placeholder="{{ t('index.workdir_placeholder') }}" autocomplete="off">
+        </label>
+        <label class="trust-pick" title="{{ t('index.trust_title') }}">
+            <input type="checkbox" id="trust-toggle">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M8 1.5l6 3v4c0 3.5-2.5 5.5-6 6.5-3.5-1-6-3-6-6.5v-4l6-3z"/></svg>
+            <span>{{ t('index.trust_label') }}</span>
+        </label>
+    </div>
+
+    <div id="convo-config" class="convo-config" hidden>
+        <div class="convo-row">
+            <span class="convo-row-label" id="participants-label">{{ t('index.participants') }}</span>
+            <div id="participants" class="participants">
+                {% set chip_labels = {'pm': 'PM', 'qa': 'QA', 'dev': 'DEV', 'data': 'DATA', 'security': 'SEC'} %}
+                {% for r in available_roles %}
+                <button type="button" class="role-chip {{ 'active' if r in default_participants else '' }}" data-role="{{ r }}"
+                        title="{{ roles_meta.get(r, [r])[0] }}">
+                    <span class="lead-star" title="{{ t('index.lead_title') }}">★</span>
+                    <span class="chip-name">{{ chip_labels.get(r, r.upper()) }}</span>
+                </button>
+                {% endfor %}
+            </div>
+        </div>
+        <div class="convo-row" id="rounds-row" hidden>
+            <span class="convo-row-label">{{ t('index.rounds') }}</span>
+            <div class="rounds-pick">
+                <button type="button" class="round-btn" data-delta="-1" title="{{ t('index.reduce') }}">−</button>
+                <span id="rounds-val">2</span>
+                <button type="button" class="round-btn" data-delta="1" title="{{ t('index.add') }}">+</button>
+            </div>
+        </div>
+        <div class="convo-row" id="lead-hint-row" hidden>
+            <span class="lead-hint">{{ t('index.lead_hint') }} <b>{{ t('index.lead_title')|lower }}</b> (★)</span>
+        </div>
+    </div>
+
+    <form id="chat-form" class="composer">
+        <input type="hidden" name="role" value="{{ role }}">
+        <input type="hidden" name="session_id" value="{{ session_id }}">
+        <input type="hidden" name="workdir" id="workdir-hidden" value="">
+        <textarea name="message" placeholder="{{ t('index.composer_placeholder') }}" rows="1" autofocus></textarea>
+        <button type="submit" class="send-btn" title="{{ t('index.send_title') }}" aria-label="{{ t('index.send_title') }}">
+            <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 10h12M11 5l5 5-5 5"/></svg>
+        </button>
+        <button type="button" id="stop-btn" class="stop-btn" title="{{ t('index.stop_title') }}" aria-label="{{ t('index.stop_title') }}" hidden>
+            <svg viewBox="0 0 16 16" fill="currentColor"><rect x="3" y="3" width="10" height="10" rx="1.5"/></svg>
+        </button>
+    </form>
+
+    <div class="composer-foot">
+        <div class="composer-hint">{{ t('index.composer_hint') }}</div>
+        <div id="budget-meter" class="budget-meter" hidden title="{{ t('index.budget_title') }}">
+            <div class="budget-track"><div id="budget-fill" class="budget-fill"></div></div>
+            <span id="budget-label" class="budget-label"></span>
+        </div>
+    </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
 <script>
-    // Data locale-aware yang perlu Jinja server-side (t() lalu tojson) —
-    // tak bisa diekstrak ke file statis. Logika sisanya (~700 baris) ada di
-    // chat.js (ui-review.md P0 #3: cacheable oleh browser, bukan inline).
     window.OPENCLAWN_DATA = {
         T: {
             answerPlaceholder: {{ t('index.answer_placeholder')|tojson }},
@@ -177,6 +152,7 @@
             approved: {{ t('index.approved')|tojson }},
             rejected: {{ t('index.rejected')|tojson }},
             approvalFailed: {{ t('index.approval_failed')|tojson }},
+            pendingOrphan: {{ t('index.pending_orphan')|tojson }},
             newChat: {{ t('index.new_chat')|tojson }},
             history: {{ t('index.history')|tojson }},
             historyEmpty: {{ t('index.history_empty')|tojson }},
@@ -189,6 +165,9 @@
             bucketOlder: {{ t('index.bucket_older')|tojson }},
             statusFall: {{ t('index.status_fall')|tojson }},
             statusFallbackTo: {{ t('index.status_fallback_to', detail='__D__')|tojson }},
+            statusBudget: {{ t('index.status_budget')|tojson }},
+            statusBudgetWarn: {{ t('index.status_budget_warn', detail='__D__')|tojson }},
+            statusBudgetDowngrade: {{ t('index.status_budget_downgrade', detail='__D__')|tojson }},
             statusStop: {{ t('index.status_stop')|tojson }},
             statusLoopStopped: {{ t('index.status_loop_stopped', detail='__D__')|tojson }},
             statusInfo: {{ t('index.status_info')|tojson }},
@@ -220,6 +199,7 @@
             errOrchestratorMin: {{ t('index.err_orchestrator_min')|tojson }},
             errPipelineMin: {{ t('index.err_pipeline_min')|tojson }},
             copyLabel: {{ t('index.copy')|tojson }},
+            copyResponse: {{ t('index.copy_response')|tojson }},
             copiedLabel: {{ t('index.copied')|tojson }},
             copyFailed: {{ t('index.copy_failed')|tojson }},
             dropHint: {{ t('index.drop_hint')|tojson }},
@@ -235,17 +215,28 @@
             participantsLabel: {{ t('index.participants')|tojson }},
             agentSuffix: {{ t('index.agent_suffix')|tojson }},
             statusWarn: {{ t('index.status_warn')|tojson }},
+            evidenceLabel: {{ t('index.evidence_label')|tojson }},
+            evidenceLoading: {{ t('index.evidence_loading')|tojson }},
+            evidenceError: {{ t('index.evidence_error')|tojson }},
+            evidenceEmpty: {{ t('index.evidence_empty')|tojson }},
+            evidenceModel: {{ t('index.evidence_model')|tojson }},
+            evidenceComplexity: {{ t('index.evidence_complexity')|tojson }},
+            evidenceReason: {{ t('index.evidence_reason')|tojson }},
+            evidenceSkills: {{ t('index.evidence_skills')|tojson }},
+            evidenceGuardrail: {{ t('index.evidence_guardrail')|tojson }},
+            rateLabel: {{ t('index.rate_label')|tojson }},
+            rateSaved: {{ t('index.rate_saved')|tojson }},
+            rateFailed: {{ t('index.rate_failed')|tojson }},
         },
-        // Helper: ganti placeholder '__D__' pada string berpola (mis. status_routing)
-        // dengan nilai runtime. Dipakai alih-alih str.format Python di client-side.
+        CSRF_TOKEN: {{ csrf_token|tojson }},
         fillT: function (template, value) {
             return template.replace('__D__', value);
         },
         SINGLE_ROLE: {{ role|tojson }},
         SINGLE_TITLE: [{{ roles_meta.get(role, ['Agent',''])[0]|tojson }}, {{ roles_meta.get(role, ['',''])[1]|tojson }}],
         ROLES_META_BE: {{ roles_meta|tojson }},
+        ROLES_COLORS_BE: {{ roles_colors|tojson }},
     };
 </script>
-<script src="/static/chat.js"></script>
-</body>
-</html>
+<script src="/static/chat.js?v={{ asset_v or '1' }}"></script>
+{% endblock %}

@@ -23,44 +23,57 @@ Base class untuk semua tool.
 
 ### `TOOL_REGISTRY`
 
-Registry global semua tool yang tersedia:
+Registry global **40 tool** yang tersedia:
 
 ```python
 TOOL_REGISTRY = {
     # filesystem (workspace-bounded)
-    "file_read":    FileReadTool(),
+    "file_read":    FileReadTool(),      # dukung start_line/end_line (1-indexed)
     "read_many":    ReadManyTool(),
     "file_write":   FileWriteTool(),
     "file_edit":    FileEditTool(),
     "file_append":  FileAppendTool(),
     "apply_patch":  ApplyPatchTool(),
-    "list_dir":     ListDirTool(),
+    "file_delete":  FileDeleteTool(),    # approval; tolak root & direktori tidak kosong
+    "file_move":    FileMoveTool(),      # approval; move/rename di dalam workspace
+    "file_info":    FileInfoTool(),      # metadata + line_count + sha256
+    "list_dir":     ListDirTool(),       # thread-safe, sembunyikan file sensitif, truncated
+    "dir_tree":     DirTreeTool(),       # pohon direktori rekursif ringkas
+    "set_workdir":  SetWorkdirTool(),
     "glob":         GlobTool(),
-    "grep":         GrepTool(),
+    "grep":         GrepTool(),          # os.walk pruning SKIP_DIRS + case_insensitive
     "pdf_read":     PdfReadTool(),
-    "doc_write":    DocWriteTool(),
-    "pdf_write":    PdfWriteTool(),
+    "doc_read":     DocReadTool(),       # .docx/.pptx/.xlsx/.csv/.tsv
+    "doc_write":    DocWriteTool(),      # auto-mkdir parent + validasi sections/slides
+    "pdf_write":    PdfWriteTool(),      # auto-mkdir parent + validasi sections
     # git (read-only, via sandbox)
     "git_status":   GitStatusTool(),
     "git_diff":     GitDiffTool(),
     "git_log":      GitLogTool(),
     # eksekusi (sandboxed)
     "shell_run":    ShellRunTool(),
-    "code_run":     CodeRunTool(),
+    "code_run":     CodeRunTool(),       # tangkap SandboxUnavailable dengan pesan ramah
     "build_sandbox_image": BuildSandboxImageTool(),
     "sandbox_persist_enable": SandboxPersistEnableTool(),
     # akses luar
     "web_fetch":    WebFetchTool(),
-    "web_search":   WebSearchTool(),
+    "web_search":   WebSearchTool(),     # safe max_results clamping (1..20)
     "http_request": HttpRequestTool(),
     # data & memori
-    "db_query":     DbQueryTool(),
-    "memory_search": MemorySearchTool(),
+    "db_query":     DbQueryTool(),       # regex word-boundary anti bypass \n/\t/(
+    "csv_query":    CsvQueryTool(),      # filter, sort, projection, aggregasi stdlib
+    "memory_search": MemorySearchTool(), # isolasi per-user pada memory_l2
+    "memory_write": MemoryWriteTool(),   # simpan fakta memory_l2 per role & user_id
     "json_query":   JsonQueryTool(),
+    # utilitas (pure stdlib)
+    "calc":         CalcTool(),          # evaluator AST aman tanpa eval()
+    "diff_text":    DiffTextTool(),      # unified diff dua file atau dua teks
+    "datetime_now": DatetimeNowTool(),   # timezone IANA, offset, selisih ISO-8601
     # interaksi & manajemen
     "ask_user":     AskUserTool(),
     "todo_write":   TodoWriteTool(),
     "task_graph_submit": TaskGraphSubmitTool(),
+    "report_blocker": ReportBlockerTool(),
 }
 ```
 

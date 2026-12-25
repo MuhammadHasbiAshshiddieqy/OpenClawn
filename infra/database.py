@@ -86,6 +86,12 @@ _ADDED_COLUMNS: dict[str, list[tuple[str, str]]] = {
     "memory_l2": [
         # Multi-Tenant (TODO.md § Prioritas 5) — lihat komentar approval_log.
         ("tenant_id", "TEXT DEFAULT 'default'"),
+        # Per-user isolation untuk Memory L2 & UserModel I5.
+        ("user_id", "TEXT DEFAULT 'default'"),
+    ],
+    "user_model": [
+        # Per-user isolation untuk profil naratif dialectic user model (I5).
+        ("user_id", "TEXT DEFAULT 'default'"),
     ],
     "conversations": [
         # Audit 2026-09-26: pemilik percakapan multi-agent — sebelumnya tak tercatat
@@ -115,12 +121,18 @@ class DatabaseManager:
     def __init__(self, config: AppConfig):
         self._path = config.db_path
         self._conn: aiosqlite.Connection | None = None
+        self._kv_cache: dict[str, str | None] = {}
 
     async def conn(self) -> aiosqlite.Connection:
         if self._conn is None:
             self._conn = await aiosqlite.connect(self._path)
             self._conn.row_factory = aiosqlite.Row
             await self._conn.execute("PRAGMA journal_mode=WAL")
+            await self._conn.execute("PRAGMA synchronous=NORMAL")
+            await self._conn.execute("PRAGMA temp_store=MEMORY")
+            await self._conn.execute("PRAGMA cache_size=-32000")
+            await self._conn.execute("PRAGMA mmap_size=268435456")
+            await self._conn.execute("PRAGMA busy_timeout=5000")
             await self._conn.execute("PRAGMA foreign_keys=ON")
             # POWER() dibutuhkan untuk exponential decay (§12)
             await self._conn.create_function("POWER", 2, lambda b, e: b**e)
@@ -137,6 +149,8 @@ class DatabaseManager:
         db = await self.conn()
         cursor = await db.execute(sql, params)
         await db.commit()
+        if "app_settings" in sql.lower():
+            self._kv_cache.clear()
         return cursor
 
     async def fetchall(self, sql: str, params: tuple = ()) -> list[dict]:
@@ -157,6 +171,7 @@ class DatabaseManager:
         db = await self.conn()
         await db.executescript(sql)
         await db.commit()
+        self._kv_cache.clear()
         await self._ensure_columns()
 
     async def _ensure_columns(self) -> None:
@@ -205,6 +220,14 @@ class DatabaseManager:
         await db.execute(
             "CREATE INDEX IF NOT EXISTS idx_routing_agent_identity "
             "ON routing_events(role, agent_identity)"
+        )
+        await db.execute(
+            "CREATE INDEX IF NOT EXISTS idx_memory_l2_role_user "
+            "ON memory_l2(role, user_id, importance DESC)"
+        )
+        await db.execute(
+            "CREATE INDEX IF NOT EXISTS idx_user_model_role_user "
+            "ON user_model(role, user_id, active, version DESC)"
         )
         await db.commit()
         # Rebuild tabel (skills, memory_l1) — DILAKUKAN SETELAH semua ALTER TABLE
@@ -313,3 +336,14 @@ class DatabaseManager:
         if self._conn:
             await self._conn.close()
             self._conn = None
+        self._kv_cache.clear()
+
+
+def create_database_manager(config: AppConfig):
+    """Factory pluggable: pilih `PostgresDatabaseManager` jika `database_url` Postgres."""
+    url = (config.database_url or "").strip().lower()
+    if url.startswith(("postgresql://", "postgres://")):
+        from infra.postgres_adapter import PostgresDatabaseManager
+
+        return PostgresDatabaseManager(config)
+    return DatabaseManager(config)

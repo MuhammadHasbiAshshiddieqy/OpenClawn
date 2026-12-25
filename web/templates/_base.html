@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="{{ locale or 'en' }}">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{% block title %}OpenCLAWN{% endblock %}</title>
+    <link rel="icon" type="image/png" href="/static/logo.png">
+    <script>
+        (function () {
+            try {
+                var t = localStorage.getItem('openclawn_theme');
+                if (t === 'light' || t === 'dark') document.documentElement.setAttribute('data-theme', t);
+            } catch (_) {}
+        })();
+    </script>
+    <link rel="stylesheet" href="/bundle.css?v={{ asset_v or '1' }}">
+    {% block head_extra %}{% endblock %}
+</head>
+<body class="{% block body_class %}{% endblock %}">
+<div class="app">
+    {% include '_sidebar.html' %}
+    <div class="sidebar-backdrop" id="sidebar-backdrop" aria-hidden="true"></div>
+
+    <main class="main">
+        <header class="topbar">
+            <div class="topbar-left">
+                <button type="button"
+                        class="mobile-menu-btn"
+                        id="mobile-menu-btn"
+                        aria-label="{{ t('index.sidebar_open') }}"
+                        aria-expanded="false"
+                        aria-controls="sidebar">
+                    <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+                        <path d="M3 5.5h14M3 10h14M3 14.5h14"/>
+                    </svg>
+                </button>
+                <div class="topbar-titles">
+                    {% block topbar_title %}{% endblock %}
+                </div>
+            </div>
+            <div class="topbar-right">
+                {% block topbar_actions %}{% endblock %}
+                <button type="button" class="theme-toggle-btn" id="theme-toggle-btn"
+                        title="{{ t('nav.theme_toggle') }}" aria-label="{{ t('nav.theme_toggle') }}">
+                    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                        <circle cx="8" cy="8" r="3"/>
+                        <path d="M8 1.5v1.3M8 13.2v1.3M1.5 8h1.3M13.2 8h1.3M3.4 3.4l.9.9M11.7 11.7l.9.9M3.4 12.6l.9-.9M11.7 4.3l.9-.9"/>
+                    </svg>
+                </button>
+            </div>
+        </header>
+
+        {% block content %}{% endblock %}
+    </main>
+</div>
+
+<script src="/static/ui.js?v={{ asset_v or '1' }}"></script>
+{% block scripts %}{% endblock %}
+</body>
+</html>

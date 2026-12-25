@@ -172,6 +172,46 @@ def test_csrf_valid_token_allows_post(client_auth):
     assert resp.status_code == 303  # redirect sukses, bukan 403
 
 
+def test_csrf_valid_post_preserves_form_body_in_handler(client_auth):
+    """Audit 2026-12-25: middleware CSRF yang memanggil request.form() tanpa
+    await request.body() menguras stream() di Starlette BaseHTTPMiddleware
+    sehingga handler menerima form kosong dan field POST diam-diam terbuang."""
+    import asyncio
+
+    from infra.settings import SettingsStore
+
+    import web.main as web_main
+
+    login_resp = client_auth.post(
+        "/login", data={"token": "test-secret-token", "next": "/"}, follow_redirects=False
+    )
+    csrf_value = login_resp.cookies.get("openclawn_csrf")
+    resp = client_auth.post(
+        "/settings",
+        data={
+            "csrf_token": csrf_value,
+            "model_choice": "gemini|gemini-2.5-flash",
+            "compaction_mode": "local",
+            "ui_locale": "id",
+        },
+        follow_redirects=False,
+    )
+    assert resp.status_code == 303
+
+    async def _read_settings():
+        store = SettingsStore(web_main.db)
+        return (
+            await store.get_model_override(),
+            await store.get_compaction_mode(),
+            await store.get_ui_locale(),
+        )
+
+    override, compaction, locale = asyncio.run(_read_settings())
+    assert override == ("gemini", "gemini-2.5-flash")
+    assert compaction == "local"
+    assert locale == "id"
+
+
 def test_csrf_exempt_paths_bypass_check(client_auth):
     """Endpoint SSE/fetch (/answer) tetap diproses tanpa csrf_token selama sesi valid."""
     client_auth.post(
@@ -508,3 +548,32 @@ def test_dns_rebinding_host_rejected_without_auth(client_no_auth):
     resp = client_no_auth.get("/", headers={"Host": "attacker.example"})
     assert resp.status_code == 403
     assert client_no_auth.get("/health", headers={"Host": "localhost:8000"}).status_code == 200
+
+
+def test_json_post_requires_x_csrf_token_when_auth_active(tmp_path, monkeypatch):
+    """JSON POST ke /bots/generate dan /policy/simulate wajib membawa X-CSRF-Token."""
+    with _make_client(tmp_path, monkeypatch, auth_token="secret-csrf-json") as c:
+        login = c.post(
+            "/login",
+            data={"token": "secret-csrf-json", "next": "/"},
+            follow_redirects=False,
+        )
+        assert login.status_code == 303
+        csrf = c.cookies.get("openclawn_csrf")
+        assert csrf
+
+        # Tanpa X-CSRF-Token → ditolak 403 csrf_failed.
+        for route, payload in (
+            ("/bots/generate", {"prompt": "helper bot"}),
+            (
+                "/policy/simulate",
+                {"role": "dev", "tool_name": "file_read", "tool_input": {"path": "README.md"}},
+            ),
+        ):
+            bad = c.post(route, json=payload)
+            assert bad.status_code == 403
+            assert bad.json()["error"] == "csrf_failed"
+
+            good = c.post(route, json=payload, headers={"X-CSRF-Token": csrf})
+            assert good.status_code == 200
+            assert good.json().get("ok", True) is True

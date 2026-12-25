@@ -1,3 +1,9 @@
+import asyncio
+import hashlib
+import shutil
+from datetime import UTC, datetime
+from pathlib import Path
+
 import aiofiles
 
 from infra.config import CONFIG
@@ -19,12 +25,25 @@ class FileReadTool(Tool):
         path = input_data.get("path", "")
         if not path:
             return {"error": "path wajib diisi"}
+        start_line = input_data.get("start_line")
+        end_line = input_data.get("end_line")
+        has_range = start_line is not None or end_line is not None
+        if has_range:
+            try:
+                sl = int(start_line) if start_line is not None else 1
+                el = int(end_line) if end_line is not None else 10_000_000
+            except (ValueError, TypeError):
+                return {"error": "start_line dan end_line harus berupa integer >= 1"}
+            if sl < 1 or el < sl:
+                return {"error": "Rentang baris tidak valid (wajib 1 <= start_line <= end_line)"}
         try:
             # Keamanan #1: tolak path di luar workspace (anti ../ & symlink).
             safe = resolve_in_current_workspace(path, CONFIG.workspace_root)
         except WorkspaceViolation as e:
             return {"error": str(e)}
         try:
+            if has_range:
+                return await asyncio.to_thread(self._read_range_sync, safe, sl, el)
             # Baca dibatasi MAX_READ+1 char, BUKAN seluruh file dulu (audit produksi
             # 2026-07-30: file multi-GB di workspace sebelumnya dimuat penuh ke
             # memori sebelum dipotong). +1 char cukup untuk deteksi truncated
@@ -42,16 +61,47 @@ class FileReadTool(Tool):
         except UnicodeDecodeError:
             return {"error": f"File bukan teks (binary?): {path}"}
 
+    @staticmethod
+    def _read_range_sync(safe: Path, sl: int, el: int) -> dict:
+        selected: list[str] = []
+        total_lines = 0
+        with open(safe, encoding="utf-8", errors="strict") as f:
+            for lineno, line in enumerate(f, 1):
+                total_lines = lineno
+                if sl <= lineno <= el:
+                    selected.append(line)
+        text = "".join(selected)
+        truncated = len(text) > MAX_READ
+        actual_end = min(el, total_lines) if total_lines >= sl else sl - 1
+        return {
+            "content": text[:MAX_READ],
+            "start_line": sl,
+            "end_line": actual_end,
+            "total_lines": total_lines,
+            "truncated": truncated,
+        }
+
     def schema(self) -> dict:
         return {
             "name": "file_read",
             "description": (
-                "Baca isi file teks. Path relatif terhadap workspace; "
+                "Baca isi file teks. Opsional start_line/end_line (1-indexed) untuk "
+                "membaca sebagian file besar. Path relatif terhadap workspace; "
                 "akses di luar workspace ditolak. Gunakan sebelum mengedit file."
             ),
             "input_schema": {
                 "type": "object",
-                "properties": {"path": {"type": "string"}},
+                "properties": {
+                    "path": {"type": "string"},
+                    "start_line": {
+                        "type": "integer",
+                        "description": "Baris awal (1-indexed, opsional).",
+                    },
+                    "end_line": {
+                        "type": "integer",
+                        "description": "Baris akhir (1-indexed, opsional).",
+                    },
+                },
                 "required": ["path"],
             },
         }
@@ -195,6 +245,8 @@ class FileEditTool(Tool):
                 content = await f.read()
         except FileNotFoundError:
             return {"error": f"File tidak ditemukan: {path}"}
+        except IsADirectoryError:
+            return {"error": f"'{path}' adalah direktori, bukan file."}
         except (PermissionError, UnicodeDecodeError) as e:
             return {"error": f"Gagal membaca {path}: {e}"}
 
@@ -313,12 +365,16 @@ class ApplyPatchTool(Tool):
                 content = await f.read()
         except FileNotFoundError:
             return {"error": f"File tidak ditemukan: {path}"}
+        except IsADirectoryError:
+            return {"error": f"'{path}' adalah direktori, bukan file."}
         except (PermissionError, UnicodeDecodeError) as e:
             return {"error": f"Gagal membaca {path}: {e}"}
 
         # Validasi SEMUA edit dulu (atomik) sebelum menulis apa pun.
         working = content
         for i, ed in enumerate(edits):
+            if not isinstance(ed, dict):
+                return {"error": f"edit #{i + 1}: harus objek {{old_string, new_string}}"}
             old = ed.get("old_string", "")
             new = ed.get("new_string", "")
             if not old:
@@ -369,5 +425,187 @@ class ApplyPatchTool(Tool):
                     },
                 },
                 "required": ["path", "edits"],
+            },
+        }
+
+
+class FileDeleteTool(Tool):
+    """Hapus satu file atau direktori kosong di dalam workspace. Destruktif → approval."""
+
+    name = "file_delete"
+    requires_approval = True
+
+    async def execute(self, input_data: dict, vault, db=None) -> dict:
+        path = (input_data.get("path") or "").strip()
+        if not path:
+            return {"error": "path wajib diisi"}
+        try:
+            root = resolve_in_current_workspace(".", CONFIG.workspace_root)
+            safe = resolve_in_current_workspace(path, CONFIG.workspace_root)
+        except WorkspaceViolation as e:
+            return {"error": str(e)}
+        if safe == root:
+            return {"error": "Menghapus root workspace ditolak"}
+        if not safe.exists() and not safe.is_symlink():
+            return {"error": f"Path tidak ditemukan: {path}"}
+        try:
+            if safe.is_dir() and not safe.is_symlink():
+                if any(safe.iterdir()):
+                    return {
+                        "error": (
+                            "Direktori tidak kosong — hanya file atau direktori kosong "
+                            "yang boleh dihapus"
+                        )
+                    }
+                safe.rmdir()
+            else:
+                safe.unlink()
+            return {"ok": True, "deleted": str(safe)}
+        except PermissionError:
+            return {"error": f"Akses ditolak: {path}"}
+        except OSError as e:
+            return {"error": f"Gagal menghapus {path}: {e}"}
+
+    def schema(self) -> dict:
+        return {
+            "name": "file_delete",
+            "description": (
+                "Hapus satu file atau direktori kosong di dalam workspace. "
+                "Menolak menghapus root workspace maupun direktori berisi file. "
+                "SELALU butuh persetujuan user."
+            ),
+            "input_schema": {
+                "type": "object",
+                "properties": {"path": {"type": "string"}},
+                "required": ["path"],
+            },
+        }
+
+
+class FileMoveTool(Tool):
+    """Pindahkan atau ganti nama file/folder di dalam workspace. Destruktif → approval."""
+
+    name = "file_move"
+    requires_approval = True
+
+    async def execute(self, input_data: dict, vault, db=None) -> dict:
+        source = (input_data.get("source") or "").strip()
+        destination = (input_data.get("destination") or "").strip()
+        overwrite = bool(input_data.get("overwrite", False))
+        if not source or not destination:
+            return {"error": "source dan destination wajib diisi"}
+        try:
+            root = resolve_in_current_workspace(".", CONFIG.workspace_root)
+            src = resolve_in_current_workspace(source, CONFIG.workspace_root)
+            dst = resolve_in_current_workspace(destination, CONFIG.workspace_root)
+        except WorkspaceViolation as e:
+            return {"error": str(e)}
+        if src == root:
+            return {"error": "Memindahkan root workspace ditolak"}
+        if not src.exists():
+            return {"error": f"Source tidak ditemukan: {source}"}
+        if dst.exists() and not overwrite:
+            return {
+                "error": f"Destination sudah ada: {destination} (set overwrite=true untuk menimpa)"
+            }
+        try:
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            if dst.exists() and overwrite and dst.is_file():
+                dst.unlink()
+            await asyncio.to_thread(shutil.move, str(src), str(dst))
+            return {"ok": True, "source": str(src), "path": str(dst)}
+        except PermissionError:
+            return {"error": "Akses ditolak saat memindahkan file"}
+        except OSError as e:
+            return {"error": f"Gagal memindahkan: {e}"}
+
+    def schema(self) -> dict:
+        return {
+            "name": "file_move",
+            "description": (
+                "Pindahkan atau ganti nama file/folder di dalam workspace. "
+                "Keduanya wajib berada di dalam workspace. Menolak menimpa tujuan "
+                "kecuali overwrite=true. SELALU butuh persetujuan user."
+            ),
+            "input_schema": {
+                "type": "object",
+                "properties": {
+                    "source": {"type": "string", "description": "Path asal relatif ke workspace."},
+                    "destination": {
+                        "type": "string",
+                        "description": "Path tujuan relatif ke workspace.",
+                    },
+                    "overwrite": {
+                        "type": "boolean",
+                        "description": "Timpa bila file tujuan sudah ada.",
+                    },
+                },
+                "required": ["source", "destination"],
+            },
+        }
+
+
+_INFO_MAX_LINE_BYTES = 2 * 1024 * 1024
+_INFO_MAX_HASH_BYTES = 5 * 1024 * 1024
+
+
+def _file_info_sync(safe: Path, orig_path: str) -> dict:
+    if not safe.exists():
+        return {"exists": False, "path": orig_path}
+    st = safe.stat()
+    is_dir = safe.is_dir()
+    info: dict = {
+        "exists": True,
+        "path": str(safe),
+        "type": "dir" if is_dir else "file",
+        "size_bytes": st.st_size,
+        "modified_at": datetime.fromtimestamp(st.st_mtime, tz=UTC).isoformat(),
+    }
+    if not is_dir:
+        if st.st_size <= _INFO_MAX_LINE_BYTES:
+            try:
+                with open(safe, encoding="utf-8", errors="strict") as f:
+                    info["line_count"] = sum(1 for _ in f)
+            except (UnicodeDecodeError, OSError):
+                info["line_count"] = None
+        if st.st_size <= _INFO_MAX_HASH_BYTES:
+            h = hashlib.sha256()
+            with open(safe, "rb") as f:
+                for chunk in iter(lambda: f.read(65536), b""):
+                    h.update(chunk)
+            info["sha256"] = h.hexdigest()
+    return info
+
+
+class FileInfoTool(Tool):
+    """Metadata file/direktori (ukuran, waktu ubah, jumlah baris, sha256) tanpa muat isi penuh."""
+
+    name = "file_info"
+    requires_approval = False
+
+    async def execute(self, input_data: dict, vault, db=None) -> dict:
+        path = (input_data.get("path") or "").strip()
+        if not path:
+            return {"error": "path wajib diisi"}
+        try:
+            safe = resolve_in_current_workspace(path, CONFIG.workspace_root)
+        except WorkspaceViolation as e:
+            return {"error": str(e)}
+        try:
+            return await asyncio.to_thread(_file_info_sync, safe, path)
+        except OSError as e:
+            return {"error": f"Gagal membaca metadata {path}: {e}"}
+
+    def schema(self) -> dict:
+        return {
+            "name": "file_info",
+            "description": (
+                "Cek metadata file/folder dalam workspace (tipe, ukuran byte, waktu ubah ISO UTC, "
+                "jumlah baris untuk file teks <= 2 MiB, dan sha256 untuk file <= 5 MiB)."
+            ),
+            "input_schema": {
+                "type": "object",
+                "properties": {"path": {"type": "string"}},
+                "required": ["path"],
             },
         }

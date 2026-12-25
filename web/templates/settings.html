@@ -1,100 +1,88 @@
-<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>OpenCLAWN · Settings</title>
-    <link rel="icon" type="image/png" href="/static/logo.png">
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="/static/style.css">
-</head>
-<body>
-<div class="app">
-    {% include '_sidebar.html' %}
+{% extends "_base.html" %}
+{% block title %}OpenCLAWN · Settings{% endblock %}
 
-    <main class="main">
-        <div class="topbar">
-            <div>
-                <h1>{{ t('settings.title') }}</h1>
-                <div class="sub">{{ t('settings.subtitle') }}</div>
-            </div>
-        </div>
+{% block topbar_title %}
+    <h1>{{ t('settings.title') }}</h1>
+    <div class="sub">{{ t('settings.subtitle') }}</div>
+{% endblock %}
 
-        <div class="page">
-            {% if saved %}
-            <p class="saved">{{ t('common.saved') }}</p>
-            {% endif %}
+{% block content %}
+<div class="page">
+    {% if saved %}
+    <div class="banner banner-safe saved-banner">{{ t('common.saved') }}</div>
+    {% endif %}
 
-            <p>
-                {{ t('settings.explain') }}
-            </p>
+    <p class="section-lead muted">
+        {{ t('settings.explain') }}
+    </p>
 
-            <div class="card">
-                <form method="post" action="/settings">
-                    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-                    <label for="model_choice"><strong>{{ t('settings.active_model') }}</strong></label>
-                    <select name="model_choice" id="model_choice">
-                        <option value="auto" {{ 'selected' if not current else '' }}>
-                            {{ t('settings.auto_recommended') }}
-                        </option>
-                        {% for provider, model, label in known_models %}
-                        <option value="{{ provider }}|{{ model }}"
-                            {{ 'selected' if current and current[0] == provider and current[1] == model else '' }}>
-                            {{ label }}
-                        </option>
-                        {% endfor %}
-                    </select>
+    <div class="card settings-card">
+        <form method="post" action="/settings" class="settings-form">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
 
-                    <label for="compaction_mode" style="margin-top:18px;display:block">
-                        <strong>{{ t('settings.compaction') }}</strong>
-                    </label>
-                    <select name="compaction_mode" id="compaction_mode">
-                        <option value="off" {{ 'selected' if compaction == 'off' else '' }}>
-                            {{ t('settings.compaction_off') }}
-                        </option>
-                        <option value="local" {{ 'selected' if compaction == 'local' else '' }}>
-                            {{ t('settings.compaction_local') }}
-                        </option>
-                        <option value="cloud" {{ 'selected' if compaction == 'cloud' else '' }}>
-                            {{ t('settings.compaction_cloud') }}
-                        </option>
-                    </select>
-
-                    <label for="ui_locale" style="margin-top:18px;display:block">
-                        <strong>{{ t('settings.ui_language') }}</strong>
-                    </label>
-                    <select name="ui_locale" id="ui_locale">
-                        {% for loc in locales %}
-                        <option value="{{ loc }}" {{ 'selected' if loc == locale else '' }}>{{ loc|upper }}</option>
-                        {% endfor %}
-                    </select>
-                    <p class="muted" style="margin-top:6px">{{ t('settings.ui_language_note') }}</p>
-
-                    <button type="submit" class="btn">{{ t('settings.save') }}</button>
-                </form>
+            <div class="field">
+                <label for="model_choice"><strong>{{ t('settings.active_model') }}</strong></label>
+                <select name="model_choice" id="model_choice">
+                    <option value="auto" {{ 'selected' if not current else '' }}>
+                        {{ t('settings.auto_recommended') }}
+                    </option>
+                    {% for provider, model, label in known_models %}
+                    <option value="{{ provider }}|{{ model }}"
+                        {{ 'selected' if current and current[0] == provider and current[1] == model else '' }}>
+                        {{ label }}
+                    </option>
+                    {% endfor %}
+                </select>
             </div>
 
-            <p class="current-status" style="margin-top:16px">
-                {% if current %}
-                {{ t('settings.status_override') }} <code>{{ current[0] }} / {{ current[1] }}</code>.
-                {{ t('settings.status_override_note') }}
-                {% else %}
-                {{ t('settings.status_auto') }} <strong>{{ t('settings.status_auto_mode') }}</strong>. {{ t('settings.status_auto_note') }}
-                {% endif %}
-                {{ t('settings.compaction_label') }} <code>{{ compaction }}</code>.
-            </p>
+            <div class="field">
+                <label for="compaction_mode"><strong>{{ t('settings.compaction') }}</strong></label>
+                <select name="compaction_mode" id="compaction_mode">
+                    <option value="off" {{ 'selected' if compaction == 'off' else '' }}>
+                        {{ t('settings.compaction_off') }}
+                    </option>
+                    <option value="local" {{ 'selected' if compaction == 'local' else '' }}>
+                        {{ t('settings.compaction_local') }}
+                    </option>
+                    <option value="cloud" {{ 'selected' if compaction == 'cloud' else '' }}>
+                        {{ t('settings.compaction_cloud') }}
+                    </option>
+                </select>
+            </div>
 
-            <p class="muted">
-                {{ t('settings.compaction_note')|safe }}
-            </p>
+            <div class="field">
+                <label for="ui_locale"><strong>{{ t('settings.ui_language') }}</strong></label>
+                <select name="ui_locale" id="ui_locale">
+                    {% for loc in locales %}
+                    <option value="{{ loc }}" {{ 'selected' if loc == locale else '' }}>{{ loc|upper }}</option>
+                    {% endfor %}
+                </select>
+                <p class="field-hint muted">{{ t('settings.ui_language_note') }}</p>
+            </div>
 
-            <hr>
-            <p class="muted">
-                {{ t('settings.footer_note')|safe }}
-            </p>
-        </div>
-    </main>
+            <div class="form-actions">
+                <button type="submit" class="btn-primary">{{ t('settings.save') }}</button>
+            </div>
+        </form>
+    </div>
+
+    <div class="current-status">
+        {% if current %}
+        {{ t('settings.status_override') }} <code>{{ current[0] }} / {{ current[1] }}</code>.
+        {{ t('settings.status_override_note') }}
+        {% else %}
+        {{ t('settings.status_auto') }} <strong>{{ t('settings.status_auto_mode') }}</strong>. {{ t('settings.status_auto_note') }}
+        {% endif %}
+        {{ t('settings.compaction_label') }} <code>{{ compaction }}</code>.
+    </div>
+
+    <p class="muted section-note">
+        {{ t('settings.compaction_note')|safe }}
+    </p>
+
+    <hr>
+    <p class="muted section-note">
+        {{ t('settings.footer_note')|safe }}
+    </p>
 </div>
-</body>
-</html>
+{% endblock %}

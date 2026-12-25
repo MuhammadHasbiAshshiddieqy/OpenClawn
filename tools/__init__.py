@@ -2,7 +2,10 @@ from tools.base import Tool
 from tools.file_ops import (
     ApplyPatchTool,
     FileAppendTool,
+    FileDeleteTool,
     FileEditTool,
+    FileInfoTool,
+    FileMoveTool,
     FileReadTool,
     FileWriteTool,
     ReadManyTool,
@@ -12,15 +15,16 @@ from tools.interaction import AskUserTool
 from tools.code import CodeRunTool
 from tools.sandbox_image import BuildSandboxImageTool
 from tools.sandbox_persist import SandboxPersistEnableTool
-from tools.shell import ListDirTool, ShellRunTool
+from tools.shell import DirTreeTool, ListDirTool, ShellRunTool
 from tools.search import GlobTool, GrepTool
-from tools.document import DocWriteTool, PdfReadTool, PdfWriteTool
-from tools.data import DbQueryTool, JsonQueryTool, MemorySearchTool
+from tools.document import DocReadTool, DocWriteTool, PdfReadTool, PdfWriteTool
+from tools.data import CsvQueryTool, DbQueryTool, JsonQueryTool, MemorySearchTool, MemoryWriteTool
 from tools.git import GitDiffTool, GitLogTool, GitStatusTool
 from tools.todo import TodoWriteTool
 from tools.task_graph_submit import TaskGraphSubmitTool
 from tools.blocker import ReportBlockerTool
 from tools.workspace_tool import SetWorkdirTool
+from tools.utility import CalcTool, DatetimeNowTool, DiffTextTool
 
 TOOL_REGISTRY: dict[str, Tool] = {
     # filesystem (workspace-bounded)
@@ -30,11 +34,16 @@ TOOL_REGISTRY: dict[str, Tool] = {
     "file_edit": FileEditTool(),
     "file_append": FileAppendTool(),
     "apply_patch": ApplyPatchTool(),
+    "file_delete": FileDeleteTool(),
+    "file_move": FileMoveTool(),
+    "file_info": FileInfoTool(),
     "list_dir": ListDirTool(),
+    "dir_tree": DirTreeTool(),
     "set_workdir": SetWorkdirTool(),
     "glob": GlobTool(),
     "grep": GrepTool(),
     "pdf_read": PdfReadTool(),
+    "doc_read": DocReadTool(),
     "doc_write": DocWriteTool(),
     "pdf_write": PdfWriteTool(),
     # git (read-only, via sandbox)
@@ -52,8 +61,14 @@ TOOL_REGISTRY: dict[str, Tool] = {
     "http_request": HttpRequestTool(),
     # data & memori
     "db_query": DbQueryTool(),
+    "csv_query": CsvQueryTool(),
     "memory_search": MemorySearchTool(),
+    "memory_write": MemoryWriteTool(),
     "json_query": JsonQueryTool(),
+    # utilitas
+    "calc": CalcTool(),
+    "diff_text": DiffTextTool(),
+    "datetime_now": DatetimeNowTool(),
     # interaksi & manajemen
     "ask_user": AskUserTool(),
     "todo_write": TodoWriteTool(),

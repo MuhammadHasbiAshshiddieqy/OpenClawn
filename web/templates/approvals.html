@@ -1,0 +1,164 @@
+{% extends "_base.html" %}
+{% block title %}OpenCLAWN · Approvals{% endblock %}
+
+{% block topbar_title %}
+    <h1>{{ t('approvals.title') }}</h1>
+    <div class="sub">{{ t('approvals.subtitle') }}</div>
+{% endblock %}
+
+{% block content %}
+<div class="page page-wide">
+    <div class="kpi-grid">
+        <div class="stat">
+            <div class="stat-label">{{ t('approvals.kpi_live') }}</div>
+            <div class="stat-value is-amber">{{ live_pending|length }}</div>
+        </div>
+        <div class="stat">
+            <div class="stat-label">{{ t('approvals.kpi_orphan') }}</div>
+            <div class="stat-value">{{ orphan_pending|length }}</div>
+        </div>
+        <div class="stat">
+            <div class="stat-label">{{ t('approvals.kpi_proposals') }}</div>
+            <div class="stat-value is-accent">{{ proposals|length }}</div>
+        </div>
+    </div>
+
+    {% if notice %}
+    <div class="saved-banner">{{ t('approvals.notice_' + notice) }}</div>
+    {% endif %}
+
+    <section class="page-section">
+        <h2>{{ t('approvals.live_title') }}</h2>
+        {% if not live_pending %}
+        <div class="empty-state muted">{{ t('approvals.none_live') }}</div>
+        {% else %}
+        <div class="approval-stack">
+            {% for p in live_pending %}
+            <div class="card approval-item">
+                <div class="section-head-row">
+                    <div>
+                        <strong><code>{{ p.tool_name }}</code></strong>
+                        <span class="muted">· {{ p.session_id }}</span>
+                    </div>
+                    <span class="tag status-pending">LIVE</span>
+                </div>
+                <pre class="code-preview">{{ p.tool_input|tojson(indent=2) }}</pre>
+                <div class="audit-actions">
+                    <form method="post" action="/approve" class="inline-form">
+                        <input type="hidden" name="approval_id" value="{{ p.approval_id }}">
+                        <input type="hidden" name="decision" value="approve">
+                        <button type="submit" class="btn-approve">{{ t('index.approve') }}</button>
+                    </form>
+                    <form method="post" action="/approve" class="inline-form">
+                        <input type="hidden" name="approval_id" value="{{ p.approval_id }}">
+                        <input type="hidden" name="decision" value="reject">
+                        <button type="submit" class="btn-reject">{{ t('index.reject') }}</button>
+                    </form>
+                </div>
+            </div>
+            {% endfor %}
+        </div>
+        {% endif %}
+    </section>
+
+    <section class="page-section">
+        <h2>{{ t('approvals.orphan_title') }}</h2>
+        {% if not orphan_pending %}
+        <div class="empty-state muted">{{ t('approvals.none_orphan') }}</div>
+        {% else %}
+        <div class="approval-stack">
+            {% for p in orphan_pending %}
+            <div class="card approval-item">
+                <div class="section-head-row">
+                    <div>
+                        <strong><code>{{ p.tool_name }}</code></strong>
+                        <span class="muted">· {{ p.session_id }}</span>
+                    </div>
+                    <span class="tag status-draft">ORPHAN</span>
+                </div>
+                <pre class="code-preview">{{ p.tool_input|tojson(indent=2) }}</pre>
+                <div class="audit-actions">
+                    <form method="post" action="/approve" class="inline-form">
+                        <input type="hidden" name="approval_id" value="{{ p.approval_id }}">
+                        <input type="hidden" name="decision" value="approve">
+                        <button type="submit" class="btn-approve">{{ t('approvals.execute_btn') }}</button>
+                    </form>
+                    <form method="post" action="/approve" class="inline-form">
+                        <input type="hidden" name="approval_id" value="{{ p.approval_id }}">
+                        <input type="hidden" name="decision" value="reject">
+                        <button type="submit" class="btn-reject">{{ t('index.reject') }}</button>
+                    </form>
+                </div>
+            </div>
+            {% endfor %}
+        </div>
+        {% endif %}
+    </section>
+
+    <section class="page-section">
+        <h2>{{ t('approvals.proposals_title') }}</h2>
+        {% if not proposals %}
+        <div class="empty-state muted">{{ t('approvals.none_proposals') }}</div>
+        {% else %}
+        <div class="approval-stack">
+            {% for p in proposals %}
+            <div class="card approval-item">
+                <div class="section-head-row">
+                    <div>
+                        <strong><code>{{ p.tool_name }}</code></strong>
+                        <span class="muted">· {{ p.session_id }} · {{ p.created_at }}</span>
+                    </div>
+                    <span class="tag status-pending">PROPOSAL</span>
+                </div>
+                <pre class="code-preview">{{ p.tool_input }}</pre>
+                <div class="audit-actions">
+                    <form method="post" action="/proposals/resolve" class="inline-form">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                        <input type="hidden" name="proposal_id" value="{{ p.id }}">
+                        <input type="hidden" name="action" value="approve">
+                        <button type="submit" class="btn-approve">{{ t('approvals.approve_run_btn') }}</button>
+                    </form>
+                    <form method="post" action="/proposals/resolve" class="inline-form">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                        <input type="hidden" name="proposal_id" value="{{ p.id }}">
+                        <input type="hidden" name="action" value="dismiss">
+                        <button type="submit" class="btn-reject">{{ t('approvals.dismiss_btn') }}</button>
+                    </form>
+                </div>
+            </div>
+            {% endfor %}
+        </div>
+        {% endif %}
+    </section>
+
+    <section class="page-section">
+        <h2>{{ t('approvals.history_title') }}</h2>
+        {% if not history %}
+        <div class="empty-state muted">{{ t('approvals.none_history') }}</div>
+        {% else %}
+        <div class="table-wrap">
+            <table>
+                <thead>
+                    <tr>
+                        <th>{{ t('approvals.col_tool') }}</th>
+                        <th>{{ t('approvals.col_session') }}</th>
+                        <th>{{ t('approvals.col_decision') }}</th>
+                        <th>{{ t('approvals.col_time') }}</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for h in history %}
+                    <tr>
+                        <td><code>{{ h.tool_name }}</code></td>
+                        <td class="muted"><code>{{ h.session_id }}</code></td>
+                        <td><span class="tag status-{{ 'active' if 'approved' in (h.decision or '') else ('error' if 'rejected' in (h.decision or '') else 'draft') }}">{{ h.decision }}</span></td>
+                        <td class="muted num-cell">{{ h.created_at }}</td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% endif %}
+    </section>
+</div>
+{% endblock %}

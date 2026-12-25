@@ -1,0 +1,142 @@
+"""A2A Gateway routes: /.well-known/agent.json, /a2a/tasks/send, /a2a/tasks/{task_id}."""
+
+import uuid
+
+from fastapi import APIRouter, Request
+from fastapi.responses import JSONResponse
+from starlette.exceptions import HTTPException as StarletteHTTPException
+
+from core.a2a import build_agent_card, extract_a2a_request, format_a2a_task
+from core.agent_loop import AgentConfig
+from infra.logging import log
+from web.runtime import get_main
+
+router = APIRouter()
+
+
+@router.get("/.well-known/agent.json")
+async def a2a_agent_card(request: Request):
+    m = get_main()
+    base_url = str(request.base_url).rstrip("/")
+    return build_agent_card(base_url, m.CONFIG)
+
+
+@router.post("/a2a/tasks/send")
+async def a2a_send_task(request: Request):
+    m = get_main()
+    a2a_authed = bool(getattr(request.state, "a2a_authenticated", False))
+    if not a2a_authed:
+        m._require_role(request, "member")
+
+    try:
+        payload = await request.json()
+    except Exception:  # noqa: BLE001 — invalid JSON returns 400
+        return JSONResponse({"ok": False, "error": "invalid json"}, status_code=400)
+    if not isinstance(payload, dict):
+        return JSONResponse({"ok": False, "error": "JSON object required"}, status_code=400)
+
+    try:
+        is_jsonrpc, rpc_id, role, prompt, req_task_id = extract_a2a_request(payload)
+    except ValueError as exc:
+        if payload.get("jsonrpc") == "2.0":
+            return JSONResponse(
+                {
+                    "jsonrpc": "2.0",
+                    "id": payload.get("id"),
+                    "error": {"code": -32601, "message": str(exc)},
+                },
+                status_code=400,
+            )
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+
+    if role not in m.available_roles():
+        return JSONResponse({"ok": False, "error": f"unknown role: {role}"}, status_code=400)
+    if not prompt:
+        return JSONResponse({"ok": False, "error": "prompt is required"}, status_code=400)
+
+    task_id = req_task_id or f"a2a-{uuid.uuid4().hex[:12]}"
+    session_id = f"a2a-{task_id}"
+    current_user = getattr(request.state, "user", None)
+    owner_user_id = str(current_user.id) if current_user else None
+
+    await m.db.execute(
+        """INSERT INTO task_graphs (id, goal, owner_user_id, session_id, status)
+           VALUES (?, ?, ?, ?, 'running')""",
+        (task_id, prompt[:240], owner_user_id, session_id),
+    )
+    await m.db.execute(
+        """INSERT INTO task_nodes (task_id, node_id, role, prompt, depends_on_json, status, session_id)
+           VALUES (?, 'a2a', ?, ?, '[]', 'running', ?)""",
+        (task_id, role, prompt, session_id),
+    )
+
+    # autopilot=True wajib agar tool butuh-approval selalu diantri sebagai proposal (CLAUDE.md §1).
+    agent = m.AgentLoop(
+        AgentConfig(
+            role=role,
+            session_id=session_id,
+            user_id=owner_user_id or "default",
+            autopilot=True,
+            access_role=m._access_role_of(request),
+            task_id=task_id,
+            node_id="a2a",
+        ),
+        db=m.db,
+        approval=m.approval_gate,
+        question_gate=m.question_gate,
+    )
+
+    output_parts: list[str] = []
+    error_msg: str | None = None
+    final_status = "completed"
+    try:
+        async for ev in agent.run(prompt):
+            if ev.type == "token":
+                output_parts.append(ev.text)
+            elif ev.type == "error":
+                final_status = "failed"
+                error_msg = ev.text or ev.detail or "agent error"
+            elif ev.type == "guardrail" and ev.text == "blocked":
+                output_parts = [f"[blocked: {ev.detail or 'guardrail'}]"]
+    except Exception as exc:  # noqa: BLE001 — fail-safe task error reporting
+        log.error("a2a_task_failed", task_id=task_id, role=role, error=str(exc))
+        final_status = "failed"
+        error_msg = str(exc)
+
+    result_text = "".join(output_parts)
+    await m.db.execute(
+        "UPDATE task_nodes SET status=?, attempt_count=1, result_summary=?, error=?, "
+        "updated_at=CURRENT_TIMESTAMP WHERE task_id=? AND node_id='a2a'",
+        (final_status, result_text[:2000] if result_text else None, error_msg, task_id),
+    )
+    await m.db.execute(
+        "UPDATE task_graphs SET status=?, finished_at=CURRENT_TIMESTAMP WHERE id=?",
+        (final_status, task_id),
+    )
+
+    task_obj = format_a2a_task(task_id, final_status, role, text=result_text, error=error_msg)
+    if is_jsonrpc:
+        return {"jsonrpc": "2.0", "id": rpc_id, "result": task_obj}
+    return task_obj
+
+
+@router.get("/a2a/tasks/{task_id}")
+async def a2a_get_task(request: Request, task_id: str):
+    m = get_main()
+    a2a_authed = bool(getattr(request.state, "a2a_authenticated", False))
+    task_row = await m.db.fetchone(
+        "SELECT id, status, owner_user_id FROM task_graphs WHERE id=?",
+        (task_id,),
+    )
+    if task_row is None:
+        raise StarletteHTTPException(status_code=404, detail="task not found")
+    if not a2a_authed and not m._can_access_owned_resource(request, task_row["owner_user_id"]):
+        raise StarletteHTTPException(status_code=403, detail="forbidden")
+    node_row = await m.db.fetchone(
+        "SELECT role, result_summary, error FROM task_nodes WHERE task_id=? ORDER BY id LIMIT 1",
+        (task_id,),
+    )
+    role = node_row["role"] if node_row else "pm"
+    text = (node_row["result_summary"] or "") if node_row else ""
+    error = node_row["error"] if node_row else None
+    return format_a2a_task(task_row["id"], task_row["status"], role, text=text, error=error)

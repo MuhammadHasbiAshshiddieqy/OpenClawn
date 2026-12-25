@@ -5,6 +5,7 @@ host, lebih mudah dipanggil model lokal ketimbang menyusun perintah `find`/`grep
 """
 
 import asyncio
+import os
 from pathlib import Path
 
 import regex
@@ -45,15 +46,17 @@ def _safe_file(p: Path, root: Path) -> bool:
 
 
 def _iter_files(root, rel_dir):
-    """Yield file di dalam root, melewati SKIP_DIRS & file tak aman. rel_dir membatasi subtree."""
+    """Yield file di dalam root dengan os.walk pruning SKIP_DIRS (cepat di repo besar)."""
     base = root / rel_dir if rel_dir else root
     if not base.exists():
         return
-    for p in base.rglob("*"):
-        if any(part in SKIP_DIRS for part in p.parts):
-            continue
-        if _safe_file(p, root):
-            yield p
+    for dirpath, dirnames, filenames in os.walk(base):
+        dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS)
+        cur = Path(dirpath)
+        for name in sorted(filenames):
+            p = cur / name
+            if _safe_file(p, root):
+                yield p
 
 
 class GlobTool(Tool):
@@ -169,10 +172,12 @@ class GrepTool(Tool):
     async def execute(self, input_data: dict, vault, db=None) -> dict:
         pattern = input_data.get("pattern") or ""
         sub = (input_data.get("path") or "").strip()
+        case_insensitive = bool(input_data.get("case_insensitive", False))
         if not pattern:
             return {"error": "pattern (regex) wajib diisi"}
         try:
-            compiled = regex.compile(pattern)
+            flags = regex.IGNORECASE if case_insensitive else 0
+            compiled = regex.compile(pattern, flags)
         except regex.error as e:
             return {"error": f"Regex tidak valid: {e}"}
         try:
@@ -199,6 +204,10 @@ class GrepTool(Tool):
                     "path": {
                         "type": "string",
                         "description": "Subfolder pencarian (opsional, default seluruh workspace).",
+                    },
+                    "case_insensitive": {
+                        "type": "boolean",
+                        "description": "Pencarian tanpa membedakan huruf besar/kecil.",
                     },
                 },
                 "required": ["pattern"],

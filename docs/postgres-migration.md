@@ -1,10 +1,6 @@
 # Jalur SQLite → PostgreSQL (TODO.md § Prioritas 5)
 
-**Status: opsi terdokumentasi, BUKAN migrasi wajib.** SQLite (aiosqlite, WAL
-mode) tetap DEFAULT untuk deployment self-hosted single-organization — nilai
-jual data sovereignty (CLAUDE.md §7, `KESIMPULAN.md` §2.4). Dokumen ini ada
-supaya opsi Postgres **tidak diblok arsitektur** untuk deployment yang butuh
-skala lintas-proses/concurrent-write tinggi, bukan untuk mendorong migrasi.
+**Status: pluggable adapter tersedia (`infra/postgres_adapter.py`, `infra/sql_dialect.py`, `migrations/postgres/001_initial.sql`), SQLite tetap DEFAULT.** SQLite (aiosqlite, WAL mode) tetap DEFAULT untuk deployment self-hosted single-organization — nilai jual data sovereignty (CLAUDE.md §7, `KESIMPULAN.md` §2.4). `create_database_manager(config)` di `infra/database.py` mengarahkan URL `postgresql://`/`postgres://` ke `PostgresDatabaseManager` dengan lazy import `asyncpg` (tanpa menambah dependency ke `pyproject.toml`).
 
 Skema `tenant_id` (TODO.md § Prioritas 5, lihat `docs/database.md` § Multi-Tenant)
 sengaja kompatibel dengan model multi-tenant standar (satu kolom filter per

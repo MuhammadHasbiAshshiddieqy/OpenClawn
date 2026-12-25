@@ -1,0 +1,117 @@
+{% extends "_base.html" %}
+{% block title %}OpenCLAWN · Role Studio{% endblock %}
+
+{% block topbar_title %}
+    <h1>{{ t('studio.title') }}</h1>
+    <div class="sub">{{ t('studio.subtitle') }}</div>
+{% endblock %}
+
+{% block content %}
+<div class="page page-wide">
+    <section class="page-section">
+        <div class="section-head-row">
+            <h2>{{ t('studio.roles_title') }}</h2>
+            {% if is_admin %}
+            <a href="/studio/manifest.yaml" class="btn-ghost btn-sm">{{ t('policy.export_yaml') }}</a>
+            {% endif %}
+        </div>
+        <div class="role-studio-grid">
+            {% for r in roles_data %}
+            <div class="card studio-card">
+                <div class="section-head-row">
+                    <h3><span class="role-dot role-{{ r.role }}"></span> {{ r.role|upper }} — {{ r.title }}</h3>
+                    <span class="identity-chip" title="{{ r.config_hash }}">{{ r.identity }}</span>
+                </div>
+                <p class="muted">{{ r.summary }}</p>
+                <div class="ev-grid">
+                    <div class="ev-row">
+                        <span class="ev-k">{{ t('studio.tools_count') }}</span>
+                        <span class="ev-v">{{ r.allowed_tools|length }} / {{ all_tools|length }}</span>
+                    </div>
+                    <div class="ev-row">
+                        <span class="ev-k">{{ t('studio.prefer_local') }}</span>
+                        <span class="ev-v">{{ 'ON' if r.routing.prefer_local else 'OFF' }}</span>
+                    </div>
+                    <div class="ev-row">
+                        <span class="ev-k">{{ t('studio.upgrade_kw') }}</span>
+                        <span class="ev-v">{{ r.routing.upgrade_keywords|join(', ') or '—' }}</span>
+                    </div>
+                    <div class="ev-row">
+                        <span class="ev-k">{{ t('studio.contract') }}</span>
+                        <span class="ev-v">
+                            {% if r.contract_name %}
+                            <code>{{ r.contract_name }}</code> ({{ r.contract_fields|length }})
+                            {% else %}—{% endif %}
+                        </span>
+                    </div>
+                </div>
+                <details class="prompt-details">
+                    <summary>{{ t('studio.view_prompt') }}</summary>
+                    <pre class="code-preview">{{ r.system_prompt }}</pre>
+                </details>
+            </div>
+            {% endfor %}
+        </div>
+    </section>
+
+    <section class="page-section">
+        <h2>{{ t('studio.matrix_title') }}</h2>
+        <div class="table-wrap">
+            <table class="tool-matrix">
+                <thead>
+                    <tr>
+                        <th>Tool ({{ all_tools|length }})</th>
+                        {% for r in roles_data %}
+                        <th>{{ r.role|upper }}</th>
+                        {% endfor %}
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for tool in all_tools %}
+                    <tr>
+                        <td><code>{{ tool }}</code></td>
+                        {% for r in roles_data %}
+                        <td class="{{ 'matrix-yes' if tool in r.allowed_tools else 'matrix-no' }}">
+                            {{ '✓' if tool in r.allowed_tools else '·' }}
+                        </td>
+                        {% endfor %}
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </section>
+
+    <section class="page-section">
+        <h2>{{ t('studio.identity_history_title') }}</h2>
+        {% if not identities %}
+        <div class="empty-state muted">{{ t('studio.no_identities') }}</div>
+        {% else %}
+        <div class="table-wrap">
+            <table>
+                <thead>
+                    <tr>
+                        <th>{{ t('policy.col_role') }}</th>
+                        <th>{{ t('studio.col_identity') }}</th>
+                        <th>{{ t('studio.col_turns') }}</th>
+                        <th>{{ t('studio.col_first_seen') }}</th>
+                        <th>{{ t('studio.col_last_seen') }}</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for row in identities %}
+                    <tr>
+                        <td><span class="role-dot role-{{ row.role }}"></span><strong>{{ row.role|upper }}</strong></td>
+                        <td><span class="identity-chip">{{ row.agent_identity }}</span></td>
+                        <td class="num-cell">{{ row.total }}</td>
+                        <td class="muted num-cell">{{ row.first_seen }}</td>
+                        <td class="muted num-cell">{{ row.last_seen }}</td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% endif %}
+    </section>
+</div>
+{% endblock %}

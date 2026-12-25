@@ -1,52 +1,46 @@
-<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>OpenCLAWN · Conversations</title>
-    <link rel="icon" type="image/png" href="/static/logo.png">
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="/static/style.css">
-</head>
-<body>
-<div class="app">
-    {% include '_sidebar.html' %}
+{% extends "_base.html" %}
+{% block title %}OpenCLAWN · Conversations{% endblock %}
 
-    <main class="main">
-        <div class="topbar">
-            <div>
-                <h1>{{ t('conversations.title') }}</h1>
-                <div class="sub">{{ t('conversations.subtitle') }}</div>
-            </div>
-        </div>
+{% block topbar_title %}
+    <h1>{{ t('conversations.title') }}</h1>
+    <div class="sub">{{ t('conversations.subtitle') }}</div>
+{% endblock %}
 
-        <div class="page">
-            {% if not conversations %}
-            <p class="muted">{{ t('conversations.no_archive') }} {{ t('conversations.no_archive_hint') }}</p>
-            {% else %}
-            {% for c in conversations %}
-            <details class="convo-archive">
-                <summary>
-                    <span class="tag">{{ c.pattern }}</span>
-                    <span class="convo-parts">{{ c.participants }}</span>
-                    <span class="muted">· {{ c.turns }} {{ t('conversations.turns') }} · {{ c.end_reason }}
-                        {% if c.cost_usd and c.cost_usd > 0 %}· ${{ '%.4f'|format(c.cost_usd) }}{% endif %}
-                        · {{ c.created_at }}</span>
-                </summary>
-                <div class="convo-archive-body">
-                    {% for role, content in c.transcript %}
-                    <div class="archive-msg {{ 'archive-user' if role == 'user' else 'role-' + role }}">
-                        <div class="archive-role">{{ role|upper }}</div>
-                        <div class="archive-text">{{ content }}</div>
+{% block content %}
+<div class="page">
+    {% if not conversations %}
+    <div class="empty-state muted">{{ t('conversations.no_archive') }} {{ t('conversations.no_archive_hint') }}</div>
+    {% else %}
+    <div class="convo-archive-list">
+        {% for c in conversations %}
+        <details class="convo-archive">
+            <summary>
+                <span class="tag pattern-tag">{{ c.pattern }}</span>
+                <span class="convo-parts">{{ c.participants }}</span>
+                <span class="convo-meta muted">
+                    <span class="meta-pill">{{ c.turns }} {{ t('conversations.turns') }}</span>
+                    <span class="meta-pill">{{ c.end_reason }}</span>
+                    {% if c.cost_usd and c.cost_usd > 0 %}
+                    <span class="meta-pill is-accent">${{ '%.4f'|format(c.cost_usd) }}</span>
+                    {% endif %}
+                    <span class="convo-time">{{ c.created_at }}</span>
+                </span>
+                <span class="summary-chevron" aria-hidden="true">▸</span>
+            </summary>
+            <div class="convo-archive-body">
+                {% for role, content in c.transcript %}
+                <div class="archive-msg {{ 'archive-user' if role == 'user' else 'role-' + role }}">
+                    <div class="archive-role">
+                        {% if role != 'user' %}<span class="role-dot role-{{ role }}"></span>{% endif %}
+                        <span>{{ role|upper }}</span>
                     </div>
-                    {% endfor %}
+                    <div class="archive-text">{{ content }}</div>
                 </div>
-            </details>
-            {% endfor %}
-            {% endif %}
-        </div>
-    </main>
+                {% endfor %}
+            </div>
+        </details>
+        {% endfor %}
+    </div>
+    {% endif %}
 </div>
-</body>
-</html>
+{% endblock %}

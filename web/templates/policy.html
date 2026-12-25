@@ -1,0 +1,156 @@
+{% extends "_base.html" %}
+{% block title %}OpenCLAWN · Policy Engine{% endblock %}
+
+{% block topbar_title %}
+    <h1>{{ t('policy.title') }}</h1>
+    <div class="sub">{{ t('policy.subtitle') }}</div>
+{% endblock %}
+
+{% block content %}
+<div class="page page-wide">
+    {% if saved %}
+    <div class="saved-banner">{{ t('policy.saved') }}</div>
+    {% endif %}
+
+    <section class="page-section">
+        <h2>{{ t('policy.simulator_title') }}</h2>
+        <div class="card">
+            <form id="policy-sim-form" class="field-stack">
+                <div class="sim-grid">
+                    <div class="field">
+                        <label for="sim-role">{{ t('policy.col_role') }}</label>
+                        <select id="sim-role" name="role">
+                            {% for r in roles %}
+                            <option value="{{ r }}">{{ r|upper }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div class="field">
+                        <label for="sim-tool">{{ t('policy.col_tool') }}</label>
+                        <select id="sim-tool" name="tool_name">
+                            {% for tool in all_tools %}
+                            <option value="{{ tool }}">{{ tool }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                </div>
+                <div class="field">
+                    <label for="sim-input">{{ t('policy.input_json') }}</label>
+                    <textarea id="sim-input" name="tool_input" class="policy-yaml-box" rows="4">{"path": "/etc/passwd"}</textarea>
+                </div>
+                <div class="form-actions">
+                    <button type="submit" class="btn-primary">{{ t('policy.run_sim_btn') }}</button>
+                </div>
+            </form>
+            <div id="policy-sim-result" class="audit-result" hidden aria-live="polite"></div>
+        </div>
+    </section>
+
+    <section class="page-section">
+        <h2>{{ t('policy.rules_title') }}</h2>
+        <div class="table-wrap">
+            <table>
+                <thead>
+                    <tr>
+                        <th>{{ t('policy.col_role') }}</th>
+                        <th>{{ t('policy.col_tool') }}</th>
+                        <th>deny_if</th>
+                        <th>approval_required_if</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% set ns = namespace(found=false) %}
+                    {% for r in roles_data %}
+                        {% for tool_name, rules in r.policy.items() %}
+                        {% set ns.found = true %}
+                        <tr>
+                            <td><span class="role-dot role-{{ r.role }}"></span><strong>{{ r.role|upper }}</strong></td>
+                            <td><code>{{ tool_name }}</code></td>
+                            <td><code>{{ rules.get('deny_if', [])|tojson }}</code></td>
+                            <td><code>{{ rules.get('approval_required_if', [])|tojson }}</code></td>
+                        </tr>
+                        {% endfor %}
+                    {% endfor %}
+                    {% if not ns.found %}
+                    <tr><td colspan="4" class="muted empty-cell">{{ t('policy.no_rules') }}</td></tr>
+                    {% endif %}
+                </tbody>
+            </table>
+        </div>
+    </section>
+
+    {% if is_admin %}
+    <section class="page-section">
+        <div class="section-head-row">
+            <h2>{{ t('policy.yaml_title') }}</h2>
+            <a href="/studio/manifest.yaml" class="btn-ghost btn-sm">{{ t('policy.export_yaml') }}</a>
+        </div>
+        <div class="card">
+            <form method="post" action="/policy/apply-yaml" class="field-stack">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <textarea name="manifest_yaml" class="policy-yaml-box" rows="10">{{ manifest_yaml }}</textarea>
+                <div class="form-actions">
+                    <button type="submit" class="btn-primary">{{ t('policy.apply_yaml_btn') }}</button>
+                </div>
+            </form>
+        </div>
+    </section>
+    {% endif %}
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+    'use strict';
+    const form = document.getElementById('policy-sim-form');
+    const out = document.getElementById('policy-sim-result');
+    if (!form || !out) return;
+
+    function esc(v) {
+        return String(v == null ? '' : v)
+            .replace(/&/g, '&amp;').replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    }
+
+    form.addEventListener('submit', async function (e) {
+        e.preventDefault();
+        const role = document.getElementById('sim-role').value;
+        const tool_name = document.getElementById('sim-tool').value;
+        const tool_input = document.getElementById('sim-input').value;
+        out.hidden = false;
+        out.className = 'audit-result';
+        out.textContent = '...';
+        try {
+            const resp = await fetch('/policy/simulate', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'X-CSRF-Token': {{ csrf_token|tojson }},
+                },
+                body: JSON.stringify({ role, tool_name, tool_input }),
+            });
+            const data = await resp.json();
+            if (!resp.ok) {
+                out.className = 'audit-result is-bad';
+                out.textContent = data.error || ('HTTP ' + resp.status);
+                return;
+            }
+            const dec = data.effective_decision || 'deny';
+            out.className = 'audit-result ' + (dec === 'allow' ? 'is-ok' : (dec === 'deny' ? 'is-bad' : ''));
+            out.innerHTML =
+                '<div><span class="tag status-' + (dec === 'allow' ? 'active' : (dec === 'deny' ? 'error' : 'pending')) + '">' + esc(dec.toUpperCase()) + '</span></div>' +
+                '<div class="audit-meta">' +
+                '<span><strong>soul_allowed:</strong> ' + esc(data.soul_allowed) + '</span>' +
+                '<span><strong>static_approval:</strong> ' + esc(data.static_requires_approval) + '</span>' +
+                '<span><strong>policy:</strong> ' + esc(data.policy_action) + '</span>' +
+                '</div>' +
+                '<div class="muted">' + esc(data.reason || '') + '</div>';
+        } catch (err) {
+            out.className = 'audit-result is-bad';
+            out.textContent = err.message;
+        }
+    });
+})();
+</script>
+{% endblock %}

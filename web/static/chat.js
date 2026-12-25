@@ -1,36 +1,39 @@
-// Logika chat single-page (index.html) — diekstrak dari inline <script> agar
-// cacheable oleh browser (ui-review.md P0 #3). Data locale-aware (T, SINGLE_ROLE,
-// SINGLE_TITLE, ROLES_META_BE, fillT) datang dari window.OPENCLAWN_DATA, yang
-// diisi oleh blok <script> inline KECIL sebelum file ini di-load (butuh
-// {{ t(...)|tojson }} server-side, jadi tak bisa diekstrak statis).
-const { T, SINGLE_ROLE, SINGLE_TITLE, ROLES_META_BE, fillT } = window.OPENCLAWN_DATA;
+// OpenCLAWN Chat Client — single-agent & multi-agent SSE streaming, history,
+// interactive HITL approvals, file drag-drop, and offline-safe markdown rendering.
+const { T, SINGLE_ROLE, SINGLE_TITLE, ROLES_META_BE, ROLES_COLORS_BE = {}, CSRF_TOKEN = '', fillT } = window.OPENCLAWN_DATA;
+const BUILTIN_ROLE_SET = new Set(['pm', 'dev', 'qa', 'data', 'security']);
+const HEX_COLOR_RE = /^#[0-9a-f]{6}$/i;
+function customRoleColor(role) {
+    if (!role || BUILTIN_ROLE_SET.has(role)) return '';
+    const c = ROLES_COLORS_BE[role];
+    return typeof c === 'string' && HEX_COLOR_RE.test(c) ? c : '';
+}
 
 const form = document.getElementById('chat-form');
 const chatBox = document.getElementById('chat-box');
 const statusLine = document.getElementById('status-line');
 const textarea = form.querySelector('textarea');
 const sendBtn = form.querySelector('button[type="submit"]');
+const stopBtn = document.getElementById('stop-btn');
 const emptyState = document.getElementById('empty');
 const budgetMeter = document.getElementById('budget-meter');
 const budgetFill = document.getElementById('budget-fill');
 const budgetLabel = document.getElementById('budget-label');
+const pendingBar = document.getElementById('pending-approvals-bar');
+const pendingCount = document.getElementById('pending-approvals-count');
+const pendingList = document.getElementById('pending-approvals-list');
 
-// Working directory adaptif (§ user request, ala Claude Code/OpenClaw): input
-// visible di mode-bar disinkron ke hidden field yang benar-benar dikirim ke
-// server (form.workdir tak boleh langsung berupa <input> terlihat karena field
-// ini juga dipakai runConversation lewat body terpisah, bukan hanya submit form).
+// Working directory adaptif per-sesi (divalidasi server-side, fail-closed).
 const workdirInput = document.getElementById('workdir-input');
 const workdirHidden = document.getElementById('workdir-hidden');
 const workdirPick = workdirInput ? workdirInput.closest('.workdir-pick') : null;
-// Validasi live folder kerja: ping /workdir/check (debounced) saat user mengetik
-// agar tahu SEGERA valid/tidak — bukan baru gagal di tengah turn. Kelas pada pill
-// (.valid/.invalid) memberi umpan balik warna; title memuat pesan/resolved path.
 let workdirTimer = null;
+
 async function checkWorkdir() {
     if (!workdirPick) return;
     const val = workdirInput.value.trim();
     workdirPick.classList.remove('valid', 'invalid', 'checking');
-    if (!val) { workdirInput.title = ''; return; }  // kosong = default server, netral
+    if (!val) { workdirInput.title = ''; return; }
     workdirPick.classList.add('checking');
     try {
         const resp = await fetch('/workdir/check?path=' + encodeURIComponent(val));
@@ -47,6 +50,7 @@ async function checkWorkdir() {
         workdirPick.classList.remove('checking');
     }
 }
+
 if (workdirInput && workdirHidden) {
     workdirInput.addEventListener('input', () => {
         workdirHidden.value = workdirInput.value;
@@ -56,14 +60,11 @@ if (workdirInput && workdirHidden) {
 }
 function currentWorkdir() { return (workdirInput && workdirInput.value.trim()) || ''; }
 
-// Trust mode (§ user request otonomi): toggle checkbox murni, tak persist antar
-// reload — harus dipilih sadar tiap sesi. Server yang menegakkan pengecualian
-// (code_run tetap selalu approval, CLAUDE.md §1); ini cuma switch di form.
+// Trust mode (per-sesi, tidak dipersist antar reload).
 const trustToggle = document.getElementById('trust-toggle');
 function currentTrustMode() { return !!(trustToggle && trustToggle.checked); }
 
-// Token budget meter (§1.4): perbarui dari event usage. Warna naik ke amber/merah
-// saat context mendekati batas, agar token blowout terlihat sebelum jadi masalah.
+// Token budget meter (§1.4).
 function updateBudget(u) {
     if (!u || !u.max_context_tokens) return;
     const used = u.context_tokens != null ? u.context_tokens : (u.peak_context_tokens || 0);
@@ -77,37 +78,31 @@ function updateBudget(u) {
     budgetMeter.hidden = false;
 }
 
-// Ambang watchdog: bila TAK ada frame apa pun (token/status/ping heartbeat) selama
-// jendela ini, tampilkan "masih bekerja". Dipilih > 2× interval heartbeat server
-// (_HEARTBEAT_SEC=10s) agar hanya menyala saat beberapa heartbeat berturut hilang
-// (lambat sungguhan), bukan saat model sekadar jeda antar-token.
 const STALL_MS = 25000;
 
 function escapeHtml(s) {
-    return s.replace(/&/g, '&amp;').replace(/</g, '&lt;')
-            .replace(/>/g, '&gt;').replace(/\n/g, '<br>');
+    return String(s == null ? '' : s)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;')
+        .replace(/\n/g, '<br>');
 }
 
-// Render markdown mentah → HTML aman (marked + DOMPurify). Fallback ke
-// escape biasa bila lib gagal load, agar tetap aman dari XSS.
-marked.setOptions({ breaks: true, gfm: true });
+// Guard marked + DOMPurify so offline mode without CDN never throws ReferenceError.
+if (typeof marked !== 'undefined') {
+    marked.setOptions({ breaks: true, gfm: true });
+}
 function renderMarkdown(raw) {
     try {
-        return DOMPurify.sanitize(marked.parse(raw));
-    } catch (_) {
-        return escapeHtml(raw);
-    }
+        if (typeof marked !== 'undefined' && typeof DOMPurify !== 'undefined') {
+            return DOMPurify.sanitize(marked.parse(raw));
+        }
+    } catch (_) { /* fall through to escaped text */ }
+    return escapeHtml(raw);
 }
 
-// Label status manusiawi dari event backend.
-//
-// Audit produksi 2026-07-29: `detail` bisa berisi preview parameter tool
-// mentah (mis. path/command/code dari _format_tool_params di agent_loop.py,
-// atau nama tool dari server MCP eksternal yang tak terpercaya) — SEBELUMNYA
-// disuntik langsung ke innerHTML tanpa escape untuk kasus 'tool'/'tool_trusted'/
-// 'approval'/'routing'/'fallback'/'loop_stopped' (hanya 'question' yang aman).
-// `detail` di sini SELALU teks label, tak pernah butuh HTML mentah — escape
-// dulu sebelum disisipkan ke template mana pun.
 function statusLabel(text, detail) {
     const safeDetail = escapeHtml(detail || '');
     switch (text) {
@@ -117,13 +112,14 @@ function statusLabel(text, detail) {
         case 'tool_trusted': return '<span class="status-tag trusted">' + T.statusTrusted + '</span> ' + safeDetail;
         case 'approval':     return '<span class="status-tag approval">' + T.statusApproval + '</span> ' + safeDetail;
         case 'question':     return '<span class="status-tag ask">' + T.statusAsk + '</span> ' + safeDetail;
-        case 'fallback':     return '<span class="status-tag fall">' + T.statusFall + '</span> ' + fillT(T.statusFallbackTo, safeDetail);
-        case 'loop_stopped': return '<span class="status-tag stop">' + T.statusStop + '</span> ' + fillT(T.statusLoopStopped, safeDetail);
+        case 'fallback':         return '<span class="status-tag fall">' + T.statusFall + '</span> ' + fillT(T.statusFallbackTo, safeDetail);
+        case 'budget_warning':   return '<span class="status-tag fall">' + (T.statusBudget || 'Budget') + '</span> ' + fillT(T.statusBudgetWarn || 'Budget alert: __D__', safeDetail);
+        case 'budget_downgrade': return '<span class="status-tag fall">' + (T.statusBudget || 'Budget') + '</span> ' + fillT(T.statusBudgetDowngrade || 'Model downgraded for budget: __D__', safeDetail);
+        case 'loop_stopped':     return '<span class="status-tag stop">' + T.statusStop + '</span> ' + fillT(T.statusLoopStopped, safeDetail);
         default:             return '<span class="status-tag">' + T.statusInfo + '</span> ' + (detail ? escapeHtml(text) + ' ' + safeDetail : escapeHtml(text));
     }
 }
 
-// Ringkasan biaya agregat akhir percakapan (tokens/giliran/latency, cost bila >0).
 function usageSummary(u) {
     if (!u || !u.turns) return '';
     const tok = (u.tokens_in || 0) + (u.tokens_out || 0);
@@ -133,8 +129,6 @@ function usageSummary(u) {
     return '<span class="usage-note">' + s + '</span>';
 }
 
-// Maskot mini: menemani status-line selagi agent bekerja (playful by design).
-// Murni dekoratif — tidak pernah satu-satunya penanda status (teks tetap sumber kebenaran).
 const MASCOT_IMG = '<img class="mascot" src="/static/logo.png" alt="">';
 function showStatus(html, kind) {
     statusLine.className = 'status-line' + (kind ? ' ' + kind : '');
@@ -146,19 +140,6 @@ function hideStatus() {
     statusLine.innerHTML = '';
 }
 
-// Titik sisip untuk kartu action/tool/approval yang terjadi SELAMA satu giliran
-// (routing/tool/approval/fallback). Dulu: selalu disisipkan sebagai sibling
-// SEBELUM seluruh bubble (wrapEl) di level chatBox — akibatnya kartu yang tiba
-// SETELAH thinking sudah tampil (mis. approval) tetap terlihat DI ATAS thinking,
-// karena thinking ada DI DALAM bubble sedangkan kartu ada DI LUAR-nya (§ user
-// report: "approval selalu muncul di atas thinking").
-//
-// Perbaikan: bila `wrapOrNull` adalah bubble jawaban (`.msg`) yang masih berjalan,
-// kartu disisipkan DI DALAM bubble itu — SETELAH thinking-block (bila ada) tapi
-// SEBELUM msg-body — sehingga urutan visual mengikuti urutan kejadian nyata:
-// thinking → tool/approval → jawaban akhir, semua dalam satu bubble yang sama
-// (mirip Claude Code/Claude.ai). `null`/elemen lain (mis. ringkasan akhir
-// percakapan) tetap di-append ke akhir chatBox seperti sebelumnya.
 function _turnInsertionPoint(wrapOrNull) {
     if (wrapOrNull && wrapOrNull.classList && wrapOrNull.classList.contains('msg')) {
         const bodyEl = wrapOrNull.querySelector('.msg-body');
@@ -167,8 +148,6 @@ function _turnInsertionPoint(wrapOrNull) {
     return { parent: chatBox, before: wrapOrNull };
 }
 
-// Action persisten: tertinggal di kolom chat sebagai jejak histori
-// (routing/tool/fallback/error). Lihat _turnInsertionPoint untuk urutan.
 function appendAction(html, kind, beforeEl) {
     const el = document.createElement('div');
     el.className = 'action' + (kind ? ' ' + kind : '');
@@ -178,7 +157,6 @@ function appendAction(html, kind, beforeEl) {
     return el;
 }
 
-// Auto-grow textarea sesuai isi.
 function autoGrow() {
     textarea.style.height = 'auto';
     textarea.style.height = Math.min(textarea.scrollHeight, 180) + 'px';
@@ -186,12 +164,12 @@ function autoGrow() {
 textarea.addEventListener('input', autoGrow);
 
 const modeSelect = document.getElementById('mode');
-const stopBtn = document.getElementById('stop-btn');
 const convoHint = document.getElementById('convo-hint');
-let activeConvo = null;   // AbortController saat conversation berjalan (untuk STOP + interject)
-let awaitingAnswer = false;   // true saat agent menunggu jawaban ask_user (kirim ke /answer)
+let activeConvo = null;
+let activeSingle = null;
+let awaitingAnswer = false;
 
-// ── Konfigurasi peserta percakapan ───────────────────────────────────────
+// ── Multi-agent configuration ────────────────────────────────────────────
 const convoConfig = document.getElementById('convo-config');
 const participantsBox = document.getElementById('participants');
 const participantsLabel = document.getElementById('participants-label');
@@ -201,7 +179,6 @@ const roundsVal = document.getElementById('rounds-val');
 const chips = Array.from(participantsBox.querySelectorAll('.role-chip'));
 let rounds = 2;
 
-// Topbar: berganti antara konteks single-role dan label mode multi-agent.
 const topbarTitle = document.getElementById('topbar-title');
 const topbarSub = document.getElementById('topbar-sub');
 const rolePill = document.getElementById('role-pill');
@@ -211,18 +188,14 @@ const MODE_TITLE = {
     orchestrator: ['Orchestrator', T.orchestratorDesc],
 };
 
-// Daftar role aktif MENGIKUTI urutan DOM chip. Untuk orchestrator, chip pertama
-// yang aktif = lead (backend memakai participants[0] sebagai lead).
 function activeRoles() {
     return chips.filter(c => c.classList.contains('active')).map(c => c.dataset.role);
 }
-// Lead = role aktif pertama dalam urutan DOM saat ini.
 function leadRole() {
     const a = activeRoles();
     return a.length ? a[0] : null;
 }
 
-// Render ulang penanda ★ lead (hanya relevan untuk orchestrator).
 function refreshLeadMarker() {
     const isOrch = modeSelect.value === 'orchestrator';
     const lead = leadRole();
@@ -233,7 +206,11 @@ function refreshLeadMarker() {
     });
 }
 
-// Tampilkan/sembunyikan config sesuai mode + sesuaikan label & baris ronde.
+function singleAgentHeading(name) {
+    const s = String(name || 'Agent').trim();
+    return /\bagent$/i.test(s) ? s : (s + ' ' + T.agentSuffix);
+}
+
 function syncModeUI() {
     const mode = modeSelect.value;
     const isConvo = mode !== 'single';
@@ -244,22 +221,18 @@ function syncModeUI() {
     participantsLabel.textContent =
         mode === 'pipeline' ? T.orderLabel :
         mode === 'orchestrator' ? T.leadWorkersLabel : T.participantsLabel;
-    // Single-agent memakai sidebar "Roles" + role-pill di topbar; multi-agent
-    // memakai chip peserta sendiri. Tandai <body> agar CSS meredupkan/menonaktifkan
-    // pemilih role single dan topbar menampilkan label mode, bukan satu role.
     document.body.classList.toggle('mode-convo', isConvo);
     if (topbarTitle) {
-        topbarTitle.textContent = isConvo ? MODE_TITLE[mode][0] : (SINGLE_TITLE[0] + ' ' + T.agentSuffix);
+        topbarTitle.textContent = isConvo ? MODE_TITLE[mode][0] : singleAgentHeading(SINGLE_TITLE[0]);
         topbarSub.textContent   = isConvo ? MODE_TITLE[mode][1] : SINGLE_TITLE[1];
         rolePill.textContent    = isConvo ? mode.toUpperCase() : SINGLE_ROLE.toUpperCase();
+        rolePill.className      = isConvo ? 'role-pill is-convo' : ('role-pill role-' + SINGLE_ROLE);
     }
     refreshLeadMarker();
 }
 
 modeSelect.addEventListener('change', syncModeUI);
 
-// Klik chip: di orchestrator, klik chip aktif → jadikan lead (pindah ke depan).
-// Klik chip non-aktif → aktifkan. Toggle nonaktif via klik kedua bila sudah lead.
 chips.forEach(chip => {
     chip.addEventListener('click', () => {
         const mode = modeSelect.value;
@@ -269,17 +242,13 @@ chips.forEach(chip => {
             if (!isActive) {
                 chip.classList.add('active');
             } else if (chip.dataset.role === leadRole()) {
-                // Sudah lead & diklik lagi → nonaktifkan (kecuali ini satu-satunya).
                 if (activeRoles().length > 1) chip.classList.remove('active');
             } else {
-                // Aktif tapi bukan lead → jadikan lead: pindahkan ke awal kontainer.
                 participantsBox.insertBefore(chip, participantsBox.firstChild);
             }
         } else {
-            // pipeline / debate: toggle biasa.
             chip.classList.toggle('active');
         }
-        // Sinkronkan urutan array `chips` dengan urutan DOM (penting utk lead/pipeline).
         chips.sort((a, b) =>
             Array.prototype.indexOf.call(participantsBox.children, a) -
             Array.prototype.indexOf.call(participantsBox.children, b));
@@ -287,7 +256,6 @@ chips.forEach(chip => {
     });
 });
 
-// Pemilih ronde (debate).
 document.querySelectorAll('.round-btn').forEach(b => {
     b.addEventListener('click', () => {
         rounds = Math.min(5, Math.max(1, rounds + parseInt(b.dataset.delta, 10)));
@@ -297,9 +265,6 @@ document.querySelectorAll('.round-btn').forEach(b => {
 
 syncModeUI();
 
-// Metadata role untuk header bubble. Label pendek dipetakan di sini; deskripsi
-// diambil dari roles_meta backend (single source of truth). Role baru otomatis
-// dapat header — label fallback = role uppercase.
 const ROLE_LABEL = { pm: 'PM', dev: 'Dev', qa: 'QA', data: 'Data', security: 'Sec' };
 const ROLE_META = {};
 Object.keys(ROLES_META_BE).forEach(r => {
@@ -317,8 +282,6 @@ function userBubble(message) {
     smartScroll();
 }
 
-// Buat bubble agent dengan header strip berlabel role dan body untuk konten.
-// Mengembalikan elemen body (tempat innerHTML ditulis saat token masuk).
 function newAssistantBubble(role) {
     const wrap = document.createElement('div');
     wrap.className = 'msg assistant md' + (role ? ' role-' + role + ' has-role' : '');
@@ -327,10 +290,12 @@ function newAssistantBubble(role) {
         const meta = ROLE_META[role] || { label: role.toUpperCase(), desc: 'Agent' };
         const header = document.createElement('div');
         header.className = 'msg-header';
+        const customColor = customRoleColor(role);
+        const dotStyle = customColor ? ' style="background:' + customColor + ';"' : '';
         header.innerHTML =
-            '<span class="role-dot"></span>' +
-            '<span class="role-name">' + meta.label + '</span>' +
-            '<span class="role-desc">— ' + meta.desc + '</span>';
+            '<span class="role-dot"' + dotStyle + '></span>' +
+            '<span class="role-name">' + escapeHtml(meta.label) + '</span>' +
+            '<span class="role-desc">— ' + escapeHtml(meta.desc) + '</span>';
         wrap.appendChild(header);
     }
 
@@ -340,21 +305,19 @@ function newAssistantBubble(role) {
 
     chatBox.appendChild(wrap);
     smartScroll();
-    return body;  // caller menulis ke body, bukan ke wrap
+    return body;
 }
 
-// Reasoning model → blok <details> collapsible DI ATAS msg-body. Dibuat lazy
-// saat thinking pertama tiba. `raw` disimpan di dataset agar bisa di-append.
 function appendThinking(bodyEl, piece) {
     const wrap = bodyEl.parentElement;
     let det = wrap.querySelector('.think-block');
     if (!det) {
         det = document.createElement('details');
         det.className = 'think-block';
-        det.open = true;   // terbuka selagi berpikir
-        det.innerHTML = '<summary><span class="think-spin"></span> ' + T.thinkingLabel + '</summary>'
+        det.open = true;
+        det.innerHTML = '<summary><span class="think-spin"></span> ' + escapeHtml(T.thinkingLabel) + '</summary>'
                       + '<div class="think-body"></div>';
-        wrap.insertBefore(det, bodyEl);   // sebelum jawaban
+        wrap.insertBefore(det, bodyEl);
         det.dataset.raw = '';
     }
     det.dataset.raw += piece;
@@ -362,18 +325,16 @@ function appendThinking(bodyEl, piece) {
     smartScroll();
 }
 
-// Jawaban final mulai → tutup blok thinking & ganti label (tetap bisa dibuka lagi).
 function collapseThinking(bodyEl) {
     const det = bodyEl.parentElement.querySelector('.think-block');
     if (det && det.open) {
         det.open = false;
         det.classList.add('done');
         const sum = det.querySelector('summary');
-        if (sum) sum.innerHTML = T.thinkingDone;
+        if (sum) sum.textContent = T.thinkingDone;
     }
 }
 
-// Tangani satu status event → status-line efemeral atau action chip persisten.
 function handleStatus(s, beforeEl) {
     if (s.text === 'question') {
         appendAction(statusLabel(s.text, s.detail), 'ask', beforeEl);
@@ -387,24 +348,18 @@ function handleStatus(s, beforeEl) {
         appendToolCard(s.detail, input, s.approval || '', beforeEl);
         showStatus(statusLabel(s.text, s.detail));
     } else if (s.text === 'tool_trusted') {
-        // Trust mode (§ user request otonomi): tool YANG BIASANYA butuh approval
-        // dieksekusi langsung. Kartu sama seperti 'tool' tapi badge 'trusted' agar
-        // user tetap tahu ini aksi yang dilewati approval-nya (transparan, bukan diam-diam).
         appendToolCard(s.detail, {}, 'trusted', beforeEl);
         showStatus(statusLabel(s.text, s.detail));
     } else if (s.text === 'approval') {
-        // Tool butuh persetujuan manusia SEDANG menunggu (§ chat approval UI —
-        // dulu: tak ada tombol, semua tool butuh-approval selalu timeout).
         appendApprovalCard(s.detail, s.approval_id, beforeEl, s.preview);
         showStatus(statusLabel(s.text, s.detail));
     } else {
-        const kind = s.text === 'fallback' ? 'fallback'
+        const kind = (s.text === 'fallback' || s.text === 'budget_warning' || s.text === 'budget_downgrade') ? 'fallback'
                    : s.text === 'loop_stopped' ? 'error' : '';
         appendAction(statusLabel(s.text, s.detail), kind, beforeEl);
     }
 }
 
-// Mode jawab: agent menunggu jawaban ask_user. Composer dialihkan ke /answer.
 function beginAnswerMode(question) {
     awaitingAnswer = true;
     textarea.placeholder = T.answerPlaceholder;
@@ -417,79 +372,126 @@ function endAnswerMode() {
 }
 
 // ── Mode SINGLE: 1 agent (endpoint /chat/stream) ──────────────────────────
+// ── rAF-coalesced markdown rendering (60fps streaming) ───────────────────
+const _rafPending = new WeakMap();
+function scheduleMarkdownRender(bodyEl, rawText) {
+    if (!bodyEl) return;
+    bodyEl.dataset.raw = rawText;
+    if (_rafPending.has(bodyEl)) return;
+    const id = requestAnimationFrame(function () {
+        _rafPending.delete(bodyEl);
+        bodyEl.innerHTML = renderMarkdown(bodyEl.dataset.raw || '');
+        smartScroll();
+    });
+    _rafPending.set(bodyEl, id);
+}
+function flushMarkdownRender(bodyEl) {
+    if (!bodyEl) return;
+    const id = _rafPending.get(bodyEl);
+    if (id !== undefined) {
+        cancelAnimationFrame(id);
+        _rafPending.delete(bodyEl);
+    }
+    if (bodyEl.dataset.raw !== undefined) {
+        bodyEl.innerHTML = renderMarkdown(bodyEl.dataset.raw);
+    }
+}
+
 async function runSingle(message) {
     userBubble(message);
     showStatus('<span class="status-tag think">' + T.statusWait + '</span> ' + T.statusSending);
-    const params = new URLSearchParams({ message, role: form.role.value, session_id: form.session_id.value, workdir: currentWorkdir(), trust_mode: currentTrustMode() });
+    const params = new URLSearchParams({
+        message,
+        role: form.role.value,
+        session_id: form.session_id.value,
+        workdir: currentWorkdir(),
+        trust_mode: currentTrustMode(),
+    });
 
-    // newAssistantBubble mengembalikan body-div; wrapEl = parentElement (bubble utuh)
-    const bodyEl = newAssistantBubble('');
+    const controller = new AbortController();
+    activeSingle = controller;
+    if (stopBtn) stopBtn.hidden = false;
+    sendBtn.hidden = true;
+
+    const bodyEl = newAssistantBubble(form.role.value);
     const wrapEl = bodyEl.parentElement;
     let raw = '';
     let watchdog;
-    // Watchdog HANYA fallback: server kirim heartbeat `: ping` tiap ~10s (web/main.py
-    // _with_heartbeat), yang me-reset arm() lewat readSSE('ping'). Jadi warning ini
-    // baru muncul bila BEBERAPA heartbeat berturut hilang — indikasi lambat sungguhan
-    // (model besar/koneksi), BUKAN "server mati". Karena itu tag 'think' (bukan 'stop'
-    // merah) & teks "masih bekerja", agar user tak menyangka gagal padahal koneksi hidup.
-    const arm = () => { clearTimeout(watchdog); watchdog = setTimeout(() => showStatus('<span class="status-tag think">' + T.statusWait + '</span> ' + T.statusNoResponse), STALL_MS); };
+    const arm = () => {
+        clearTimeout(watchdog);
+        watchdog = setTimeout(
+            () => showStatus('<span class="status-tag think">' + T.statusWait + '</span> ' + T.statusNoResponse),
+            STALL_MS
+        );
+    };
 
     try {
         arm();
-        const resp = await fetch('/chat/stream', { method: 'POST', body: params });
-        if (!resp.ok || !resp.body) { showStatus(T.errorHttp + ' ' + resp.status, 'error'); wrapEl.remove(); return; }
+        const resp = await fetch('/chat/stream', { method: 'POST', body: params, signal: controller.signal });
+        if (!resp.ok || !resp.body) {
+            showStatus(T.errorHttp + ' ' + resp.status, 'error');
+            wrapEl.remove();
+            return;
+        }
         await readSSE(resp, (evType, data) => {
             arm();
             if (evType === 'thinking') {
                 let piece = data; try { piece = JSON.parse(data); } catch (_) {}
-                appendThinking(bodyEl, piece); showStatus('<span class="status-tag think">' + T.statusThink + '</span> ' + T.statusReasoning);
+                appendThinking(bodyEl, piece);
+                showStatus('<span class="status-tag think">' + T.statusThink + '</span> ' + T.statusReasoning);
             } else if (evType === 'token') {
                 let piece = data; try { piece = JSON.parse(data); } catch (_) {}
                 if (!raw) collapseThinking(bodyEl);
-                raw += piece; bodyEl.innerHTML = renderMarkdown(raw); showStatus('<span class="status-tag think">' + T.statusGen + '</span> ' + T.statusWriting);
+                raw += piece;
+                scheduleMarkdownRender(bodyEl, raw);
+                showStatus('<span class="status-tag think">' + T.statusGen + '</span> ' + T.statusWriting);
             } else if (evType === 'status') {
                 try { handleStatus(JSON.parse(data), wrapEl); } catch (_) {}
             } else if (evType === 'usage') {
-                try { updateBudget(JSON.parse(data)); } catch (_) {}
+                try {
+                    const u = JSON.parse(data);
+                    if (u && u.event_id != null) bodyEl.dataset.eventId = String(u.event_id);
+                    updateBudget(u);
+                } catch (_) {}
             } else if (evType === 'error') {
                 let txt = data; try { txt = JSON.parse(data).text; } catch (_) {}
-                appendAction('<span class="status-tag stop">' + T.statusErr + '</span> ' + escapeHtml(txt), 'error', wrapEl); showStatus(escapeHtml(txt), 'error');
+                appendAction('<span class="status-tag stop">' + T.statusErr + '</span> ' + escapeHtml(txt), 'error', wrapEl);
+                showStatus(escapeHtml(txt), 'error');
             } else if (evType === 'file_created') {
                 let path = data; try { path = JSON.parse(data); } catch (_) {}
                 appendFileDownload(path, wrapEl);
             }
         });
         clearTimeout(watchdog);
+        flushMarkdownRender(bodyEl);
         if (!bodyEl.innerHTML.trim()) {
             wrapEl.remove();
-            if (statusLine.className.indexOf('error') === -1)
+            if (statusLine.className.indexOf('error') === -1) {
                 appendAction('<span class="status-tag stop">' + T.statusErr + '</span> ' + T.errorNoAnswer, 'error', null);
+            }
         } else {
-            finalizeBody(bodyEl);  // highlight + copy button setelah stream selesai
+            finalizeBody(bodyEl);
         }
         if (statusLine.className.indexOf('error') === -1) hideStatus();
     } catch (err) {
         clearTimeout(watchdog);
-        appendAction('<span class="status-tag stop">' + T.statusErr + '</span> ' + T.errorDisconnected, 'error', wrapEl);
-        if (!bodyEl.innerHTML.trim()) wrapEl.remove();
+        if (err.name === 'AbortError') {
+            if (bodyEl.innerHTML.trim()) finalizeBody(bodyEl);
+            else wrapEl.remove();
+            appendAction('<span class="status-tag stop">' + T.statusHalt + '</span> ' + T.convoStopped, 'error', null);
+        } else {
+            appendAction('<span class="status-tag stop">' + T.statusErr + '</span> ' + T.errorDisconnected, 'error', wrapEl);
+            if (!bodyEl.innerHTML.trim()) wrapEl.remove();
+        }
         hideStatus();
     } finally {
-        // Sidebar riwayat (§ user report): sesi baru / judul yang baru selesai
-        // di-generate perlu muncul/terupdate — refresh terlepas sukses/gagal
-        // (server sudah mendaftarkan sesi di awal generate(), bahkan saat error).
+        activeSingle = null;
+        if (stopBtn) stopBtn.hidden = true;
+        sendBtn.hidden = false;
         document.dispatchEvent(new CustomEvent('openclawn:turn-complete'));
     }
 }
 
-// File yang berhasil ditulis agent (file_write/file_edit/dll.) → chip download
-// persisten di kolom chat, mirip appendAction tapi dengan link nyata ke
-// GET /workspace/download (dibatasi ke workspace root, lihat web/main.py).
-//
-// Audit produksi 2026-07-30: session_id disertakan agar backend resolve ke
-// workspace SESI ini (bukan lagi selalu workspace_root global — salah folder
-// untuk sesi berworkdir kustom) dan bisa menggerbangi kepemilikan per-user.
-// form.session_id.value sama untuk mode single maupun conversation (keduanya
-// mengirim field form yang sama ke /chat/stream dan /converse/stream).
 function appendFileDownload(path, beforeEl) {
     const url = '/workspace/download?path=' + encodeURIComponent(path) +
         '&session_id=' + encodeURIComponent(form.session_id.value);
@@ -500,12 +502,10 @@ function appendFileDownload(path, beforeEl) {
     appendAction(html, 'file', beforeEl);
 }
 
-// ── Mode CONVERSATION: banyak agent (endpoint /converse/stream) ───────────
+// ── Mode CONVERSATION: multi-agent (endpoint /converse/stream) ────────────
 async function runConversation(message, pattern) {
     userBubble(message);
     showStatus('<span class="status-tag route">' + T.statusStart + '</span> ' + T.statusStartingConvo);
-    // Kirim peserta (urutan = lead dulu untuk orchestrator, urutan pipeline untuk pipeline)
-    // + ronde (hanya dipakai backend untuk debate). Backend abaikan yang tak relevan.
     const body = new URLSearchParams({
         message, pattern,
         session_id: form.session_id.value,
@@ -517,7 +517,7 @@ async function runConversation(message, pattern) {
 
     const controller = new AbortController();
     activeConvo = controller;
-    stopBtn.hidden = false;
+    if (stopBtn) stopBtn.hidden = false;
     sendBtn.hidden = true;
 
     let currentBody = null, currentWrap = null, currentRaw = '';
@@ -527,7 +527,8 @@ async function runConversation(message, pattern) {
         await readSSE(resp, (evType, data) => {
             let d = {}; try { d = JSON.parse(data); } catch (_) {}
             if (evType === 'turn') {
-                finalizeBody(currentBody);  // tuntaskan giliran sebelumnya sebelum buka bubble baru
+                flushMarkdownRender(currentBody);
+                finalizeBody(currentBody);
                 currentBody = newAssistantBubble(d.role);
                 currentWrap = currentBody.parentElement;
                 currentRaw = '';
@@ -537,8 +538,9 @@ async function runConversation(message, pattern) {
                 appendThinking(currentBody, d.text || '');
             } else if (evType === 'token') {
                 if (!currentBody) { currentBody = newAssistantBubble(d.role); currentWrap = currentBody.parentElement; }
-                if (!currentRaw) collapseThinking(currentBody);   // jawaban final mulai
-                currentRaw += (d.text || ''); currentBody.innerHTML = renderMarkdown(currentRaw);
+                if (!currentRaw) collapseThinking(currentBody);
+                currentRaw += (d.text || '');
+                scheduleMarkdownRender(currentBody, currentRaw);
             } else if (evType === 'status') {
                 handleStatus(d, currentWrap);
             } else if (evType === 'conversation_end') {
@@ -549,7 +551,7 @@ async function runConversation(message, pattern) {
                 };
                 const [cls, label] = map[d.reason] || ['', fillT(T.convoDoneGeneric, d.reason)];
                 appendAction('<span class="status-tag ' + cls + '">' + label + '</span>' + usageSummary(d.usage), d.reason === 'stopped' ? 'error' : '', null);
-                updateBudget(d.usage);  // peak context window lintas-giliran
+                updateBudget(d.usage);
             } else if (evType === 'error') {
                 appendAction('<span class="status-tag stop">' + T.statusErr + '</span> ' + escapeHtml(d.text || data), 'error', null);
             } else if (evType === 'file_created') {
@@ -557,6 +559,7 @@ async function runConversation(message, pattern) {
             }
             smartScroll();
         });
+        flushMarkdownRender(currentBody);
         hideStatus();
     } catch (err) {
         if (err.name === 'AbortError') {
@@ -566,14 +569,13 @@ async function runConversation(message, pattern) {
         }
         hideStatus();
     } finally {
-        finalizeBody(currentBody);  // tuntaskan giliran terakhir (sukses/abort/error)
+        finalizeBody(currentBody);
         activeConvo = null;
-        stopBtn.hidden = true;
+        if (stopBtn) stopBtn.hidden = true;
         sendBtn.hidden = false;
     }
 }
 
-// Parser SSE bersama: panggil onFrame(evType, data) per frame; berhenti di 'done'.
 async function readSSE(resp, onFrame) {
     const reader = resp.body.getReader();
     const decoder = new TextDecoder();
@@ -586,9 +588,6 @@ async function readSSE(resp, onFrame) {
         while ((idx = buffer.indexOf('\n\n')) !== -1) {
             const frame = buffer.slice(0, idx);
             buffer = buffer.slice(idx + 2);
-            // Frame komentar SSE (`: ping` heartbeat server) — bukan event data.
-            // Teruskan sebagai 'ping' agar caller me-reset watchdog (koneksi hidup),
-            // tanpa dianggap token/status. Lihat _with_heartbeat di web/main.py.
             if (frame.startsWith(':')) { onFrame('ping', ''); continue; }
             let evType = 'message', data = '';
             for (const line of frame.split('\n')) {
@@ -605,8 +604,6 @@ async function sendMessage() {
     const message = textarea.value.trim();
     if (!message) return;
 
-    // ANSWER: agent sedang menunggu jawaban ask_user → kirim ke /answer.
-    // Stream yang berjalan akan lanjut sendiri begitu Future di-resolve.
     if (awaitingAnswer) {
         if (emptyState) emptyState.remove();
         textarea.value = ''; autoGrow();
@@ -618,7 +615,6 @@ async function sendMessage() {
         return;
     }
 
-    // INTERJECT: bila percakapan sedang aktif, sela alih-alih memulai baru.
     if (activeConvo) {
         if (emptyState) emptyState.remove();
         textarea.value = ''; autoGrow();
@@ -630,8 +626,6 @@ async function sendMessage() {
     }
 
     const mode = modeSelect.value;
-
-    // Validasi peserta untuk mode percakapan (pesan belum dikonsumsi bila gagal).
     if (mode !== 'single') {
         const n = activeRoles().length;
         if (mode === 'debate' && n < 2) {
@@ -661,47 +655,50 @@ async function sendMessage() {
     }
 }
 
-// STOP: batalkan stream (memicu is_disconnected) + endpoint cadangan.
-stopBtn.addEventListener('click', function() {
-    if (activeConvo) {
-        const body = new URLSearchParams({ session_id: form.session_id.value });
-        fetch('/converse/stop', { method: 'POST', body }).catch(() => {});
-        activeConvo.abort();
-    }
-});
+if (stopBtn) {
+    stopBtn.addEventListener('click', function () {
+        if (activeConvo) {
+            const body = new URLSearchParams({ session_id: form.session_id.value });
+            fetch('/converse/stop', { method: 'POST', body }).catch(() => {});
+            activeConvo.abort();
+        } else if (activeSingle) {
+            activeSingle.abort();
+        }
+    });
+}
 
-form.addEventListener('submit', function(e) {
+form.addEventListener('submit', function (e) {
     e.preventDefault();
     sendMessage();
 });
 
-// Enter mengirim; Shift+Enter untuk baris baru.
-textarea.addEventListener('keydown', function(e) {
+textarea.addEventListener('keydown', function (e) {
     if (e.key === 'Enter' && !e.shiftKey) {
         e.preventDefault();
         sendMessage();
     }
 });
 
-// Klik chip saran → isi composer & kirim.
-document.querySelectorAll('.suggest button').forEach(function(b) {
-    b.addEventListener('click', function() {
+document.querySelectorAll('.suggest button').forEach(function (b) {
+    b.addEventListener('click', function () {
         textarea.value = b.dataset.q;
         autoGrow();
         sendMessage();
     });
 });
 
-// ── Sidebar toggle ────────────────────────────────────────────────────
+// Null-safe legacy sidebar-toggle guard (drawer handled by ui.js).
 const sidebarToggle = document.getElementById('sidebar-toggle');
-sidebarToggle.addEventListener('click', function() {
-    document.body.classList.toggle('sidebar-collapsed');
-    sidebarToggle.textContent = document.body.classList.contains('sidebar-collapsed') ? '▶' : '☰';
-});
+if (sidebarToggle) {
+    sidebarToggle.addEventListener('click', function () {
+        document.body.classList.toggle('sidebar-collapsed');
+        sidebarToggle.textContent = document.body.classList.contains('sidebar-collapsed') ? '▶' : '☰';
+    });
+}
 
-// ── Smart auto-scroll ─────────────────────────────────────────────────
+// ── Smart auto-scroll ────────────────────────────────────────────────────
 let userScrolledUp = false;
-chatBox.parentElement.addEventListener('scroll', function() {
+chatBox.parentElement.addEventListener('scroll', function () {
     const s = chatBox.parentElement;
     userScrolledUp = s.scrollTop + s.clientHeight < s.scrollHeight - 60;
 });
@@ -711,21 +708,22 @@ function smartScroll() {
     }
 }
 
-// ── Copy button untuk code blocks ─────────────────────────────────────
+// ── Copy buttons for code blocks & assistant responses ───────────────────
 function injectCopyButtons(el) {
-    el.querySelectorAll('pre').forEach(function(pre) {
+    el.querySelectorAll('pre').forEach(function (pre) {
         if (pre.parentElement.classList.contains('code-block-wrap')) return;
         const wrap = document.createElement('div');
         wrap.className = 'code-block-wrap';
         const btn = document.createElement('button');
+        btn.type = 'button';
         btn.className = 'copy-btn';
         btn.textContent = T.copyLabel;
-        btn.addEventListener('click', function() {
+        btn.addEventListener('click', function () {
             const code = pre.textContent || '';
-            navigator.clipboard.writeText(code).then(function() {
+            navigator.clipboard.writeText(code).then(function () {
                 btn.textContent = T.copiedLabel; btn.classList.add('copied');
-                setTimeout(function() { btn.textContent = T.copyLabel; btn.classList.remove('copied'); }, 1800);
-            }).catch(function() {
+                setTimeout(function () { btn.textContent = T.copyLabel; btn.classList.remove('copied'); }, 1800);
+            }).catch(function () {
                 btn.textContent = T.copyFailed;
             });
         });
@@ -735,13 +733,140 @@ function injectCopyButtons(el) {
     });
 }
 
-// ── Tool call cards ───────────────────────────────────────────────────
+function finalizeBody(bodyEl) {
+    if (!bodyEl) return;
+    injectCopyButtons(bodyEl);
+    if (typeof hljs !== 'undefined') {
+        bodyEl.querySelectorAll('pre code').forEach(function (b) {
+            try { hljs.highlightElement(b); } catch (_) {}
+        });
+    }
+    const wrap = bodyEl.parentElement;
+    if (wrap && bodyEl.textContent.trim() && !wrap.querySelector('.msg-actions')) {
+        const actions = document.createElement('div');
+        actions.className = 'msg-actions';
+        const copyBtn = document.createElement('button');
+        copyBtn.type = 'button';
+        copyBtn.className = 'msg-copy-btn';
+        copyBtn.textContent = T.copyResponse || T.copyLabel;
+        copyBtn.addEventListener('click', function () {
+            const text = bodyEl.dataset.raw || bodyEl.innerText || '';
+            navigator.clipboard.writeText(text).then(function () {
+                copyBtn.textContent = T.copiedLabel;
+                copyBtn.classList.add('copied');
+                setTimeout(function () {
+                    copyBtn.textContent = T.copyResponse || T.copyLabel;
+                    copyBtn.classList.remove('copied');
+                }, 1800);
+            }).catch(function () {
+                copyBtn.textContent = T.copyFailed;
+            });
+        });
+        actions.appendChild(copyBtn);
+
+        const eventId = bodyEl.dataset.eventId;
+        if (eventId) {
+            const evBtn = document.createElement('button');
+            evBtn.type = 'button';
+            evBtn.className = 'msg-evidence-btn';
+            evBtn.textContent = T.evidenceLabel || 'Evidence';
+            evBtn.setAttribute('aria-expanded', 'false');
+
+            const drawer = document.createElement('div');
+            drawer.className = 'evidence-drawer';
+            drawer.hidden = true;
+            let loaded = false;
+
+            evBtn.addEventListener('click', async function () {
+                const opening = drawer.hidden;
+                drawer.hidden = !opening;
+                evBtn.setAttribute('aria-expanded', opening ? 'true' : 'false');
+                if (!opening || loaded) return;
+                drawer.innerHTML = '<div class="muted">' + escapeHtml(T.evidenceLoading || 'Loading evidence…') + '</div>';
+                try {
+                    const r = await fetch('/evidence/' + encodeURIComponent(eventId));
+                    if (!r.ok) throw new Error('HTTP ' + r.status);
+                    const data = await r.json();
+                    const ev = data.evidence;
+                    if (!ev) {
+                        drawer.innerHTML = '<div class="muted">' + escapeHtml(T.evidenceEmpty || 'No evidence recorded for this turn.') + '</div>';
+                    } else {
+                        const pol = ev.policy || {};
+                        const gr = ev.guardrail || {};
+                        const mem = Array.isArray(ev.memory) ? ev.memory : [];
+                        const modelStr = [pol.provider, pol.model].filter(Boolean).join(':') || '—';
+                        const skillsStr = mem.length ? mem.join(', ') : '—';
+                        const grStr = (gr.status || 'clean') + (gr.detail ? ' (' + gr.detail + ')' : '');
+                        drawer.innerHTML =
+                            '<div class="ev-grid">' +
+                            '<div class="ev-row"><span class="ev-k">' + escapeHtml(T.evidenceModel || 'Model') + '</span><span class="ev-v"><code>' + escapeHtml(modelStr) + '</code></span></div>' +
+                            '<div class="ev-row"><span class="ev-k">' + escapeHtml(T.evidenceComplexity || 'Complexity') + '</span><span class="ev-v">' + escapeHtml(pol.complexity || '—') + '</span></div>' +
+                            '<div class="ev-row"><span class="ev-k">' + escapeHtml(T.evidenceReason || 'Reason') + '</span><span class="ev-v">' + escapeHtml(pol.reason || '—') + '</span></div>' +
+                            '<div class="ev-row"><span class="ev-k">' + escapeHtml(T.evidenceSkills || 'Skills') + '</span><span class="ev-v">' + escapeHtml(skillsStr) + '</span></div>' +
+                            '<div class="ev-row"><span class="ev-k">' + escapeHtml(T.evidenceGuardrail || 'Guardrail') + '</span><span class="ev-v">' + escapeHtml(grStr) + '</span></div>' +
+                            '</div>';
+                    }
+                    loaded = true;
+                } catch (err) {
+                    drawer.innerHTML = '<div class="ev-err">' + escapeHtml((T.evidenceError || 'Failed to load evidence') + ': ' + err.message) + '</div>';
+                }
+            });
+            actions.appendChild(evBtn);
+
+            const rateWrap = document.createElement('div');
+            rateWrap.className = 'msg-rating';
+            rateWrap.setAttribute('aria-label', T.rateLabel || 'Rate response');
+            const starBtns = [];
+            for (let n = 1; n <= 5; n++) {
+                const sb = document.createElement('button');
+                sb.type = 'button';
+                sb.className = 'star-btn';
+                sb.textContent = '★';
+                sb.title = n + '/5';
+                sb.setAttribute('aria-label', n + '/5');
+                sb.addEventListener('click', async function () {
+                    const fd = new FormData();
+                    fd.append('rating', String(n));
+                    if (window.OPENCLAWN_DATA && window.OPENCLAWN_DATA.CSRF_TOKEN) {
+                        fd.append('csrf_token', window.OPENCLAWN_DATA.CSRF_TOKEN);
+                    }
+                    starBtns.forEach(function (b) { b.disabled = true; });
+                    try {
+                        const r = await fetch('/feedback/' + encodeURIComponent(eventId), {
+                            method: 'POST',
+                            body: fd,
+                        });
+                        if (!r.ok) throw new Error('HTTP ' + r.status);
+                        starBtns.forEach(function (b, idx) {
+                            b.classList.toggle('is-selected', idx < n);
+                        });
+                        if (typeof toast === 'function') {
+                            toast(T.rateSaved || 'Rating saved', 'success');
+                        }
+                    } catch (_) {
+                        if (typeof toast === 'function') {
+                            toast(T.rateFailed || 'Failed to save rating', 'error');
+                        }
+                    } finally {
+                        starBtns.forEach(function (b) { b.disabled = false; });
+                    }
+                });
+                starBtns.push(sb);
+                rateWrap.appendChild(sb);
+            }
+            actions.appendChild(rateWrap);
+            wrap.appendChild(actions);
+            wrap.appendChild(drawer);
+            return;
+        }
+        wrap.appendChild(actions);
+    }
+}
+
+// ── Tool call & approval cards ───────────────────────────────────────────
 function appendToolCard(name, input, status, beforeEl) {
     const card = document.createElement('div');
     card.className = 'tool-card';
-    // Input sebagai JSON string pendek. Tool tanpa argumen berarti (mis. list_dir
-    // pada direktori saat ini) berujung {} — tampilkan bar kosong itu tak bermakna
-    // bagi user, jadi baris .tc-body disembunyikan sepenuhnya kalau input kosong.
     let inputStr = '';
     const hasInput = input && typeof input === 'object' && Object.keys(input).length > 0;
     if (hasInput) {
@@ -752,7 +877,7 @@ function appendToolCard(name, input, status, beforeEl) {
         '<div class="tc-head">' +
         '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="2" width="4" height="4" rx="1"/><rect x="10" y="2" width="4" height="4" rx="1"/><path d="M4 6v3h2v4h4V9h2V6"/></svg>' +
         '<span class="tc-name">' + escapeHtml(name) + '</span>' +
-        (status ? '<span class="tc-approval ' + status + '">' + status + '</span>' : '') +
+        (status ? '<span class="tc-approval ' + escapeHtml(status) + '">' + escapeHtml(status) + '</span>' : '') +
         '</div>' +
         (hasInput ? '<div class="tc-body">' + escapeHtml(inputStr) + '</div>' : '');
     const { parent, before } = _turnInsertionPoint(beforeEl);
@@ -761,25 +886,10 @@ function appendToolCard(name, input, status, beforeEl) {
     return card;
 }
 
-// Kartu approval interaktif: tool butuh persetujuan manusia SEDANG menunggu
-// (ApprovalGate.request() blocking di backend). Dulu tak ada UI untuk ini sama
-// sekali — semua tool butuh-approval (file_write/shell_run/code_run/dll.) selalu
-// timeout setelah approval_timeout_sec karena user tak py cara approve. Tombol
-// di sini kirim POST /approve; begitu di-resolve, stream yang sedang menunggu
-// otomatis lanjut (Future di backend ter-resolve).
-// Audit 2026-09-26: `preview` = input tool UTUH (JSON, dibatasi backend 4000
-// char) — ditampilkan menggantikan chip ringkas. Sebelumnya kartu hanya memuat
-// 57 char TERAKHIR satu parameter (code_run: awal kode tak terlihat) atau
-// sekadar nama tool (http_request/db_query/apply_patch/MCP) — approval tanpa
-// melihat isinya bukan kontrol HITL. Tetap di-escape (teks, bukan HTML).
 function appendApprovalCard(detail, approvalId, beforeEl, preview) {
     const card = document.createElement('div');
     card.className = 'tool-card approval-pending';
     card.dataset.approvalId = approvalId;
-    // `detail` datang dari backend sebagai preview "tool_name(param)" (mis.
-    // "file_write(hello.go)" / "shell_run(go build)"). Pisahkan agar user melihat
-    // JELAS apa yang disetujui: nama tool tebal + parameter di baris tersendiri
-    // (dulu: hanya string mentah "tool(param)" di posisi nama — sulit dibaca cepat).
     const m = /^([\w.]+)\((.*)\)$/s.exec(detail || '');
     const toolName = m ? m[1] : (detail || '');
     const param = m ? m[2] : '';
@@ -787,14 +897,14 @@ function appendApprovalCard(detail, approvalId, beforeEl, preview) {
         '<div class="tc-head">' +
         '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2"><path d="M8 1.5l6 3v4c0 3.5-2.5 5.5-6 6.5-3.5-1-6-3-6-6.5v-4l6-3z"/><path d="M6 8l1.5 1.5L10.5 6"/></svg>' +
         '<span class="tc-name">' + escapeHtml(toolName) + '</span>' +
-        '<span class="tc-approval">' + T.statusApproval + '</span>' +
+        '<span class="tc-approval">' + escapeHtml(T.statusApproval) + '</span>' +
         '</div>' +
         (preview
             ? '<pre class="tc-body approval-preview">' + escapeHtml(preview) + '</pre>'
             : (param ? '<div class="tc-body approval-param">' + escapeHtml(param) + '</div>' : '')) +
         '<div class="tc-approval-actions">' +
-        '<button type="button" class="btn-approve" data-decision="approve">' + T.approve + '</button>' +
-        '<button type="button" class="btn-reject" data-decision="reject">' + T.reject + '</button>' +
+        '<button type="button" class="btn-approve" data-decision="approve">' + escapeHtml(T.approve) + '</button>' +
+        '<button type="button" class="btn-reject" data-decision="reject">' + escapeHtml(T.reject) + '</button>' +
         '</div>';
     const { parent, before } = _turnInsertionPoint(beforeEl);
     parent.insertBefore(card, before);
@@ -802,19 +912,21 @@ function appendApprovalCard(detail, approvalId, beforeEl, preview) {
 
     card.querySelectorAll('button[data-decision]').forEach(function (btn) {
         btn.addEventListener('click', async function () {
+            const decision = btn.dataset.decision;
             card.querySelectorAll('button').forEach(function (b) { b.disabled = true; });
             try {
                 const resp = await fetch('/approve', {
                     method: 'POST',
-                    body: new URLSearchParams({ approval_id: approvalId, decision: btn.dataset.decision }),
+                    body: new URLSearchParams({ approval_id: approvalId, decision }),
                 });
                 const data = await resp.json();
                 if (data.ok) {
                     card.classList.remove('approval-pending');
-                    card.classList.add('approval-' + btn.dataset.decision + 'd');
+                    card.classList.add(decision === 'approve' ? 'approval-approved' : 'approval-rejected');
                     card.querySelector('.tc-approval-actions').innerHTML =
-                        '<span class="tc-approval ' + (btn.dataset.decision === 'approve' ? 'approved' : 'rejected') + '">' +
-                        (btn.dataset.decision === 'approve' ? T.approved : T.rejected) + '</span>';
+                        '<span class="tc-approval ' + (decision === 'approve' ? 'approved' : 'rejected') + '">' +
+                        escapeHtml(decision === 'approve' ? T.approved : T.rejected) + '</span>';
+                    loadPendingApprovals();
                 } else {
                     toast(T.approvalFailed, 'error');
                     card.querySelectorAll('button').forEach(function (b) { b.disabled = false; });
@@ -828,7 +940,68 @@ function appendApprovalCard(detail, approvalId, beforeEl, preview) {
     return card;
 }
 
-// ── Toast notifications ────────────────────────────────────────────────
+// ── Pending / orphan approvals banner (GET /approvals) ───────────────────
+async function loadPendingApprovals() {
+    if (!pendingBar || !pendingList) return;
+    try {
+        const resp = await fetch('/approvals');
+        if (!resp.ok) return;
+        const data = await resp.json();
+        const items = data.pending || [];
+        pendingList.innerHTML = '';
+        if (!items.length) {
+            pendingBar.hidden = true;
+            return;
+        }
+        if (pendingCount) pendingCount.textContent = String(items.length);
+        items.forEach(function (item) {
+            const row = document.createElement('div');
+            row.className = 'pending-approval-item';
+            let inputPreview = '';
+            try { inputPreview = JSON.stringify(item.tool_input || {}); } catch (_) {}
+            row.innerHTML =
+                '<div class="pending-approval-meta">' +
+                '<code>' + escapeHtml(item.tool_name) + '</code>' +
+                (item.orphan ? '<span class="tag status-draft">' + escapeHtml(T.pendingOrphan || 'After restart') + '</span>' : '') +
+                '<span class="pending-approval-preview" title="' + escapeHtml(inputPreview) + '">' + escapeHtml(inputPreview) + '</span>' +
+                '</div>' +
+                '<div class="pending-approval-btns">' +
+                '<button type="button" class="btn-approve btn-sm" data-decision="approve">' + escapeHtml(T.approve) + '</button>' +
+                '<button type="button" class="btn-reject btn-sm" data-decision="reject">' + escapeHtml(T.reject) + '</button>' +
+                '</div>';
+            row.querySelectorAll('button[data-decision]').forEach(function (btn) {
+                btn.addEventListener('click', async function () {
+                    const decision = btn.dataset.decision;
+                    row.querySelectorAll('button').forEach(function (b) { b.disabled = true; });
+                    try {
+                        const r = await fetch('/approve', {
+                            method: 'POST',
+                            body: new URLSearchParams({ approval_id: item.approval_id, decision }),
+                        });
+                        const res = await r.json();
+                        if (res.ok) {
+                            toast(decision === 'approve' ? T.approved : T.rejected, 'success');
+                            row.remove();
+                            const remaining = pendingList.children.length;
+                            if (pendingCount) pendingCount.textContent = String(remaining);
+                            if (!remaining) pendingBar.hidden = true;
+                        } else {
+                            toast(res.error || T.approvalFailed, 'error');
+                            row.querySelectorAll('button').forEach(function (b) { b.disabled = false; });
+                        }
+                    } catch (_) {
+                        toast(T.approvalFailed, 'error');
+                        row.querySelectorAll('button').forEach(function (b) { b.disabled = false; });
+                    }
+                });
+            });
+            pendingList.appendChild(row);
+        });
+        pendingBar.hidden = false;
+    } catch (_) { /* optional banner — never disrupt chat */ }
+}
+
+// ── Toast notifications ──────────────────────────────────────────────────
 let toastContainer = document.getElementById('toast-container');
 if (!toastContainer) {
     toastContainer = document.createElement('div');
@@ -841,49 +1014,47 @@ function toast(msg, kind) {
     el.className = 'toast ' + (kind || '');
     el.textContent = msg;
     toastContainer.appendChild(el);
-    setTimeout(function() {
+    setTimeout(function () {
         el.classList.add('removing');
-        setTimeout(function() { el.remove(); }, 200);
+        setTimeout(function () { el.remove(); }, 200);
     }, 2800);
 }
 
-// ── Keyboard shortcuts ─────────────────────────────────────────────────
-document.addEventListener('keydown', function(e) {
-    if (e.target.tagName === 'TEXTAREA' || e.target.tagName === 'INPUT') return;
-    // Ctrl+K: fokus composer
-    if (e.ctrlKey && e.key === 'k') { e.preventDefault(); textarea.focus(); }
-    // Escape: blur composer
-    if (e.key === 'Escape') { textarea.blur(); }
+// ── Keyboard shortcuts ───────────────────────────────────────────────────
+document.addEventListener('keydown', function (e) {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        textarea.focus();
+        return;
+    }
+    if (e.key === 'Escape' && document.activeElement === textarea) {
+        textarea.blur();
+    }
 });
 
-// ── Drag & drop file ke composer ───────────────────────────────────────
-// Browser File tidak punya .path (itu API Electron); baca ISI file via
-// FileReader lalu sisipkan ke composer. Tidak auto-send: user meninjau
-// dulu (file besar/biner di-tolak dengan pesan jelas).
-const DROP_MAX_BYTES = 256 * 1024;  // 256 KiB — cukup untuk teks, cegah blow-up context
+// ── Drag & drop text file into composer ──────────────────────────────────
+const DROP_MAX_BYTES = 256 * 1024;
 const dropIndicator = document.createElement('div');
 dropIndicator.className = 'drop-indicator';
-dropIndicator.innerHTML = '<div>📂 ' + T.dropHint + '</div>';
+dropIndicator.innerHTML = '<div>' + escapeHtml(T.dropHint) + '</div>';
 document.body.appendChild(dropIndicator);
 
-// preventDefault HANYA saat seret membawa file — biarkan drag teks biasa
-// ke textarea bekerja normal.
 function dragHasFiles(e) {
     const t = e.dataTransfer;
     return t && t.types && Array.prototype.indexOf.call(t.types, 'Files') !== -1;
 }
 let dragCounter = 0;
-document.addEventListener('dragenter', function(e) {
+document.addEventListener('dragenter', function (e) {
     if (!dragHasFiles(e)) return;
     e.preventDefault(); dragCounter++; dropIndicator.classList.add('show');
 });
-document.addEventListener('dragleave', function(e) {
+document.addEventListener('dragleave', function (e) {
     if (!dragHasFiles(e)) return;
     e.preventDefault(); dragCounter--;
     if (dragCounter <= 0) { dragCounter = 0; dropIndicator.classList.remove('show'); }
 });
-document.addEventListener('dragover', function(e) { if (dragHasFiles(e)) e.preventDefault(); });
-document.addEventListener('drop', function(e) {
+document.addEventListener('dragover', function (e) { if (dragHasFiles(e)) e.preventDefault(); });
+document.addEventListener('drop', function (e) {
     if (!dragHasFiles(e)) return;
     e.preventDefault();
     dragCounter = 0;
@@ -895,7 +1066,7 @@ document.addEventListener('drop', function(e) {
         return;
     }
     const reader = new FileReader();
-    reader.onload = function() {
+    reader.onload = function () {
         const content = String(reader.result || '');
         const sep = textarea.value.trim() ? '\n\n' : '';
         textarea.value += sep + T.fileContentLabel + ' `' + file.name + '`:\n\n```\n' + content + '\n```\n';
@@ -903,69 +1074,21 @@ document.addEventListener('drop', function(e) {
         textarea.focus();
         toast(fillT(T.fileInserted, file.name), 'success');
     };
-    reader.onerror = function() { toast(T.fileReadFailed, 'error'); };
+    reader.onerror = function () { toast(T.fileReadFailed, 'error'); };
     reader.readAsText(file);
 });
 
-// ── Syntax highlight + copy button: dijalankan SEKALI setelah giliran
-// selesai stream (bukan tiap token). MutationObserver per-mutasi dibuang
-// karena streaming me-rewrite innerHTML berulang — observer tak terpicu
-// (node msg-body tak baru) dan boros saat subtree dipantau penuh.
-function finalizeBody(bodyEl) {
-    if (!bodyEl) return;
-    injectCopyButtons(bodyEl);
-    if (typeof hljs !== 'undefined') {
-        bodyEl.querySelectorAll('pre code').forEach(function(b) {
-            try { hljs.highlightElement(b); } catch (_) {}
-        });
-    }
-    // Maskot cheer: HANYA saat bubble benar-benar berisi jawaban (bukan
-    // dipanggil pada path abort/error dengan body kosong/sebagian). Murni
-    // dekoratif — tidak pernah dipakai sebagai penanda status di tempat lain.
-    if (bodyEl.textContent.trim()) {
-        const cheer = document.createElement('img');
-        cheer.src = '/static/logo.png'; cheer.alt = ''; cheer.className = 'mascot-cheer';
-        bodyEl.appendChild(cheer);
-    }
-}
-
-// ── Riwayat chat (§ user report: chat selalu ke-reset, tak ada cara buka chat
-// baru/lanjutkan/hapus riwayat) ─────────────────────────────────────────────
-//
-// Akar masalah lama: session_id di-generate ULANG (uuid server) tiap halaman
-// di-load — tak pernah disimpan di browser, jadi refresh selalu terasa seperti
-// chat baru walau transkrip (session_turns) sudah tersimpan di DB. Perbaikan:
-// simpan session_id AKTIF di localStorage, kirim balik lewat hidden field yang
-// sudah ada (form.session_id) — tak perlu ubah endpoint /chat/stream sama sekali.
-const LS_SESSION_KEY = 'openclawn_active_session';
+// ── Chat history & per-role active session persistence ───────────────────
+const LS_SESSION_KEY = 'openclawn_active_session_' + SINGLE_ROLE;
 const historyListEl = document.getElementById('chat-history-list');
 const newChatBtn = document.getElementById('new-chat-btn');
 
 function currentSessionId() { return form.session_id.value; }
 function setSessionId(id) {
     form.session_id.value = id;
-    try { localStorage.setItem(LS_SESSION_KEY, id); } catch (_) { /* privasi/incognito: no-op */ }
+    try { localStorage.setItem(LS_SESSION_KEY, id); } catch (_) { /* incognito: no-op */ }
 }
 
-// Saat halaman dimuat: pakai session_id tersimpan (bila ada) alih-alih yang
-// di-generate server di setiap render — inilah yang membuat refresh TIDAK lagi
-// memulai sesi baru. localStorage bisa gagal (privasi/incognito) → fail-safe
-// ke uuid server (perilaku lama, sesi baru tiap load, bukan crash).
-(function restoreActiveSession() {
-    try {
-        const saved = localStorage.getItem(LS_SESSION_KEY);
-        if (saved) form.session_id.value = saved;
-        else localStorage.setItem(LS_SESSION_KEY, form.session_id.value);
-    } catch (_) { /* no-op, pakai uuid server apa adanya */ }
-})();
-
-// "Chat baru": session_id baru (client-side, cukup unik untuk tujuan ini —
-// server hanya butuh string unik per sesi, tak perlu UUID kripto) DISIMPAN ke
-// localStorage lalu halaman di-reload. Reload (bukan bersih-bersih DOM manual)
-// dipilih sengaja: state UI lain (mode select, convo config, empty-state
-// bawaan template) ikut ter-reset bersih & konsisten, bukan direkonstruksi
-// manual di JS yang rawan meleset dari markup server. restoreActiveSession()
-// di awal file otomatis memakai session_id baru ini setelah reload.
 function generateClientSessionId() {
     return 'sess-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
 }
@@ -975,24 +1098,37 @@ function startNewChat() {
 }
 if (newChatBtn) newChatBtn.addEventListener('click', startNewChat);
 
-// Muat transkrip sesi lama dari riwayat → render ulang bubble user/assistant,
-// lalu jadikan sesi itu aktif (pesan baru berikutnya melanjutkan sesi ini).
-async function loadChatSession(sessionId) {
-    let data;
+async function loadChatSession(sessionId, opts) {
+    const silent = !!(opts && opts.silent);
+    const turnRole = (opts && opts.role) || SINGLE_ROLE;
+    let resp, data;
     try {
-        const resp = await fetch('/chat-sessions/' + encodeURIComponent(sessionId) + '/turns');
+        resp = await fetch('/chat-sessions/' + encodeURIComponent(sessionId) + '/turns');
+        if (!resp.ok) throw new Error('HTTP ' + resp.status);
         data = await resp.json();
     } catch (_) {
-        toast(T.errorDisconnected, 'error');
-        return;
+        if (silent) {
+            setSessionId(generateClientSessionId());
+        } else {
+            toast(T.errorDisconnected, 'error');
+        }
+        return false;
     }
-    if (emptyState) emptyState.remove();
-    chatBox.querySelectorAll('.msg, .action, .tool-card').forEach(function(el) { el.remove(); });
-    (data.turns || []).forEach(function(turn) {
+    const turns = data.turns || [];
+    if (!turns.length) {
+        if (silent) return false;
+        setSessionId(sessionId);
+        highlightActiveHistoryItem();
+        return true;
+    }
+    if (emptyState && emptyState.parentElement) emptyState.remove();
+    chatBox.querySelectorAll('.msg, .action, .tool-card').forEach(function (el) { el.remove(); });
+    turns.forEach(function (turn) {
         if (turn.role === 'user') {
             userBubble(turn.content);
         } else {
-            const body = newAssistantBubble('');
+            const body = newAssistantBubble(turnRole);
+            body.dataset.raw = turn.content || '';
             body.innerHTML = renderMarkdown(turn.content || '');
             finalizeBody(body);
         }
@@ -1000,12 +1136,17 @@ async function loadChatSession(sessionId) {
     setSessionId(sessionId);
     highlightActiveHistoryItem();
     smartScroll();
+    return true;
 }
 
 async function deleteChatSession(sessionId, itemEl) {
     if (!confirm(T.historyDeleteConfirm)) return;
     try {
-        const resp = await fetch('/chat-sessions/' + encodeURIComponent(sessionId), { method: 'DELETE' });
+        const resp = await fetch('/chat-sessions/' + encodeURIComponent(sessionId), {
+            method: 'DELETE',
+            headers: CSRF_TOKEN ? { 'X-CSRF-Token': CSRF_TOKEN } : {},
+        });
+        if (!resp.ok) throw new Error('HTTP ' + resp.status);
         const data = await resp.json();
         if (!data.ok) throw new Error('delete failed');
     } catch (_) {
@@ -1013,14 +1154,13 @@ async function deleteChatSession(sessionId, itemEl) {
         return;
     }
     if (itemEl) itemEl.remove();
-    // Sesi aktif dihapus → mulai chat baru (tak ada transkrip lagi untuk ditampilkan).
     if (sessionId === currentSessionId()) startNewChat();
 }
 
 function highlightActiveHistoryItem() {
     if (!historyListEl) return;
     const active = currentSessionId();
-    historyListEl.querySelectorAll('.history-item').forEach(function(el) {
+    historyListEl.querySelectorAll('.history-item').forEach(function (el) {
         el.classList.toggle('active', el.dataset.sessionId === active);
     });
 }
@@ -1028,12 +1168,9 @@ function highlightActiveHistoryItem() {
 const BUCKET_LABELS = { today: 'bucketToday', yesterday: 'bucketYesterday', '7d': 'bucket7d', '30d': 'bucket30d', older: 'bucketOlder' };
 const BUCKET_ORDER = ['today', 'yesterday', '7d', '30d', 'older'];
 
-// Render daftar riwayat: dikelompokkan GANDA (§ user request) — heading per
-// bucket WAKTU (urutan tetap), lalu di dalam tiap bucket dikelompokkan lagi
-// per ROLE (label kecil, bukan heading terpisah — biar tak terlalu berlapis).
 function renderChatHistory(sessions) {
     if (!historyListEl) return;
-    const render = function(list) {
+    const render = function (list) {
         historyListEl.innerHTML = '';
         if (!list.length) {
             const empty = document.createElement('div');
@@ -1043,30 +1180,32 @@ function renderChatHistory(sessions) {
             return;
         }
         const byBucket = {};
-        list.forEach(function(s) { (byBucket[s.bucket] = byBucket[s.bucket] || []).push(s); });
-        BUCKET_ORDER.forEach(function(bucket) {
+        list.forEach(function (s) { (byBucket[s.bucket] = byBucket[s.bucket] || []).push(s); });
+        BUCKET_ORDER.forEach(function (bucket) {
             const items = byBucket[bucket];
             if (!items || !items.length) return;
             const heading = document.createElement('div');
             heading.className = 'history-bucket-label';
             heading.textContent = T[BUCKET_LABELS[bucket]];
             historyListEl.appendChild(heading);
-            items.forEach(function(s) {
+            items.forEach(function (s) {
                 const item = document.createElement('div');
                 item.className = 'history-item' + (s.session_id === currentSessionId() ? ' active' : '');
                 item.dataset.sessionId = s.session_id;
+                item.classList.add('role-' + s.role);
+                const histColor = customRoleColor(s.role);
+                const histDotStyle = histColor ? ' style="background:' + histColor + ';"' : '';
                 item.innerHTML =
-                    '<span class="history-role-dot" title="' + escapeHtml(s.role.toUpperCase()) + '"></span>' +
+                    '<span class="history-role-dot"' + histDotStyle + ' title="' + escapeHtml(s.role.toUpperCase()) + '"></span>' +
                     '<span class="history-title">' + escapeHtml(s.title) + '</span>' +
-                    '<button type="button" class="history-delete" title="' + escapeHtml(T.historyDelete) + '">' +
+                    '<button type="button" class="history-delete" title="' + escapeHtml(T.historyDelete) + '" aria-label="' + escapeHtml(T.historyDelete) + '">' +
                     '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M3 4.5h10M6.5 4.5V3a1 1 0 011-1h1a1 1 0 011 1v1.5M4.5 4.5l.6 8.4a1 1 0 001 .9h3.8a1 1 0 001-.9l.6-8.4"/></svg>' +
                     '</button>';
-                item.classList.add('role-' + s.role);
-                item.addEventListener('click', function(e) {
+                item.addEventListener('click', function (e) {
                     if (e.target.closest('.history-delete')) return;
-                    loadChatSession(s.session_id);
+                    loadChatSession(s.session_id, { role: s.role });
                 });
-                item.querySelector('.history-delete').addEventListener('click', function(e) {
+                item.querySelector('.history-delete').addEventListener('click', function (e) {
                     e.stopPropagation();
                     deleteChatSession(s.session_id, item);
                 });
@@ -1075,11 +1214,27 @@ function renderChatHistory(sessions) {
         });
     };
     if (sessions) { render(sessions); return; }
-    fetch('/chat-sessions').then(function(r) { return r.json(); }).then(function(data) {
+    fetch('/chat-sessions').then(function (r) { return r.json(); }).then(function (data) {
         render(data.sessions || []);
-    }).catch(function() { /* sidebar riwayat opsional — kegagalan diam-diam, chat tetap jalan */ });
+    }).catch(function () { /* optional history sidebar */ });
 }
+
+// Restore active session for the current role and load its turns if present.
+(function restoreActiveSession() {
+    let saved = null;
+    try {
+        saved = localStorage.getItem(LS_SESSION_KEY);
+        if (!saved) localStorage.setItem(LS_SESSION_KEY, form.session_id.value);
+    } catch (_) { /* incognito: keep server uuid */ }
+    if (saved) {
+        form.session_id.value = saved;
+        loadChatSession(saved, { role: SINGLE_ROLE, silent: true });
+    }
+})();
+
 renderChatHistory();
-// Refresh daftar tiap kali turn selesai (judul baru/sesi baru muncul) — event
-// custom di-dispatch dari sendMessage/runSingle/runConversation setelah selesai.
-document.addEventListener('openclawn:turn-complete', function() { renderChatHistory(); });
+loadPendingApprovals();
+document.addEventListener('openclawn:turn-complete', function () {
+    renderChatHistory();
+    loadPendingApprovals();
+});

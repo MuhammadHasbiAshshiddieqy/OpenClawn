@@ -1,168 +1,161 @@
-/* ── App shell (sidebar + main) ─────────────────────────────────────────── */
+/* ── App shell (sidebar + topbar + main) ────────────────────────────────── */
 
 .app {
     display: grid;
     grid-template-columns: var(--sidebar-w) 1fr;
     height: 100vh;
     overflow: hidden;
+    position: relative;
 }
 
 .sidebar {
-    background: linear-gradient(180deg, var(--bg-2), var(--bg));
+    background: var(--bg-2);
     border-right: 1px solid var(--border);
     display: flex;
     flex-direction: column;
-    padding: 18px 14px;
-    gap: 22px;
+    padding: 12px 10px;
+    gap: 12px;
+    height: 100vh;
+    overflow-y: auto;
+    overflow-x: hidden;
+}
+
+.brand-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
 }
 
 .brand {
     display: flex;
     align-items: center;
-    gap: 11px;
+    gap: 10px;
     padding: 4px 6px;
+    text-decoration: none;
+    border-radius: var(--radius-sm);
 }
 .brand img {
-    width: 40px; height: 40px;
-    filter: drop-shadow(0 3px 8px rgba(124,58,237,.5));
+    width: 30px; height: 30px;
+    border-radius: 7px;
+    flex: none;
 }
 .brand .name {
-    font-weight: 800;
-    font-size: 1.18rem;
+    font-weight: 700;
+    font-size: 1.02rem;
     letter-spacing: -.02em;
+    line-height: 1.1;
 }
-.brand .name b { /* "CLAWN" diberi gradient cakar→ungu */
-    background: linear-gradient(110deg, var(--green) 0%, var(--purple-bright) 60%);
-    -webkit-background-clip: text; background-clip: text;
-    -webkit-text-fill-color: transparent;
-}
+.brand .name b { color: var(--accent); }
 .brand .tag {
-    font-size: .66rem;
+    background: none;
+    border: none;
+    padding: 0;
+    border-radius: 0;
+    display: block;
+    font-size: .62rem;
     color: var(--text-faint);
     letter-spacing: .14em;
     text-transform: uppercase;
+    margin-top: 2px;
 }
+
+.sidebar-close-btn {
+    display: none;
+    width: 32px; height: 32px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: transparent;
+    color: var(--text-dim);
+    cursor: pointer;
+    place-items: center;
+    flex: none;
+}
+.sidebar-close-btn svg { width: 16px; height: 16px; }
+.sidebar-close-btn:hover { color: var(--text); border-color: var(--border-2); background: var(--panel); }
 
 .side-label {
-    font-size: .68rem;
-    letter-spacing: .13em;
+    font-size: .64rem;
+    font-weight: 600;
+    letter-spacing: .12em;
     text-transform: uppercase;
     color: var(--text-faint);
-    padding: 0 8px 6px;
+    padding: 0 8px 5px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
 }
 
-/* Role switcher — "kartu badut" */
-.roles { display: flex; flex-direction: column; gap: 6px; }
+/* ── Single-agent role switcher ─────────────────────────────────────────── */
+.roles { display: flex; flex-direction: column; gap: 3px; }
 .role-link {
     display: flex; align-items: center; gap: 10px;
     text-decoration: none;
-    padding: 9px 11px;
+    padding: 7px 10px;
     border-radius: var(--radius-sm);
     color: var(--text-dim);
     border: 1px solid transparent;
-    transition: background .15s, color .15s, border-color .15s;
+    transition: background .14s, color .14s, border-color .14s;
 }
-.role-link:hover { background: var(--panel); color: var(--text); }
-.role-link.active {
-    background: var(--grad-brand);
-    color: #fff;
-    border-color: var(--purple-bright);
-    box-shadow: var(--glow-purple);
-}
+.role-link:hover { background: var(--surface-hover); color: var(--text); }
 .role-link .dot {
-    width: 8px; height: 8px; border-radius: 50%;
-    background: var(--green); flex: none;
-    box-shadow: 0 0 8px var(--green);
+    width: 8px; height: 8px; border-radius: 50%; flex: none;
+    background: var(--text-faint);
 }
-.role-link.active .dot { background: #fff; box-shadow: 0 0 8px #fff; }
-.role-link .meta { display: flex; flex-direction: column; line-height: 1.15; }
-.role-link .meta small { font-size: .68rem; opacity: .7; }
+.role-link.role-pm .dot       { background: var(--role-pm);       box-shadow: 0 0 8px rgba(167, 139, 250, .55); }
+.role-link.role-dev .dot      { background: var(--role-dev);      box-shadow: 0 0 8px rgba(52, 211, 153, .55); }
+.role-link.role-qa .dot       { background: var(--role-qa);       box-shadow: 0 0 8px rgba(251, 113, 133, .55); }
+.role-link.role-data .dot     { background: var(--role-data);     box-shadow: 0 0 8px rgba(45, 212, 191, .55); }
+.role-link.role-security .dot { background: var(--role-security); box-shadow: 0 0 8px rgba(251, 191, 36, .55); }
 
-/* Catatan kecil di header "Roles" — menegaskan ini khusus single-agent */
-.side-label .role-group-note {
-    font-size: .58rem; letter-spacing: .08em;
-    color: var(--text-faint); opacity: .7;
-    background: var(--panel-2); border: 1px solid var(--border);
-    padding: 1px 6px; border-radius: 999px; margin-left: 6px;
+.role-link.active {
+    background: var(--panel-2);
+    color: var(--text);
+    border-color: var(--border-2);
+    box-shadow: none;
 }
-
-/* Riwayat chat (§ user report: chat selalu ke-reset, tak ada cara buka chat
-   baru/lanjutkan/hapus riwayat). Ambil sisa ruang sidebar & scroll sendiri
-   (bukan seluruh sidebar) agar brand/nav-link tetap terlihat saat riwayat panjang.
-   `.spacer` (setelah nav-links) diredam saat halaman ini punya .history-group —
-   keduanya flex:1 akan berebut ruang sisa; .history-group yang harus menang. */
-.history-group {
-    flex: 1; min-height: 0;
-    display: flex; flex-direction: column;
-    overflow: hidden;
+.role-link.active .dot { box-shadow: none; }
+.sidebar-new-bot {
+    display: flex; align-items: center; justify-content: center; gap: 6px;
+    margin-top: 6px; padding: 6px 10px;
+    border-radius: var(--radius-sm);
+    border: 1px dashed var(--border-2);
+    color: var(--text-dim); font-size: .78rem; font-weight: 500;
+    text-decoration: none;
+    transition: border-color .12s, color .12s, background .12s;
 }
-.sidebar:has(.history-group) .spacer { flex: 0; }
-.new-chat-btn {
-    display: flex; align-items: center; gap: 8px;
-    width: 100%; margin-bottom: 10px;
-    padding: 9px 11px;
-    background: var(--panel); color: var(--text);
-    border: 1px solid var(--border-2); border-radius: var(--radius-sm);
-    font-family: inherit; font-size: .82rem; font-weight: 600; cursor: pointer;
-    transition: background .15s, border-color .15s;
+.sidebar-new-bot:hover {
+    border-color: var(--accent); color: var(--text); background: var(--panel-2);
 }
-.new-chat-btn svg { width: 14px; height: 14px; flex: none; }
-.new-chat-btn:hover { background: var(--panel-2); border-color: var(--purple-bright); }
-
-.chat-history-list {
-    flex: 1; min-height: 0; overflow-y: auto;
-    display: flex; flex-direction: column; gap: 2px;
-    margin: 0 -6px; padding: 0 6px;
+.theme-toggle-btn {
+    width: 30px; height: 30px; border-radius: 7px;
+    display: grid; place-items: center;
+    background: transparent; border: 1px solid var(--border);
+    color: var(--text-dim); cursor: pointer;
+    transition: background .12s, color .12s, border-color .12s;
 }
-.history-bucket-label {
-    font-size: .62rem; letter-spacing: .1em; text-transform: uppercase;
-    color: var(--text-faint); padding: 10px 8px 4px;
-}
-.history-bucket-label:first-child { padding-top: 2px; }
-.history-empty {
-    padding: 10px 8px; font-size: .78rem; color: var(--text-faint);
-}
-.history-item {
-    display: flex; align-items: center; gap: 8px;
-    padding: 7px 8px; border-radius: var(--radius-sm);
-    cursor: pointer; color: var(--text-dim);
-    border: 1px solid transparent;
-    transition: background .12s, color .12s;
-}
-.history-item:hover { background: var(--panel); color: var(--text); }
-.history-item.active {
-    background: var(--panel-2); color: var(--text);
-    border-color: var(--purple-bright);
-}
-.history-role-dot {
-    width: 6px; height: 6px; border-radius: 50%; flex: none;
-    background: var(--green);
-}
-.history-item.role-dev .history-role-dot { background: var(--purple-bright); }
-.history-item.role-qa .history-role-dot { background: var(--cyan-soft); }
-.history-item.role-data .history-role-dot { background: #f0c45a; }
-.history-item.role-security .history-role-dot { background: var(--red-soft); }
-.history-title {
-    flex: 1; min-width: 0;
-    font-size: .8rem;
+.theme-toggle-btn:hover { background: var(--panel-2); color: var(--text); border-color: var(--border-2); }
+.theme-toggle-btn svg { width: 15px; height: 15px; }
+.role-link .meta { display: flex; flex-direction: column; line-height: 1.2; min-width: 0; }
+.role-link .role-code { font-size: .78rem; font-weight: 700; letter-spacing: .04em; }
+.role-link .meta small {
+    font-size: .68rem; opacity: .78;
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
-.history-delete {
-    flex: none; opacity: 0; padding: 3px; border: none; background: transparent;
-    color: var(--text-faint); cursor: pointer; border-radius: 4px;
-    transition: opacity .12s, color .12s, background .12s;
-}
-.history-delete svg { width: 13px; height: 13px; display: block; }
-.history-item:hover .history-delete { opacity: 1; }
-.history-delete:hover { color: var(--red-soft); background: rgba(236,30,75,.12); }
 
-/* Mode multi-agent: pemilih role single jadi tidak relevan → redupkan & matikan
-   interaksinya (peserta dipilih lewat chip di composer). Tetap terlihat sebagai
-   konteks, tapi jelas non-aktif. */
+.side-label .role-group-note {
+    font-size: .56rem; letter-spacing: .06em; font-weight: 500;
+    color: var(--text-faint);
+    background: var(--panel-2);
+    border: 1px solid var(--border);
+    padding: 1px 6px; border-radius: 999px;
+}
+
+/* Dim single-role picker while in multi-agent conversation mode */
 body.mode-convo .role-group {
-    opacity: .4;
+    opacity: .42;
     pointer-events: none;
-    filter: grayscale(.4);
+    filter: grayscale(.45);
     transition: opacity .15s, filter .15s;
 }
 body.mode-convo .role-group .role-link.active {
@@ -171,98 +164,228 @@ body.mode-convo .role-group .role-link.active {
     border-color: var(--border);
     box-shadow: none;
 }
-body.mode-convo .role-group .role-link.active .dot {
-    background: var(--text-faint); box-shadow: none;
-}
 
-.nav-links { display: flex; flex-direction: column; gap: 4px; }
+/* ── Chat history group (bounded height so bottom nav is never clipped) ──── */
+.history-group {
+    flex: 0 1 auto;
+    min-height: 168px;
+    max-height: 36vh;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    padding-top: 2px;
+    border-top: 1px solid var(--border);
+    border-bottom: 1px solid var(--border);
+    padding-bottom: 10px;
+}
+.new-chat-btn {
+    display: flex; align-items: center; justify-content: center; gap: 7px;
+    width: 100%; margin: 8px 0 8px;
+    padding: 8px 11px;
+    background: var(--accent-soft);
+    color: var(--text);
+    border: 1px solid var(--accent-border);
+    border-radius: var(--radius-sm);
+    font-family: inherit; font-size: .82rem; font-weight: 600; cursor: pointer;
+    flex: none;
+    transition: background .15s, border-color .15s;
+}
+.new-chat-btn svg { width: 14px; height: 14px; flex: none; }
+.new-chat-btn:hover { background: var(--accent-soft-hover); border-color: var(--purple-bright); }
+
+.chat-history-list {
+    flex: 1; min-height: 0; overflow-y: auto;
+    display: flex; flex-direction: column; gap: 2px;
+    margin: 0 -4px; padding: 0 4px;
+}
+.history-bucket-label {
+    font-size: .6rem; letter-spacing: .1em; text-transform: uppercase;
+    color: var(--text-faint); padding: 8px 8px 3px; font-weight: 600;
+}
+.history-bucket-label:first-child { padding-top: 2px; }
+.history-empty { padding: 8px; font-size: .76rem; color: var(--text-faint); }
+.history-item {
+    display: flex; align-items: center; gap: 8px;
+    padding: 6px 8px; border-radius: 8px;
+    cursor: pointer; color: var(--text-dim);
+    border: 1px solid transparent;
+    transition: background .12s, color .12s, border-color .12s;
+}
+.history-item:hover { background: var(--surface-hover); color: var(--text); }
+.history-item.active {
+    background: var(--panel-2); color: var(--text);
+    border-color: var(--accent-border);
+}
+.history-role-dot {
+    width: 6px; height: 6px; border-radius: 50%; flex: none;
+    background: var(--role-pm);
+}
+.history-item.role-pm .history-role-dot       { background: var(--role-pm); }
+.history-item.role-dev .history-role-dot      { background: var(--role-dev); }
+.history-item.role-qa .history-role-dot       { background: var(--role-qa); }
+.history-item.role-data .history-role-dot     { background: var(--role-data); }
+.history-item.role-security .history-role-dot { background: var(--role-security); }
+
+.history-title {
+    flex: 1; min-width: 0; font-size: .79rem;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.history-delete {
+    flex: none; opacity: 0; padding: 3px; border: none; background: transparent;
+    color: var(--text-faint); cursor: pointer; border-radius: 5px;
+    transition: opacity .12s, color .12s, background .12s;
+}
+.history-delete svg { width: 13px; height: 13px; display: block; }
+.history-item:hover .history-delete,
+.history-item:focus-within .history-delete { opacity: 1; }
+.history-delete:hover { color: var(--red-soft); background: rgba(225, 29, 72, .16); }
+
+/* ── Grouped workspace navigation ───────────────────────────────────────── */
+.nav-sections { display: flex; flex-direction: column; gap: 12px; }
+.nav-section { display: flex; flex-direction: column; gap: 2px; }
+.nav-links { display: flex; flex-direction: column; gap: 2px; }
 .nav-link {
     display: flex; align-items: center; gap: 10px;
     text-decoration: none; color: var(--text-dim);
-    padding: 8px 11px; border-radius: var(--radius-sm);
-    font-size: .9rem; transition: background .15s, color .15s;
+    padding: 7px 10px; border-radius: var(--radius-sm);
+    font-size: .86rem; font-weight: 500;
+    border: 1px solid transparent;
+    transition: background .14s, color .14s, border-color .14s;
 }
-.nav-link:hover { background: var(--panel); color: var(--text); }
-.nav-link.active { color: var(--text); background: var(--panel-2); }
-.nav-link .ico {
-    width: 16px; height: 16px; flex: none;
-    stroke: currentColor;
+.nav-link:hover { background: var(--surface-hover); color: var(--text); }
+.nav-link.active {
+    color: var(--text);
+    background: var(--panel-2);
+    border-color: var(--accent-border);
 }
+.nav-link.active .ico { color: var(--purple-bright); }
+.nav-link .ico { width: 15px; height: 15px; flex: none; stroke: currentColor; opacity: .9; }
+.nav-link .ico-ext { width: 11px; height: 11px; margin-left: auto; opacity: .55; }
+.nav-badge {
+    margin-left: auto;
+    min-width: 18px; height: 18px; padding: 0 6px;
+    border-radius: 999px;
+    background: rgba(251, 191, 36, .2);
+    border: 1px solid rgba(251, 191, 36, .45);
+    color: var(--amber);
+    font-size: .68rem; font-weight: 700;
+    display: inline-flex; align-items: center; justify-content: center;
+    font-variant-numeric: tabular-nums;
+}
+.nav-badge[hidden] { display: none; }
 
-.sidebar .spacer { flex: 1; }
+.sidebar .spacer { flex: 1 0 8px; }
 
-/* Logout — tombol form disamarkan sebagai nav-link biasa (§P0 self-host auth) */
+/* Logout */
 .logout-form { margin: 0; }
 .logout-btn {
-    width: 100%; background: none; border: none; cursor: pointer;
+    width: 100%; background: none; border: 1px solid transparent; cursor: pointer;
     font-family: inherit; text-align: left;
 }
-.logout-btn:hover { color: var(--red-soft); }
+.logout-btn:hover { color: var(--red-soft); background: rgba(225, 29, 72, .1); }
 
-/* Kartu status model di kaki sidebar */
+/* Active model card */
 .model-card {
     background: var(--panel);
     border: 1px solid var(--border);
-    border-radius: var(--radius);
-    padding: 11px 12px;
-    font-size: .8rem;
+    border-radius: var(--radius-sm);
+    padding: 10px 12px;
+    font-size: .78rem;
+    flex: none;
 }
-.model-card .row { display: flex; align-items: center; gap: 8px; }
+.model-card .label {
+    color: var(--text-faint); font-size: .62rem; font-weight: 600;
+    text-transform: uppercase; letter-spacing: .1em; margin-bottom: 3px;
+}
+.model-card .row { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .model-card .pulse {
     width: 7px; height: 7px; border-radius: 50%; flex: none;
     background: var(--green); box-shadow: 0 0 8px var(--green);
     animation: pulse 2.4s infinite;
 }
-@keyframes pulse { 0%,100% { opacity: 1 } 50% { opacity: .35 } }
-.model-card .label { color: var(--text-faint); font-size: .68rem; text-transform: uppercase; letter-spacing: .1em; }
-.model-card .val { color: var(--text); font-weight: 600; }
+@keyframes pulse { 0%, 100% { opacity: 1 } 50% { opacity: .35 } }
+.model-card .val {
+    color: var(--text); font-weight: 600;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
 
-/* ── Main column ────────────────────────────────────────────────────────── */
-
-.main { display: flex; flex-direction: column; min-width: 0; height: 100vh; }
+/* ── Main column + topbar ───────────────────────────────────────────────── */
+.main { display: flex; flex-direction: column; min-width: 0; height: 100vh; overflow: hidden; }
 
 .topbar {
-    height: 56px; flex: none;
-    display: flex; align-items: center; justify-content: space-between;
+    height: var(--topbar-h); flex: none;
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
     padding: 0 22px;
     border-bottom: 1px solid var(--border);
-    background: rgba(13,11,20,.6);
-    backdrop-filter: blur(8px);
+    background: var(--surface-topbar);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    z-index: 5;
 }
-.topbar h1 { font-size: 1rem; font-weight: 700; letter-spacing: -.01em; }
-.topbar .sub { color: var(--text-faint); font-size: .8rem; }
+.topbar-left { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.topbar-titles { min-width: 0; }
+.topbar h1 {
+    font-size: .98rem; font-weight: 700; letter-spacing: -.015em; line-height: 1.25;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.topbar .sub {
+    color: var(--text-dim); font-size: .77rem; line-height: 1.3;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.topbar-right { display: flex; align-items: center; gap: 8px; flex: none; }
+
 .topbar .role-pill {
-    font-size: .72rem; font-weight: 700; letter-spacing: .06em;
-    padding: 4px 11px; border-radius: 999px;
-    background: var(--grad-brand); color: #fff;
-    box-shadow: var(--glow-purple);
+    font-size: .69rem; font-weight: 700; letter-spacing: .07em;
+    padding: 4px 12px; border-radius: 999px;
+    background: var(--accent-soft);
+    border: 1px solid var(--accent-border);
+    color: var(--purple-bright);
+}
+.topbar .role-pill.role-pm       { color: var(--role-pm);       border-color: rgba(167, 139, 250, .42); background: rgba(167, 139, 250, .14); }
+.topbar .role-pill.role-dev      { color: var(--role-dev);      border-color: rgba(52, 211, 153, .42);  background: rgba(52, 211, 153, .12); }
+.topbar .role-pill.role-qa       { color: var(--role-qa);       border-color: rgba(251, 113, 133, .42); background: rgba(251, 113, 133, .14); }
+.topbar .role-pill.role-data     { color: var(--role-data);     border-color: rgba(45, 212, 191, .42);  background: rgba(45, 212, 191, .12); }
+.topbar .role-pill.role-security { color: var(--role-security); border-color: rgba(251, 191, 36, .42);  background: rgba(251, 191, 36, .14); }
+.topbar .role-pill.is-convo      { background: var(--grad-brand); border-color: var(--accent-border); color: #fff; }
+
+.mobile-menu-btn {
+    display: none;
+    width: 36px; height: 36px;
+    border-radius: 9px;
+    border: 1px solid var(--border-2);
+    background: var(--panel);
+    color: var(--text);
+    cursor: pointer;
+    place-items: center;
+    flex: none;
+}
+.mobile-menu-btn svg { width: 18px; height: 18px; }
+.mobile-menu-btn:hover { border-color: var(--purple-bright); }
+
+.sidebar-backdrop {
+    display: none;
+    position: fixed; inset: 0;
+    background: var(--backdrop);
+    backdrop-filter: blur(3px);
+    z-index: 40;
 }
 
-/* ── Responsive: sidebar jadi topbar ringkas ────────────────────────────── */
-@media (max-width: 720px) {
+/* ── Off-canvas responsive drawer (<= 900px) ────────────────────────────── */
+@media (max-width: 900px) {
     .app { grid-template-columns: 1fr; }
+    .mobile-menu-btn { display: grid; }
+    .sidebar-close-btn { display: grid; }
     .sidebar {
-        flex-direction: row; align-items: center; gap: 14px;
-        height: auto; padding: 10px 14px; overflow-x: auto;
+        position: fixed;
+        top: 0; left: 0; bottom: 0;
+        width: min(var(--sidebar-w), 86vw);
+        z-index: 50;
+        transform: translateX(-105%);
+        transition: transform .22s cubic-bezier(.22, 1, .36, 1);
+        box-shadow: var(--shadow-md);
     }
-    .sidebar .side-label, .sidebar .spacer, .model-card, .brand .tag { display: none; }
-    .roles { flex-direction: row; }
-    .role-link .meta { display: none; }
-    .nav-links { flex-direction: row; }
-    .main { height: calc(100vh - 62px); }
-}
-
-/* ── Sidebar toggle ─────────────────────────────────────────────────────── */
-.sidebar-toggle {
-    position: fixed; left: calc(var(--sidebar-w) + 8px); top: 10px; z-index: 10;
-    width: 28px; height: 28px; border: 1px solid var(--border); border-radius: 8px;
-    background: var(--panel-2); color: var(--text-dim); cursor: pointer;
-    display: grid; place-items: center; transition: all .2s; font-size: .8rem;
-}
-.sidebar-toggle:hover { color: var(--text); border-color: var(--purple-bright); }
-body.sidebar-collapsed .sidebar { display: none; }
-body.sidebar-collapsed .app { grid-template-columns: 1fr; }
-body.sidebar-collapsed .sidebar-toggle { left: 12px; }
-@media (min-width: 721px) {
-    .sidebar-toggle { display: none; } /* desktop pakai sidebar penuh */
+    body.sidebar-open .sidebar { transform: translateX(0); }
+    body.sidebar-open .sidebar-backdrop { display: block; }
+    .topbar { padding: 0 14px; }
+    .topbar .sub { display: none; }
 }

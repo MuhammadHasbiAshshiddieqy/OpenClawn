@@ -1,14 +1,21 @@
-{# Sidebar bersama — dulunya diduplikasi di 9 template (ui-review.md P0 #1).
-   Include dengan context var `page` (mis. "chat", "activity", "router") untuk
-   menandai nav-link aktif via aria-current + class. `page` default "" (tak ada
-   yang aktif) bila caller lupa mengisinya — aman, tak crash. #}
-<aside class="sidebar">
-    <div class="brand">
-        <img src="/static/logo.png" alt="OpenCLAWN">
-        <div>
-            <div class="name">Open<b>CLAWN</b></div>
-            <div class="tag">playful · sharp</div>
-        </div>
+{# Shared sidebar navigation — include via _base.html with `page` context var. #}
+<aside class="sidebar" id="sidebar" aria-label="{{ t('nav.workspace') }}">
+    <div class="brand-row">
+        <a href="/" class="brand">
+            <img src="/static/logo.png" alt="OpenCLAWN">
+            <div>
+                <div class="name">Open<b>CLAWN</b></div>
+                <div class="tag">playful · sharp</div>
+            </div>
+        </a>
+        <button type="button"
+                class="sidebar-close-btn"
+                id="sidebar-close-btn"
+                aria-label="{{ t('index.sidebar_close') }}">
+            <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+                <path d="M5 5l10 10M15 5L5 15"/>
+            </svg>
+        </button>
     </div>
 
     {% if page == "chat" %}
@@ -19,25 +26,21 @@
         </div>
         <div class="roles">
             {% for r in available_roles %}
-            <a href="/?role={{ r }}" class="role-link {{ 'active' if r == role else '' }}">
-                <span class="dot"></span>
+            <a href="/?role={{ r }}" class="role-link role-{{ r }} {{ 'active' if r == role else '' }}">
+                <span class="dot" {% if roles_colors and roles_colors.get(r) %}style="background: {{ roles_colors.get(r) }}; box-shadow: none;"{% endif %}></span>
                 <span class="meta">
-                    {{ r.upper() }}
+                    <span class="role-code">{{ r.upper() }}</span>
                     <small>{{ roles_meta.get(r, ['agent', ''])[1] }}</small>
                 </span>
             </a>
             {% endfor %}
         </div>
+        <a href="/bots" class="sidebar-new-bot">+ {{ t('nav.new_bot') }}</a>
     </div>
 
-    <!-- Riwayat chat (§ user report: chat selalu ke-reset, tak ada cara buka chat
-         baru/lanjutkan/hapus riwayat). session_id aktif disimpan di localStorage
-         (chat.js) — refresh halaman TIDAK lagi membuat sesi baru. Daftar diisi
-         chat.js via GET /chat-sessions, dikelompokkan per-waktu DAN per-role
-         (§ user request keduanya) — lihat renderChatHistory di chat.js. -->
     <div class="history-group" id="history-group">
         <button type="button" id="new-chat-btn" class="new-chat-btn">
-            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M8 3v10M3 8h10"/></svg>
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M8 3v10M3 8h10"/></svg>
             {{ t('index.new_chat') }}
         </button>
         <div class="side-label">{{ t('index.history') }}</div>
@@ -45,60 +48,95 @@
     </div>
     {% endif %}
 
-    <div>
-        <div class="side-label">{{ t('nav.workspace') }}</div>
-        <nav class="nav-links">
-            <a href="/" class="nav-link {{ 'active' if page == 'chat' else '' }}" {{ 'aria-current="page"'|safe if page == 'chat' else '' }}>
-                <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M2 4h12v7a1 1 0 01-1 1H3a1 1 0 01-1-1V4zm4 8v2m4-2v2M0 4h16"/></svg>
-                {{ t('nav.chat') }}
-            </a>
-            <a href="/activity" class="nav-link {{ 'active' if page == 'activity' else '' }}" {{ 'aria-current="page"'|safe if page == 'activity' else '' }}>
-                <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M1 8h3l2-5 4 10 2-5h3"/></svg>
-                {{ t('nav.activity') }}
-            </a>
-            <a href="/autopilots" class="nav-link {{ 'active' if page == 'autopilots' else '' }}" {{ 'aria-current="page"'|safe if page == 'autopilots' else '' }}>
-                <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="8" cy="8" r="6.5"/><path d="M8 4.5V8l2.5 1.5"/></svg>
-                {{ t('nav.autopilots') }}
-            </a>
-            <a href="/mcp" class="nav-link {{ 'active' if page == 'mcp' else '' }}" {{ 'aria-current="page"'|safe if page == 'mcp' else '' }}>
-                <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="2" y="2" width="5" height="5" rx="1"/><rect x="9" y="2" width="5" height="5" rx="1"/><rect x="5.5" y="9" width="5" height="5" rx="1"/><path d="M4.5 7v2h7V7"/></svg>
-                {{ t('nav.mcp') }}
-            </a>
-            <a href="/metrics" class="nav-link {{ 'active' if page == 'metrics' else '' }}" {{ 'aria-current="page"'|safe if page == 'metrics' else '' }}>
-                <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="1" y="9" width="3" height="6" rx=".5"/><rect x="6.5" y="5" width="3" height="10" rx=".5"/><rect x="12" y="1" width="3" height="14" rx=".5"/></svg>
-                {{ t('nav.metrics') }}
-            </a>
-            <a href="/skills" class="nav-link {{ 'active' if page == 'skills' else '' }}" {{ 'aria-current="page"'|safe if page == 'skills' else '' }}>
-                <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M8 1.5l6 3-6 3-6-3 6-3z"/><path d="M2 8l6 3 6-3M2 11.5l6 3 6-3"/></svg>
-                {{ t('nav.skills') }}
-            </a>
-            <a href="/conversations" class="nav-link {{ 'active' if page == 'conversations' else '' }}" {{ 'aria-current="page"'|safe if page == 'conversations' else '' }}>
-                <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M2 3h12v8H6l-3 3V3z"/></svg>
-                {{ t('nav.conversations') }}
-            </a>
-            <a href="/router" class="nav-link {{ 'active' if page == 'router' else '' }}" {{ 'aria-current="page"'|safe if page == 'router' else '' }}>
-                <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="3.5" cy="8" r="1.5"/><circle cx="12.5" cy="3.5" r="1.5"/><circle cx="12.5" cy="12.5" r="1.5"/><path d="M5 8h3l3-4.5M8 8l3 4.5"/></svg>
-                {{ t('nav.router') }}
-            </a>
-            <a href="/settings" class="nav-link {{ 'active' if page == 'settings' else '' }}" {{ 'aria-current="page"'|safe if page == 'settings' else '' }}>
-                <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="8" cy="8" r="2.5"/><path d="M8 1v2M8 13v2M1 8h2M13 8h2M3.05 3.05l1.41 1.41M11.54 11.54l1.41 1.41M3.05 12.95l1.41-1.41M11.54 4.46l1.41-1.41"/></svg>
-                {{ t('nav.settings') }}
-            </a>
-            {% if is_admin and auth_enabled %}
-            <a href="/admin/users" class="nav-link {{ 'active' if page == 'admin_users' else '' }}" {{ 'aria-current="page"'|safe if page == 'admin_users' else '' }}>
-                <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="8" cy="5.5" r="2.5"/><path d="M3 14c0-2.5 2.2-4.5 5-4.5s5 2 5 4.5"/></svg>
-                {{ t('nav.admin_users') }}
-            </a>
-            {% endif %}
-            {% if connector_url %}
-            <a href="{{ connector_url }}" class="nav-link" target="_blank" rel="noopener noreferrer" title="{{ t('nav.connector_hint') }}">
-                <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="2" y="2" width="5" height="5" rx="1"/><rect x="9" y="2" width="5" height="5" rx="1"/><rect x="5.5" y="9" width="5" height="5" rx="1"/><path d="M4.5 7v2h7V7"/></svg>
-                {{ t('nav.connector') }}
-                <svg class="ico" style="width:11px;height:11px;margin-left:auto;opacity:.6" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M6 3h7v7M13 3L4 12"/></svg>
-            </a>
-            {% endif %}
-        </nav>
-    </div>
+    <nav class="nav-sections" aria-label="{{ t('nav.workspace') }}">
+        <div class="nav-section">
+            <div class="side-label">{{ t('nav.section_interact') }}</div>
+            <div class="nav-links">
+                <a href="/" class="nav-link {{ 'active' if page == 'chat' else '' }}" {{ 'aria-current="page"'|safe if page == 'chat' else '' }}>
+                    <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 3.5h11a1 1 0 011 1v6a1 1 0 01-1 1H6.5L3 14v-2.5H2.5a1 1 0 01-1-1v-6a1 1 0 011-1z"/></svg>
+                    <span>{{ t('nav.chat') }}</span>
+                </a>
+                <a href="/bots" class="nav-link {{ 'active' if page == 'bots' else '' }}" {{ 'aria-current="page"'|safe if page == 'bots' else '' }}>
+                    <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="10" height="8" rx="2"/><path d="M8 2.5V5M6 9h.01M10 9h.01M6 11h4"/></svg>
+                    <span>{{ t('nav.bots') }}</span>
+                </a>
+                <a href="/conversations" class="nav-link {{ 'active' if page == 'conversations' else '' }}" {{ 'aria-current="page"'|safe if page == 'conversations' else '' }}>
+                    <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2 3h8.5v6H5.5L3 11V9H2V3z"/><path d="M12.5 6H14v6h-1v2l-2.5-2H7.5v-1"/></svg>
+                    <span>{{ t('nav.conversations') }}</span>
+                </a>
+                <a href="/autopilots" class="nav-link {{ 'active' if page == 'autopilots' else '' }}" {{ 'aria-current="page"'|safe if page == 'autopilots' else '' }}>
+                    <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6"/><path d="M8 4.5V8l2.5 1.5"/></svg>
+                    <span>{{ t('nav.autopilots') }}</span>
+                </a>
+                <a href="/approvals/center" class="nav-link {{ 'active' if page == 'approvals' else '' }}" {{ 'aria-current="page"'|safe if page == 'approvals' else '' }}>
+                    <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M8 1.5l5.5 2.2v4.1c0 3.3-2.3 5.7-5.5 6.7-3.2-1-5.5-3.4-5.5-6.7V3.7L8 1.5z"/><path d="M5.6 8l1.6 1.6 3.2-3.2"/></svg>
+                    <span>{{ t('nav.approvals') }}</span>
+                    <span class="nav-badge" id="approvals-nav-badge" hidden></span>
+                </a>
+            </div>
+        </div>
+
+        <div class="nav-section">
+            <div class="side-label">{{ t('nav.section_observe') }}</div>
+            <div class="nav-links">
+                <a href="/activity" class="nav-link {{ 'active' if page == 'activity' else '' }}" {{ 'aria-current="page"'|safe if page == 'activity' else '' }}>
+                    <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M1.5 8h2.5l2-4.5 4 9 2-4.5h2.5"/></svg>
+                    <span>{{ t('nav.activity') }}</span>
+                </a>
+                <a href="/tasks" class="nav-link {{ 'active' if page == 'tasks' else '' }}" {{ 'aria-current="page"'|safe if page == 'tasks' else '' }}>
+                    <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="3" cy="3.5" r="1.5"/><circle cx="13" cy="3.5" r="1.5"/><circle cx="8" cy="12.5" r="1.5"/><path d="M4.5 3.5h7M4 4.8L7 11M12 4.8L9 11"/></svg>
+                    <span>{{ t('nav.tasks') }}</span>
+                </a>
+                <a href="/metrics" class="nav-link {{ 'active' if page == 'metrics' else '' }}" {{ 'aria-current="page"'|safe if page == 'metrics' else '' }}>
+                    <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="1.5" y="9" width="3" height="5.5" rx=".6"/><rect x="6.5" y="5" width="3" height="9.5" rx=".6"/><rect x="11.5" y="1.5" width="3" height="13" rx=".6"/></svg>
+                    <span>{{ t('nav.metrics') }}</span>
+                </a>
+                <a href="/skills" class="nav-link {{ 'active' if page == 'skills' else '' }}" {{ 'aria-current="page"'|safe if page == 'skills' else '' }}>
+                    <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M8 1.5l6 3-6 3-6-3 6-3z"/><path d="M2 8l6 3 6-3M2 11.5l6 3 6-3"/></svg>
+                    <span>{{ t('nav.skills') }}</span>
+                </a>
+            </div>
+        </div>
+
+        <div class="nav-section">
+            <div class="side-label">{{ t('nav.section_manage') }}</div>
+            <div class="nav-links">
+                <a href="/mcp" class="nav-link {{ 'active' if page == 'mcp' else '' }}" {{ 'aria-current="page"'|safe if page == 'mcp' else '' }}>
+                    <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2" width="4.5" height="4.5" rx="1"/><rect x="9.5" y="2" width="4.5" height="4.5" rx="1"/><rect x="5.75" y="9.5" width="4.5" height="4.5" rx="1"/><path d="M4.25 6.5V8h7.5V6.5M8 8v1.5"/></svg>
+                    <span>{{ t('nav.mcp') }}</span>
+                </a>
+                <a href="/router" class="nav-link {{ 'active' if page == 'router' else '' }}" {{ 'aria-current="page"'|safe if page == 'router' else '' }}>
+                    <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="3.5" cy="8" r="1.5"/><circle cx="12.5" cy="3.5" r="1.5"/><circle cx="12.5" cy="12.5" r="1.5"/><path d="M5 8h3l3-4.5M8 8l3 4.5"/></svg>
+                    <span>{{ t('nav.router') }}</span>
+                </a>
+                <a href="/policy" class="nav-link {{ 'active' if page == 'policy' else '' }}" {{ 'aria-current="page"'|safe if page == 'policy' else '' }}>
+                    <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="2" width="11" height="12" rx="1.5"/><path d="M5.5 6h5M5.5 9h5M5.5 11.5h3"/></svg>
+                    <span>{{ t('nav.policy') }}</span>
+                </a>
+                <a href="/studio" class="nav-link {{ 'active' if page == 'studio' else '' }}" {{ 'aria-current="page"'|safe if page == 'studio' else '' }}>
+                    <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M8 1.5l1.9 3.9 4.3.6-3.1 3 .7 4.3L8 11.3l-3.8 2 .7-4.3-3.1-3 4.3-.6L8 1.5z"/></svg>
+                    <span>{{ t('nav.studio') }}</span>
+                </a>
+                <a href="/settings" class="nav-link {{ 'active' if page == 'settings' else '' }}" {{ 'aria-current="page"'|safe if page == 'settings' else '' }}>
+                    <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="2.3"/><path d="M8 1.5v1.8M8 12.7v1.8M1.5 8h1.8M12.7 8h1.8M3.4 3.4l1.3 1.3M11.3 11.3l1.3 1.3M3.4 12.6l1.3-1.3M11.3 4.7l1.3-1.3"/></svg>
+                    <span>{{ t('nav.settings') }}</span>
+                </a>
+                {% if is_admin and auth_enabled %}
+                <a href="/admin/users" class="nav-link {{ 'active' if page == 'admin_users' else '' }}" {{ 'aria-current="page"'|safe if page == 'admin_users' else '' }}>
+                    <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="5.5" r="2.5"/><path d="M3 14c0-2.5 2.2-4.2 5-4.2s5 1.7 5 4.2"/></svg>
+                    <span>{{ t('nav.admin_users') }}</span>
+                </a>
+                {% endif %}
+                {% if connector_url %}
+                <a href="{{ connector_url }}" class="nav-link" target="_blank" rel="noopener noreferrer" title="{{ t('nav.connector_hint') }}">
+                    <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M9.5 2.5h4v4M13.5 2.5L7 9"/><path d="M12.5 9.5v3a1 1 0 01-1 1h-8a1 1 0 01-1-1v-8a1 1 0 011-1h3"/></svg>
+                    <span>{{ t('nav.connector') }}</span>
+                    <svg class="ico ico-ext" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M6 3h7v7M13 3L4 12"/></svg>
+                </a>
+                {% endif %}
+            </div>
+        </div>
+    </nav>
 
     <div class="spacer"></div>
 
@@ -107,7 +145,7 @@
         <div class="label">{{ t('common.model') }}</div>
         <div class="row">
             <span class="pulse"></span>
-            <span class="val">{{ active_model or t('common.auto_router') }}</span>
+            <span class="val" title="{{ active_model or t('common.auto_router') }}">{{ active_model or t('common.auto_router') }}</span>
         </div>
     </div>
     {% endif %}
@@ -116,8 +154,8 @@
     <form method="post" action="/logout" class="logout-form">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
         <button type="submit" class="nav-link logout-btn">
-            <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M6 2H3.5A1.5 1.5 0 002 3.5v9A1.5 1.5 0 003.5 14H6M10.5 11l3-3-3-3M13 8H6"/></svg>
-            {{ t('nav.logout') }}
+            <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 2H3.5A1.5 1.5 0 002 3.5v9A1.5 1.5 0 003.5 14H6M10.5 11l3-3-3-3M13 8H6"/></svg>
+            <span>{{ t('nav.logout') }}</span>
         </button>
     </form>
     {% endif %}

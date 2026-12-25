@@ -1,6 +1,7 @@
 import asyncio
 import json
 import re
+import time
 from dataclasses import dataclass, field
 from typing import AsyncGenerator
 
@@ -17,6 +18,35 @@ _STREAM_RETRY_ATTEMPTS = 3
 # TCP/TLS handshake + keep-alive tiap turn di bawah traffic konkuren). Timeout
 # tetap per-call lewat parameter `timeout=` di tiap method (get/stream), bukan
 # default client — tiap provider punya kebutuhan timeout berbeda.
+_HEALTH_TTL_UP = 15.0
+_HEALTH_TTL_DOWN = 10.0
+_ollama_health_cache: dict[str, tuple[float, bool]] = {}
+
+
+def clear_health_cache() -> None:
+    """Bersihkan cache status reachability Ollama."""
+    _ollama_health_cache.clear()
+
+
+async def check_ollama_reachable(ollama_base: str, timeout: float = 1.5) -> bool:
+    """Cek reachability Ollama dengan TTL cache untuk menghindari probe berulang."""
+    now = time.monotonic()
+    cached = _ollama_health_cache.get(ollama_base)
+    if cached is not None:
+        ts, ok = cached
+        ttl = _HEALTH_TTL_UP if ok else _HEALTH_TTL_DOWN
+        if now - ts < ttl:
+            return ok
+    try:
+        c = get_shared_http_client()
+        r = await c.get(f"{ollama_base}/api/tags", timeout=timeout)
+        ok = r.status_code == 200
+    except httpx.HTTPError:
+        ok = False
+    _ollama_health_cache[ollama_base] = (time.monotonic(), ok)
+    return ok
+
+
 _shared_http_client: httpx.AsyncClient | None = None
 
 
@@ -495,14 +525,9 @@ class LLMClient:
         raise ProviderUnavailable(f"Semua provider gagal. Terakhir: {last_error}")
 
     async def _health_check(self, provider: str) -> bool:
-        try:
-            if provider == "ollama":
-                c = get_shared_http_client()
-                r = await c.get(f"{self.config.ollama_base}/api/tags", timeout=3)
-                return r.status_code == 200
-            return True  # anthropic/gemini: asumsikan up, retry handle transient
-        except httpx.HTTPError:
-            return False
+        if provider == "ollama":
+            return await check_ollama_reachable(self.config.ollama_base, timeout=1.5)
+        return True  # anthropic/gemini: asumsikan up, retry handle transient
 
     async def _stream_one(
         self,

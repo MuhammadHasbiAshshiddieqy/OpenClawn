@@ -4,11 +4,15 @@ db_query & memory_search memakai `DatabaseManager` (di-inject lewat `db=`).
 json_query murni stdlib.
 """
 
+import asyncio
+import csv
 import json
 import re
+from pathlib import Path
 
 import infra.config as _config_mod
-from memory.layers import L1_VISIBLE_SQL, checkpoint_key
+from infra.workspace import WorkspaceViolation, resolve_in_current_workspace
+from memory.layers import L1_VISIBLE_SQL, MemoryManager, checkpoint_key
 from tools.base import Tool
 
 MAX_ROWS = 100
@@ -66,8 +70,8 @@ class DbQueryTool(Tool):
         if ";" in sql:
             return {"error": "Hanya satu statement SELECT (tanpa ';')"}
         for kw in _FORBIDDEN:
-            # cocokkan sebagai kata utuh agar 'created_at' tidak salah tolak.
-            if f" {kw} " in f" {lowered} " or lowered.startswith(f"{kw} "):
+            # cocokkan dengan batas kata regex agar 'created_at' lolos tapi '\ndelete\t' / '(drop' ditolak.
+            if re.search(rf"\b{kw}\b", lowered):
                 return {"error": f"Operasi '{kw}' tidak diizinkan — db_query read-only"}
 
         normalized = _IDENT_QUOTES.sub(" ", lowered)
@@ -148,9 +152,10 @@ class MemorySearchTool(Tool):
                     (like, role, checkpoint_key(input_data.get("_session_id") or ""), MAX_ROWS),
                 )
             else:
+                user_id = input_data.get("_user_id") or "default"
                 rows = await db.fetchall(
-                    f"SELECT * FROM {table} WHERE {col} LIKE ? AND role=? LIMIT ?",  # noqa: S608
-                    (like, role, MAX_ROWS),
+                    f"SELECT * FROM {table} WHERE {col} LIKE ? AND role=? AND user_id=? LIMIT ?",  # noqa: S608
+                    (like, role, user_id, MAX_ROWS),
                 )
         except Exception as e:
             return {"error": f"Pencarian gagal: {e}"}
@@ -224,5 +229,245 @@ class JsonQueryTool(Tool):
                     "path": {"type": "string", "description": "Dot-path, mis. 'a.b.0.c'."},
                 },
                 "required": ["json"],
+            },
+        }
+
+
+_CSV_OPS = {"eq", "ne", "contains", "gt", "lt", "gte", "lte"}
+_CSV_AGGS = {"count", "sum", "avg", "min", "max"}
+
+
+def _to_float(val):
+    try:
+        return float(str(val).strip())
+    except (ValueError, TypeError):
+        return None
+
+
+def _csv_match(row: dict, where: dict) -> bool:
+    col = str(where.get("column") or "").strip()
+    op = str(where.get("op") or "eq").strip().lower()
+    target = where.get("value")
+    if not col or op not in _CSV_OPS:
+        return False
+    raw = row.get(col, "")
+    if op == "eq":
+        n1, n2 = _to_float(raw), _to_float(target)
+        return (n1 == n2) if (n1 is not None and n2 is not None) else str(raw) == str(target)
+    if op == "ne":
+        n1, n2 = _to_float(raw), _to_float(target)
+        return (n1 != n2) if (n1 is not None and n2 is not None) else str(raw) != str(target)
+    if op == "contains":
+        return str(target or "").lower() in str(raw or "").lower()
+    n1, n2 = _to_float(raw), _to_float(target)
+    if n1 is None or n2 is None:
+        return False
+    if op == "gt":
+        return n1 > n2
+    if op == "lt":
+        return n1 < n2
+    if op == "gte":
+        return n1 >= n2
+    return n1 <= n2
+
+
+def _query_csv_sync(
+    safe: Path,
+    delimiter: str | None,
+    columns: list[str] | None,
+    where: dict | None,
+    sort_by: str | None,
+    desc: bool,
+    aggregate: dict | None,
+    limit: int,
+) -> dict:
+    if safe.is_dir():
+        return {"error": f"'{safe.name}' adalah direktori, bukan file CSV/TSV."}
+    delim = delimiter or ("\t" if safe.suffix.lower() == ".tsv" else ",")
+    try:
+        with open(safe, encoding="utf-8", errors="replace", newline="") as f:
+            reader = csv.DictReader(f, delimiter=delim)
+            headers = list(reader.fieldnames or [])
+            all_rows = [dict(r) for r in reader]
+    except FileNotFoundError:
+        return {"error": f"File tidak ditemukan: {safe.name}"}
+    except PermissionError:
+        return {"error": f"Akses ditolak: {safe.name}"}
+    except csv.Error as e:
+        return {"error": f"Gagal mem-parsing CSV: {e}"}
+
+    if where:
+        if not isinstance(where, dict) or str(where.get("op") or "eq").lower() not in _CSV_OPS:
+            return {"error": f"where.op harus salah satu dari {sorted(_CSV_OPS)}"}
+        matched = [r for r in all_rows if _csv_match(r, where)]
+    else:
+        matched = all_rows
+
+    if sort_by:
+        if sort_by not in headers:
+            return {"error": f"Kolom sort_by '{sort_by}' tidak ada di header"}
+
+        def _sort_key(r: dict):
+            num = _to_float(r.get(sort_by))
+            return (0, num) if num is not None else (1, str(r.get(sort_by) or ""))
+
+        matched = sorted(matched, key=_sort_key, reverse=desc)
+
+    agg_result = None
+    if aggregate:
+        if not isinstance(aggregate, dict):
+            return {"error": "aggregate harus objek {column, op}"}
+        aop = str(aggregate.get("op") or "count").strip().lower()
+        acol = str(aggregate.get("column") or "").strip()
+        if aop not in _CSV_AGGS:
+            return {"error": f"aggregate.op harus salah satu dari {sorted(_CSV_AGGS)}"}
+        if aop == "count":
+            agg_result = {"op": "count", "column": acol or "*", "value": len(matched)}
+        else:
+            nums = [n for r in matched if (n := _to_float(r.get(acol))) is not None]
+            if not nums:
+                agg_result = {"op": aop, "column": acol, "value": None}
+            elif aop == "sum":
+                agg_result = {"op": "sum", "column": acol, "value": sum(nums)}
+            elif aop == "avg":
+                agg_result = {"op": "avg", "column": acol, "value": sum(nums) / len(nums)}
+            elif aop == "min":
+                agg_result = {"op": "min", "column": acol, "value": min(nums)}
+            else:
+                agg_result = {"op": "max", "column": acol, "value": max(nums)}
+
+    out_rows = matched[:limit]
+    if columns:
+        valid_cols = [c for c in columns if c in headers]
+        out_rows = [{c: r.get(c) for c in valid_cols} for r in out_rows]
+
+    return {
+        "headers": headers,
+        "total_rows": len(all_rows),
+        "matched_rows": len(matched),
+        "rows": out_rows,
+        "aggregate": agg_result,
+    }
+
+
+class CsvQueryTool(Tool):
+    """Query file CSV/TSV workspace (filter, sort, projection, aggregasi). Stdlib."""
+
+    name = "csv_query"
+    requires_approval = False
+
+    async def execute(self, input_data: dict, vault, db=None) -> dict:
+        path = (input_data.get("path") or "").strip()
+        if not path:
+            return {"error": "path wajib diisi"}
+        try:
+            safe = resolve_in_current_workspace(path, _config_mod.CONFIG.workspace_root)
+        except WorkspaceViolation as e:
+            return {"error": str(e)}
+        if not safe.exists():
+            return {"error": f"File tidak ditemukan: {path}"}
+        try:
+            limit = max(1, min(MAX_ROWS, int(input_data.get("limit") or 25)))
+        except (ValueError, TypeError):
+            limit = 25
+        columns = input_data.get("columns")
+        if columns is not None and not isinstance(columns, list):
+            return {"error": "columns harus berupa array string"}
+        return await asyncio.to_thread(
+            _query_csv_sync,
+            safe,
+            input_data.get("delimiter"),
+            [str(c) for c in columns] if columns else None,
+            input_data.get("where"),
+            (input_data.get("sort_by") or "").strip() or None,
+            bool(input_data.get("desc", False)),
+            input_data.get("aggregate"),
+            limit,
+        )
+
+    def schema(self) -> dict:
+        return {
+            "name": "csv_query",
+            "description": (
+                "Query file CSV/TSV di dalam workspace: filter (where), pilih kolom, "
+                "urutkan (sort_by), hitung aggregasi (count/sum/avg/min/max), dan limit. "
+                "Read-only, murni stdlib."
+            ),
+            "input_schema": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "Path CSV/TSV relatif ke workspace."},
+                    "delimiter": {
+                        "type": "string",
+                        "description": "Pemisah opsional (default , atau \\t).",
+                    },
+                    "columns": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "Kolom yang ditampilkan (opsional).",
+                    },
+                    "where": {
+                        "type": "object",
+                        "description": "Filter {column, op: eq|ne|contains|gt|lt|gte|lte, value}.",
+                    },
+                    "sort_by": {"type": "string", "description": "Kolom pengurutan (opsional)."},
+                    "desc": {"type": "boolean", "description": "Urut turun bila true."},
+                    "aggregate": {
+                        "type": "object",
+                        "description": "Aggregasi {column, op: count|sum|avg|min|max}.",
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "description": "Maks baris output (1..100, default 25).",
+                    },
+                },
+                "required": ["path"],
+            },
+        }
+
+
+class MemoryWriteTool(Tool):
+    """Simpan fakta eksplisit per-user ke memory_l2 (terisolasi per role & user_id)."""
+
+    name = "memory_write"
+    requires_approval = False
+
+    async def execute(self, input_data: dict, vault, db=None) -> dict:
+        if db is None:
+            return {"error": "memory_write butuh koneksi database"}
+        role = input_data.get("_role")
+        if not role:
+            return {"error": "konteks role tidak tersedia — penulisan ditolak"}
+        fact = str(input_data.get("fact") or "").strip()[:500]
+        if not fact:
+            return {"error": "fact wajib diisi"}
+        try:
+            importance = max(1, min(5, int(input_data.get("importance") or 3)))
+        except (ValueError, TypeError):
+            importance = 3
+        session_id = str(input_data.get("_session_id") or "")
+        user_id = str(input_data.get("_user_id") or "default")
+        await MemoryManager(role=role, session_id=session_id, db=db, user_id=user_id).add_fact(
+            fact, importance=importance
+        )
+        return {"ok": True, "role": role, "fact": fact, "importance": importance}
+
+    def schema(self) -> dict:
+        return {
+            "name": "memory_write",
+            "description": (
+                "Simpan fakta penting ke memori jangka panjang (memory_l2) milik role "
+                "dan user saat ini agar dapat diingat di sesi berikutnya lewat memory_search."
+            ),
+            "input_schema": {
+                "type": "object",
+                "properties": {
+                    "fact": {"type": "string", "description": "Fakta ringkas (maks 500 karakter)."},
+                    "importance": {
+                        "type": "integer",
+                        "description": "Tingkat kepentingan 1..5 (default 3).",
+                    },
+                },
+                "required": ["fact"],
             },
         }

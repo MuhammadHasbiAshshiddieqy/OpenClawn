@@ -1,0 +1,256 @@
+{% extends "_base.html" %}
+{% block title %}OpenCLAWN · Task Graphs{% endblock %}
+
+{% block topbar_title %}
+    <h1>{{ t('tasks.title') }}</h1>
+    <div class="sub">{{ t('tasks.subtitle') }}</div>
+{% endblock %}
+
+{% block content %}
+<div class="page page-wide">
+    {% if not tasks %}
+    <div class="card empty-state muted">{{ t('tasks.empty') }}</div>
+    {% else %}
+    <div class="split-grid tasks-layout" id="tasks-app" data-selected="{{ active_task_id }}"
+         data-label-deps="{{ t('tasks.depends_on') }}"
+         data-label-prompt="{{ t('tasks.prompt') }}"
+         data-label-result="{{ t('tasks.result') }}"
+         data-label-error="{{ t('tasks.error') }}"
+         data-label-attempts="{{ t('tasks.attempts') }}"
+         data-label-session="{{ t('tasks.session') }}"
+         data-label-no-events="{{ t('tasks.no_events') }}"
+         data-label-select-node="{{ t('tasks.select_node') }}">
+        <aside class="task-list-panel">
+            <h2>{{ t('tasks.list_title') }}</h2>
+            <div class="task-list">
+                {% for tg in tasks %}
+                <button type="button"
+                        class="task-list-item {{ 'active' if tg.task_id == active_task_id else '' }}"
+                        data-task-id="{{ tg.task_id }}">
+                    <div class="task-item-head">
+                        <span class="tag status-{{ tg.status }}">{{ tg.status }}</span>
+                        <span class="muted task-ts">{{ tg.created_at }}</span>
+                    </div>
+                    <div class="task-item-goal">{{ tg.goal }}</div>
+                    <div class="task-item-meta muted">
+                        <span>{{ tg.node_counts.completed }}/{{ tg.total_nodes }} {{ t('tasks.done') }}</span>
+                        {% if tg.node_counts.failed %}
+                        <span class="is-bad-text">{{ tg.node_counts.failed }} {{ t('tasks.failed') }}</span>
+                        {% endif %}
+                    </div>
+                </button>
+                {% endfor %}
+            </div>
+        </aside>
+
+        <section class="task-detail-panel">
+            <div class="card">
+                <div class="section-head-row">
+                    <div>
+                        <h2 id="task-detail-goal">{{ t('tasks.dag_title') }}</h2>
+                        <div class="muted" id="task-detail-meta"></div>
+                    </div>
+                    <span class="tag" id="task-detail-status"></span>
+                </div>
+                <div class="dag-stage" id="dag-stage">
+                    <svg class="dag-edges" id="dag-edges" aria-hidden="true"></svg>
+                    <div class="dag-layers" id="dag-layers"></div>
+                </div>
+            </div>
+
+            <div class="card node-inspector" id="node-inspector">
+                <h3>{{ t('tasks.inspector_title') }}</h3>
+                <p class="muted" id="node-inspector-empty">{{ t('tasks.select_node') }}</p>
+                <div id="node-inspector-body" hidden></div>
+            </div>
+
+            <div class="card">
+                <h3>{{ t('tasks.timeline_title') }}</h3>
+                <div id="task-timeline" class="replay-timeline"></div>
+            </div>
+        </section>
+    </div>
+    {% endif %}
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+    'use strict';
+    const app = document.getElementById('tasks-app');
+    if (!app) return;
+
+    const layersEl = document.getElementById('dag-layers');
+    const edgesEl = document.getElementById('dag-edges');
+    const stageEl = document.getElementById('dag-stage');
+    const goalEl = document.getElementById('task-detail-goal');
+    const metaEl = document.getElementById('task-detail-meta');
+    const statusEl = document.getElementById('task-detail-status');
+    const inspEmpty = document.getElementById('node-inspector-empty');
+    const inspBody = document.getElementById('node-inspector-body');
+    const timelineEl = document.getElementById('task-timeline');
+
+    function esc(v) {
+        return String(v == null ? '' : v)
+            .replace(/&/g, '&amp;').replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    }
+
+    function computeDepths(nodes) {
+        const byId = {};
+        nodes.forEach(n => { byId[n.node_id] = n; });
+        const memo = {};
+        function depth(id, stack) {
+            if (memo[id] !== undefined) return memo[id];
+            if (stack[id]) return 0;
+            stack[id] = true;
+            const n = byId[id];
+            let d = 0;
+            if (n && Array.isArray(n.depends_on) && n.depends_on.length) {
+                n.depends_on.forEach(dep => {
+                    if (byId[dep]) d = Math.max(d, depth(dep, stack) + 1);
+                });
+            }
+            delete stack[id];
+            memo[id] = d;
+            return d;
+        }
+        nodes.forEach(n => depth(n.node_id, {}));
+        return memo;
+    }
+
+    function renderInspector(node) {
+        inspEmpty.hidden = true;
+        inspBody.hidden = false;
+        const deps = (node.depends_on || []).join(', ') || '—';
+        inspBody.innerHTML =
+            '<div class="insp-head">' +
+            '<span class="role-dot role-' + esc(node.role) + '"></span><strong>' + esc(node.node_id) + '</strong>' +
+            '<span class="tag status-' + esc(node.status) + '">' + esc(node.status) + '</span>' +
+            '<span class="muted">' + esc(app.dataset.labelAttempts) + ': ' + esc(node.attempt_count) + '</span>' +
+            '</div>' +
+            '<div class="ev-grid">' +
+            '<div class="ev-row"><span class="ev-k">' + esc(app.dataset.labelDeps) + '</span><span class="ev-v">' + esc(deps) + '</span></div>' +
+            '<div class="ev-row"><span class="ev-k">' + esc(app.dataset.labelSession) + '</span><span class="ev-v"><code>' + esc(node.session_id || '—') + '</code></span></div>' +
+            '<div class="ev-row"><span class="ev-k">' + esc(app.dataset.labelPrompt) + '</span><span class="ev-v pre-wrap">' + esc(node.prompt) + '</span></div>' +
+            (node.result_summary ? '<div class="ev-row"><span class="ev-k">' + esc(app.dataset.labelResult) + '</span><span class="ev-v pre-wrap">' + esc(node.result_summary) + '</span></div>' : '') +
+            (node.error ? '<div class="ev-row"><span class="ev-k">' + esc(app.dataset.labelError) + '</span><span class="ev-v ev-err pre-wrap">' + esc(node.error) + '</span></div>' : '') +
+            '</div>';
+    }
+
+    function drawEdges(nodes) {
+        const stageRect = stageEl.getBoundingClientRect();
+        edgesEl.setAttribute('width', String(stageEl.scrollWidth));
+        edgesEl.setAttribute('height', String(stageEl.scrollHeight));
+        const nodeEls = {};
+        layersEl.querySelectorAll('.dag-node').forEach(el => { nodeEls[el.dataset.nodeId] = el; });
+        let svg = '<defs><marker id="dag-arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">' +
+                  '<path d="M0,0 L8,3 L0,6 Z" fill="rgba(167,139,250,0.65)"/></marker></defs>';
+        nodes.forEach(n => {
+            const toEl = nodeEls[n.node_id];
+            if (!toEl) return;
+            const tr = toEl.getBoundingClientRect();
+            const x2 = tr.left - stageRect.left + stageEl.scrollLeft;
+            const y2 = tr.top - stageRect.top + tr.height / 2 + stageEl.scrollTop;
+            (n.depends_on || []).forEach(dep => {
+                const fromEl = nodeEls[dep];
+                if (!fromEl) return;
+                const fr = fromEl.getBoundingClientRect();
+                const x1 = fr.right - stageRect.left + stageEl.scrollLeft;
+                const y1 = fr.top - stageRect.top + fr.height / 2 + stageEl.scrollTop;
+                const mx = (x1 + x2) / 2;
+                svg += '<path d="M ' + x1 + ' ' + y1 + ' C ' + mx + ' ' + y1 + ', ' + mx + ' ' + y2 + ', ' + x2 + ' ' + y2 +
+                       '" fill="none" stroke="rgba(167,139,250,0.55)" stroke-width="1.8" marker-end="url(#dag-arrow)"/>';
+            });
+        });
+        edgesEl.innerHTML = svg;
+    }
+
+    async function loadTask(taskId) {
+        if (!taskId) return;
+        app.querySelectorAll('.task-list-item').forEach(btn => {
+            btn.classList.toggle('active', btn.dataset.taskId === taskId);
+        });
+        inspEmpty.hidden = false;
+        inspBody.hidden = true;
+        const [taskResp, tlResp] = await Promise.all([
+            fetch('/tasks/' + encodeURIComponent(taskId)),
+            fetch('/tasks/' + encodeURIComponent(taskId) + '/timeline'),
+        ]);
+        if (!taskResp.ok) return;
+        const task = await taskResp.json();
+        goalEl.textContent = task.goal;
+        metaEl.textContent = task.task_id + ' · ' + (task.created_at || '');
+        statusEl.textContent = task.status;
+        statusEl.className = 'tag status-' + task.status;
+
+        const nodes = task.nodes || [];
+        const depths = computeDepths(nodes);
+        const groups = {};
+        let maxD = 0;
+        nodes.forEach(n => {
+            const d = depths[n.node_id] || 0;
+            maxD = Math.max(maxD, d);
+            (groups[d] = groups[d] || []).push(n);
+        });
+        layersEl.innerHTML = '';
+        for (let d = 0; d <= maxD; d++) {
+            const col = document.createElement('div');
+            col.className = 'dag-layer';
+            (groups[d] || []).forEach(n => {
+                const btn = document.createElement('button');
+                btn.type = 'button';
+                btn.className = 'dag-node status-' + n.status;
+                btn.dataset.nodeId = n.node_id;
+                btn.innerHTML =
+                    '<div class="dag-node-top">' +
+                    '<span class="role-dot role-' + esc(n.role) + '"></span>' +
+                    '<span class="dag-node-id">' + esc(n.node_id) + '</span>' +
+                    '<span class="tag status-' + esc(n.status) + '">' + esc(n.status) + '</span>' +
+                    '</div>' +
+                    '<div class="dag-node-role muted">' + esc(n.role.toUpperCase()) + ' · #' + esc(n.attempt_count) + '</div>';
+                btn.addEventListener('click', function () {
+                    layersEl.querySelectorAll('.dag-node').forEach(el => el.classList.remove('selected'));
+                    btn.classList.add('selected');
+                    renderInspector(n);
+                });
+                col.appendChild(btn);
+            });
+            layersEl.appendChild(col);
+        }
+        requestAnimationFrame(() => drawEdges(nodes));
+        if (nodes.length) renderInspector(nodes[0]);
+
+        if (tlResp.ok) {
+            const tl = (await tlResp.json()).timeline || [];
+            if (!tl.length) {
+                timelineEl.innerHTML = '<div class="muted">' + esc(app.dataset.labelNoEvents) + '</div>';
+            } else {
+                timelineEl.innerHTML = tl.map(ev => {
+                    let desc = '';
+                    if (ev.kind === 'routing') {
+                        desc = esc((ev.provider || '') + ':' + (ev.model || '')) + ' (' + esc(ev.complexity || '') + ')';
+                    } else if (ev.kind === 'tool') {
+                        desc = '<code>' + esc(ev.tool_name) + '</code> → ' + esc(ev.outcome) + ' (' + esc(ev.latency_ms) + 'ms)';
+                    } else if (ev.kind === 'approval') {
+                        desc = '<code>' + esc(ev.tool_name) + '</code> → ' + esc(ev.decision);
+                    }
+                    return '<div class="timeline-row">' +
+                        '<span class="tag kind-' + esc(ev.kind) + '">' + esc(ev.kind) + '</span>' +
+                        '<span class="tag">' + esc(ev.node_id || '—') + '</span>' +
+                        '<span class="timeline-desc">' + desc + '</span>' +
+                        '<span class="muted timeline-ts">' + esc(ev.created_at) + '</span>' +
+                        '</div>';
+                }).join('');
+            }
+        }
+    }
+
+    app.querySelectorAll('.task-list-item').forEach(btn => {
+        btn.addEventListener('click', () => loadTask(btn.dataset.taskId));
+    });
+    if (app.dataset.selected) loadTask(app.dataset.selected);
+})();
+</script>
+{% endblock %}

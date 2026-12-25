@@ -1,18 +1,24 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="{{ locale or 'en' }}">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>OpenCLAWN · Login</title>
     <link rel="icon" type="image/png" href="/static/logo.png">
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="/static/style.css">
+    <script>
+        (function () {
+            try {
+                var t = localStorage.getItem('openclawn_theme');
+                if (t === 'light' || t === 'dark') document.documentElement.setAttribute('data-theme', t);
+            } catch (_) {}
+        })();
+    </script>
+    <link rel="stylesheet" href="/bundle.css?v={{ asset_v or '1' }}">
 </head>
 <body>
 <div class="login-shell">
     <div class="login-card">
-        <div class="brand" style="justify-content:center;margin-bottom:18px">
+        <div class="brand login-brand">
             <img src="/static/logo.png" alt="OpenCLAWN">
             <div>
                 <div class="name">Open<b>CLAWN</b></div>
@@ -20,14 +26,14 @@
             </div>
         </div>
         {% if error %}
-        <p class="login-error">{{ t('login.error') }}</p>
+        <p class="login-error" role="alert">{{ t('login.error') }}</p>
         {% endif %}
         {% if shared_secret_enabled %}
-        <form method="post" action="/login">
+        <form method="post" action="/login" class="login-form">
             <input type="hidden" name="next" value="{{ next or '/' }}">
             <label for="token">{{ t('login.token_label') }}</label>
             <input type="password" name="token" id="token" autofocus required autocomplete="current-password">
-            <button type="submit" class="btn" style="width:100%;margin-top:10px">{{ t('login.submit') }}</button>
+            <button type="submit" class="btn-primary login-submit">{{ t('login.submit') }}</button>
         </form>
         <p class="muted login-hint">{{ t('login.hint') }}</p>
         {% endif %}
@@ -35,7 +41,7 @@
         <div class="login-divider"><span>{{ t('login.or') }}</span></div>
         {% endif %}
         {% if oidc_enabled %}
-        <a href="/login/oidc?next={{ next or '/' }}" class="btn" style="width:100%;display:block;text-align:center;box-sizing:border-box">{{ t('login.oidc_submit') }}</a>
+        <a href="/login/oidc?next={{ next or '/' }}" class="btn-primary login-oidc-btn">{{ t('login.oidc_submit') }}</a>
         {% endif %}
     </div>
 </div>

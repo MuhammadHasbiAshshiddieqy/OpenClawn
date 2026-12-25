@@ -23,10 +23,10 @@ Referensi teknis lengkap untuk semua modul dan fungsi dalam OpenCLAWN. Dibaca be
 | **Self-host auth** (opt-in login: shared-secret + **OAuth2/OIDC**), CSRF, rate limiting — untuk deploy di VPS publik | [security.md](security.md) · [web.md](web.md) · `README.md` § Scope and Production Posture |
 | **Multi-tenant** (`tenant_id`) + **multi-user RBAC** (admin/member/viewer) | [database.md](database.md) · [security.md](security.md) · [infra.md](infra.md) |
 | Tool file/web/code/**blocker**, Docker sandbox | [tools.md](tools.md) |
-| Endpoint FastAPI, SSE streaming, Web UI, **/settings**, **/admin/users** | [web.md](web.md) |
+| Endpoint FastAPI (`web/routers/*`), SSE streaming, Web UI, `/bots`, `/tasks`, `/approvals/center`, `/policy`, `/studio`, `/metrics/budget`, `/metrics/otel`, `/.well-known/agent.json`, `/a2a/*`, `/bundle.css` | [web.md](web.md) |
 | Pilih/override model (Gemini, dll.) | [infra.md](infra.md) · [web.md](web.md) |
 | Schema tabel SQLite, query contoh | [database.md](database.md) |
-| Jalur migrasi SQLite→PostgreSQL (opsional, tak diblok arsitektur) | [postgres-migration.md](postgres-migration.md) |
+| Jalur migrasi SQLite→PostgreSQL (`infra/postgres_adapter.py`, `infra/sql_dialect.py`, `migrations/postgres/`) | [postgres-migration.md](postgres-migration.md) |
 | Cara menulis test, daftar test per file | [tests.md](tests.md) |
 | Script seed routing & sensitivity analysis | [scripts.md](scripts.md) |
 
@@ -35,7 +35,9 @@ Referensi teknis lengkap untuk semua modul dan fungsi dalam OpenCLAWN. Dibaca be
 ## Peta Arsitektur → Dokumen
 
 ```
-web/main.py          → web.md
+web/main.py + web/routers/* → web.md
+│   ├── auth · chat · approvals · metrics · skills · tasks · ops · studio · a2a
+│   └── web/runtime.py (get_main dynamic lookup)
 │
 ├── AgentLoop        → core.md (agent_loop)
 │   ├── LLMClient    → core.md (llm_client)
@@ -55,7 +57,7 @@ web/main.py          → web.md
 ├── ConversationOrchestrator → core.md (conversation: pipeline/debate/orchestrator)
 ├── AutopilotScheduler → core.md (autopilot — scheduled, proposal-gated)
 │
-├── TOOL_REGISTRY (29 tools)
+├── TOOL_REGISTRY (30 tools)
 │   ├── file_ops · read_many · search · shell · code (+ DockerSandbox) → tools.md
 │   ├── web (web_fetch/web_search/http_request + SSRF guard) → tools.md
 │   ├── git · document (pdf/doc) · data · todo · report_blocker → tools.md

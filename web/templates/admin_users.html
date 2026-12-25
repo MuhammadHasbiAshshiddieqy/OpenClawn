@@ -1,61 +1,49 @@
-<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>OpenCLAWN · Users</title>
-    <link rel="icon" type="image/png" href="/static/logo.png">
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="/static/style.css">
-</head>
-<body>
-<div class="app">
-    {% include '_sidebar.html' %}
+{% extends "_base.html" %}
+{% block title %}OpenCLAWN · Users{% endblock %}
 
-    <main class="main">
-        <div class="topbar">
-            <div>
-                <h1>{{ t('admin_users.title') }}</h1>
-                <div class="sub">{{ t('admin_users.subtitle') }}</div>
-            </div>
-        </div>
+{% block topbar_title %}
+    <h1>{{ t('admin_users.title') }}</h1>
+    <div class="sub">{{ t('admin_users.subtitle') }}</div>
+{% endblock %}
 
-        <div class="page">
-            {% if saved %}
-            <div class="card autopilot-safety">✅ {{ t('admin_users.saved') }}</div>
-            {% endif %}
+{% block content %}
+<div class="page">
+    {% if saved %}
+    <div class="banner banner-safe saved-banner">{{ t('admin_users.saved') }}</div>
+    {% endif %}
 
-            {% if not users %}
-            <p class="muted">{{ t('admin_users.empty') }}</p>
-            {% else %}
-            <div class="autopilot-list">
-                {% for u in users %}
-                <div class="autopilot-row on">
-                    <div class="ap-main">
-                        <div class="ap-head">
-                            <span class="ap-name">{{ u.name or u.email or u.subject }}</span>
-                            <span class="tag">{{ u.access_role }}</span>
-                        </div>
-                        <div class="ap-prompt">{{ u.email or u.subject }}</div>
+    {% if not users %}
+    <div class="empty-state muted">{{ t('admin_users.empty') }}</div>
+    {% else %}
+    <div class="user-list">
+        {% for u in users %}
+        {% set display_name = u.name or u.email or u.subject %}
+        <div class="user-row">
+            <div class="user-identity">
+                <div class="user-avatar" aria-hidden="true">{{ (display_name[:1] or '?')|upper }}</div>
+                <div class="user-meta">
+                    <div class="user-name-line">
+                        <span class="user-name">{{ display_name }}</span>
+                        <span class="role-badge badge-{{ u.access_role }}">{{ u.access_role }}</span>
                     </div>
-                    <div class="ap-actions">
-                        <form method="post" action="/admin/users/set-role">
-                            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-                            <input type="hidden" name="user_id" value="{{ u.id }}">
-                            <select name="access_role" onchange="this.form.submit()">
-                                {% for r in access_roles %}
-                                <option value="{{ r }}" {{ 'selected' if r == u.access_role }}>{{ r }}</option>
-                                {% endfor %}
-                            </select>
-                        </form>
-                    </div>
+                    <div class="user-sub muted">{{ u.email or u.subject }}</div>
                 </div>
-                {% endfor %}
             </div>
-            {% endif %}
+            <div class="user-actions">
+                <form method="post" action="/admin/users/set-role" class="inline-form">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                    <input type="hidden" name="user_id" value="{{ u.id }}">
+                    <label class="sr-only" for="role-{{ u.id }}">{{ t('admin_users.role_label') }}</label>
+                    <select id="role-{{ u.id }}" name="access_role" class="user-role-select" onchange="this.form.submit()">
+                        {% for r in access_roles %}
+                        <option value="{{ r }}" {{ 'selected' if r == u.access_role }}>{{ r }}</option>
+                        {% endfor %}
+                    </select>
+                </form>
+            </div>
         </div>
-    </main>
+        {% endfor %}
+    </div>
+    {% endif %}
 </div>
-</body>
-</html>
+{% endblock %}

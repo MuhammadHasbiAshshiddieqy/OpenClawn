@@ -18,8 +18,8 @@ def dataclasses_replace(obj, **changes):
 # ── TOOL_REGISTRY ─────────────────────────────────────────────────────────────
 
 
-def test_registry_has_all_30_tools():
-    """Semua 30 tool harus terdaftar di TOOL_REGISTRY."""
+def test_registry_has_all_40_tools():
+    """Semua 40 tool harus terdaftar di TOOL_REGISTRY."""
     expected = {
         "file_read",
         "read_many",
@@ -27,11 +27,16 @@ def test_registry_has_all_30_tools():
         "file_edit",
         "file_append",
         "apply_patch",
+        "file_delete",
+        "file_move",
+        "file_info",
         "list_dir",
+        "dir_tree",
         "set_workdir",
         "glob",
         "grep",
         "pdf_read",
+        "doc_read",
         "doc_write",
         "pdf_write",
         "git_status",
@@ -45,8 +50,13 @@ def test_registry_has_all_30_tools():
         "web_search",
         "http_request",
         "db_query",
+        "csv_query",
         "memory_search",
+        "memory_write",
         "json_query",
+        "calc",
+        "diff_text",
+        "datetime_now",
         "ask_user",
         "todo_write",
         "task_graph_submit",
@@ -1299,6 +1309,9 @@ def test_security_soul_unchanged_read_only():
     assert "doc_write" not in allowed
     assert "pdf_write" not in allowed
     assert "file_write" not in allowed
+    assert "file_delete" not in allowed
+    assert "file_move" not in allowed
+    assert "memory_write" not in allowed
 
 
 # ── Audit 2026-09-25: SSRF divalidasi ULANG di titik connect (anti DNS rebinding) ──
