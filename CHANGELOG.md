@@ -7,6 +7,21 @@ pre-release (`-alpha`) menjadi rilis stabil pertama.
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-25
+
+### Summary — Full Q1–Q4 2027 Roadmap & 10 Continuous Hardening Loops
+- **Single-source release version (`infra/version.py`):** `APP_VERSION` (`1.0.0`) wired into FastAPI `app.version`, `GET /health`, `/.well-known/agent.json`, and AgBOM compliance exports (`/compliance/agbom`, `/compliance/report`), eliminating stale hardcoded version strings.
+- **Multi-tenant isolation & DB parity (Loop 1):** `CURRENT_TENANT_ID` propagation across SSE/`AgentLoop`/subagents, SQL tenant filters across approvals/skills/budget/OTel/activity/metrics, `create_database_manager()` wiring, PostgreSQL `RETURNING id` parity, `Vault(db=db)` in late-execute & bots, and dynamic sandbox profile creation.
+- **Persistent NHI revocation & auth UX (Loop 2):** `UserStore.get_by_id_any_tenant()`, `revoked_agent_tokens` table (SQLite + PostgreSQL) with admin mint/copy/revoke UI in `/studio`, CSRF + redirect handling on `/approve` forms, and bilingual `kill_switch`/`aborted` labels.
+- **Durable Task Graph DAG resume (Loop 3):** `TaskGraphExecutor.resume(task_id)` (skips completed nodes, preserves cumulative `attempt_count`), owner/tenant checkpoint isolation, PostgreSQL-compatible `ORDER BY id DESC`, and `POST /tasks/{task_id}/resume` + UI button.
+- **Unified Evals & `--live` mode (Loop 4):** unified rubric YAML (`setup_files`, `contains`/`not_contains`/`min_length`) in `core/trajectory_eval.py`, `openclawn eval --live`, `GET /evals/runs/{run_id}`, and expandable `/evals` UI.
+- **Webhook dry-run tester & runtime hybrid retrieval (Loop 5):** admin-only pure dry-run `POST /triggers/{trigger_id}/test` (no secret leak, zero `webhook_events` written), runtime hybrid retrieval toggle, incremental L2 reindex endpoint (`POST /settings/reindex-embeddings`), and sandbox profile badge.
+- **Security & concurrency hardening (Loop 6):** A2A scoped NHI token owner/role check + `409 Conflict` duplicate `task_id`, tenant-scoped `RuntimeControl`, `MCPRegistry` HTTP/HTTPS scheme check + `shlex.split`, shared HTTP client pooling in embeddings, and bounded `collections.deque` `RateLimiter(max_keys=4096)`.
+- **Performance & AgBOM fix (Loop 7):** 8 SQLite + 9 PostgreSQL composite indexes, cached kill-switch KV lookup (`db._kv_cache`), `asyncio.gather()` query parallelization, and `ComplianceReporter.build_agbom()` `hard_stopped` fix.
+- **Modularization refactor (Loop 8):** extracted `core/post_turn.py`, `core/session_env.py`, `web/routers/settings.py`, and `web/static/chat-history.js` while preserving full route/API compatibility.
+- **CLI packaging, docs & repo hygiene (Loop 9):** added `[build-system]` in `pyproject.toml` so `uv run openclawn` works out of the box, removed ~6.9 MB unused binary demo duplicates, and synchronized `.env.example`, `README.md`, `docker-compose.yml`, and `docs/*`.
+- **Verification (Loop 10):** `log.debug` fallbacks replacing remaining silent `except Exception: pass` paths, expanded live E2E coverage (health version, `chat-history.js`, agent card version, AgBOM, NHI mint/revoke, eval run detail), `1424` pytest passing, `scripts/bench_perf.py` green, and 3-scenario live E2E passing.
+
 ## [0.13.0] - 2026-12-25
 
 ### Added & Improved

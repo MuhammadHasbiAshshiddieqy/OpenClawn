@@ -21,6 +21,7 @@ from core.guardrails_config import GuardrailConfigStore
 from infra.config import CONFIG, AppConfig
 from infra.database import DatabaseManager
 from infra.tenant import current_tenant_id
+from infra.version import APP_VERSION
 from roles.registry import available_roles, load_soul
 from tools.sandbox import sandbox_profile_info
 
@@ -131,6 +132,7 @@ class ComplianceReporter:
 
         bundle = {
             "schema_version": "openclawn.agbom.v1",
+            "app_version": APP_VERSION,
             "generated_at": datetime.now(timezone.utc).isoformat(),
             "tenant_id": tid,
             "service_name": self.config.otel_service_name,
@@ -176,6 +178,7 @@ class ComplianceReporter:
             "# OpenCLAWN EU AI Act & AgBOM Compliance Report",
             "",
             f"- **Schema:** `{agbom['schema_version']}`",
+            f"- **App Version:** `{agbom.get('app_version', '')}`",
             f"- **Generated (UTC):** `{agbom['generated_at']}`",
             f"- **Tenant:** `{agbom['tenant_id']}`",
             f"- **Service:** `{agbom['service_name']}`",

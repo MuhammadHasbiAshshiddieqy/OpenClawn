@@ -17,6 +17,7 @@ from typing import Sequence
 
 from infra.config import CONFIG, AppConfig
 from infra.database import DatabaseManager
+from infra.logging import log
 from infra.tenant import current_tenant_id
 
 _TOKEN_RE = re.compile(r"\w+", re.UNICODE)
@@ -90,8 +91,8 @@ async def embed_text(
                 emb = (resp.json() or {}).get("embedding")
                 if isinstance(emb, list) and emb and all(isinstance(x, (int, float)) for x in emb):
                     return [float(x) for x in emb]
-        except Exception:  # noqa: BLE001 — fail-safe to zero-dep local embedding
-            pass
+        except Exception as exc:  # noqa: BLE001 — fail-safe to zero-dep local embedding
+            log.debug("ollama_embed_fallback_local", error=str(exc))
     return local_embed(text)
 
 

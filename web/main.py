@@ -40,6 +40,7 @@ from infra.logging import log, setup_logging
 from infra.settings import SettingsStore
 from infra.tenant import CURRENT_TENANT_ID
 from infra.users import UserStore, role_at_least
+from infra.version import APP_VERSION
 from infra.workspace import default_workdir_roots
 from security.agent_token import (
     is_agent_token_revoked_db,
@@ -326,7 +327,7 @@ async def lifespan(app: FastAPI):
     await db.close()
 
 
-app = FastAPI(title="OpenCLAWN", lifespan=lifespan)
+app = FastAPI(title="OpenCLAWN", version=APP_VERSION, lifespan=lifespan)
 app.mount("/static", StaticFiles(directory="web/static"), name="static")
 templates = Jinja2Templates(directory="web/templates")
 

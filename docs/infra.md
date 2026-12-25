@@ -392,3 +392,10 @@ team:
 ```
 
 **Catatan scope:** field `model`/`approval` top-level di skema PDF asli (`team.<role>.model`, `team.<role>.approval`) dicatat di manifest tapi BELUM di-generate ke `soul.toml` — hanya `policy` yang diproses saat ini. Perluasan lanjutan dilacak terpisah di `TODO.md`.
+
+---
+
+## `infra/version.py` — Single-Source App Version
+
+- **`get_app_version() -> str`:** membaca `[project].version` dari `pyproject.toml` terlebih dulu (memakai stdlib `tomllib`, sehingga checkout editable selalu mencerminkan versi terbaru tanpa reinstall), fallback ke `importlib.metadata.version("openclawn")`, lalu `"0.0.0-dev"`.
+- **`APP_VERSION: str`:** konstanta global yang dipakai bersama oleh FastAPI `app.version` (`web/main.py`), `GET /health` (`web/routers/chat.py`), `/.well-known/agent.json` (`core/a2a.py`), dan ekspor AgBOM (`core/compliance.py`).

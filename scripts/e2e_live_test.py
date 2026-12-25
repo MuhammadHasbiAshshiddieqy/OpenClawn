@@ -27,6 +27,8 @@ from pathlib import Path
 
 import httpx
 
+from infra.version import APP_VERSION
+
 ROOT = Path(__file__).resolve().parent.parent
 ROLES_DIR = ROOT / "roles"
 TEST_BOT_SLUG = "e2e-tester"
@@ -188,6 +190,7 @@ async def run_scenario_a(tmp_dir: str) -> None:
             h1 = await client.get("/health")
             assert h1.status_code == 200 and h1.json()["ok"] is True
             assert h1.json()["database"] == "up"
+            assert h1.json()["version"] == APP_VERSION
             t0 = time.perf_counter()
             h2 = await client.get("/health")
             warm_ms = (time.perf_counter() - t0) * 1000
@@ -210,6 +213,10 @@ async def run_scenario_a(tmp_dir: str) -> None:
             js_resp = await client.get("/static/chat.js")
             assert js_resp.status_code == 200
             assert "max-age=3600" in js_resp.headers.get("cache-control", "")
+
+            hist_js = await client.get("/static/chat-history.js")
+            assert hist_js.status_code == 200
+            assert "max-age=3600" in hist_js.headers.get("cache-control", "")
 
             # 3. Full route sweep + HTML/i18n audit
             for route in GET_200_ROUTES:
@@ -413,11 +420,16 @@ async def run_scenario_a(tmp_dir: str) -> None:
                 headers={"Accept": "application/json"},
             )
 
-            # 7c. Q1-Q4 2027 roadmap live smoke checks
+            # 7c. Q1-Q4 2027 roadmap & Loops 2-10 live smoke checks
             ev_run = await client.post(
                 "/evals/run", json={}, headers={"Accept": "application/json"}
             )
-            assert ev_run.status_code == 200 and ev_run.json()["ok"] is True
+            ev_payload = ev_run.json()
+            assert ev_run.status_code == 200 and ev_payload["ok"] is True
+            run_id = ev_payload["run_id"]
+            ev_detail = await client.get(f"/evals/runs/{run_id}")
+            assert ev_detail.status_code == 200
+            assert ev_detail.json()["run"]["cases"], "Expected non-empty eval cases"
 
             sm = await client.get("/skills/export?role=dev&format=skillmd")
             assert sm.status_code == 200 and sm.text.startswith("---\n")
@@ -427,9 +439,34 @@ async def run_scenario_a(tmp_dir: str) -> None:
             ks_off = await client.post("/control/kill-switch", json={"enabled": False})
             assert ks_off.status_code == 200 and ks_off.json()["kill_switch"] is False
 
+            # Scoped NHI agent token mint + persistent revoke
+            tok_mint = await client.post(
+                "/studio/agent-token",
+                data={"role": "dev", "ttl_sec": "900"},
+                headers={"Accept": "application/json"},
+            )
+            assert tok_mint.status_code == 200
+            mint_body = tok_mint.json()
+            assert mint_body["ok"] is True
+            minted_token = mint_body["token"]
+            assert minted_token.startswith("agt_") and mint_body["claims"]["jti"]
+            tok_rev = await client.post(
+                "/studio/agent-token/revoke",
+                data={"token": minted_token},
+                headers={"Accept": "application/json"},
+            )
+            assert tok_rev.status_code == 200 and tok_rev.json()["ok"] is True
+
+            card = await client.get("/.well-known/agent.json")
+            assert card.status_code == 200 and card.json()["version"] == APP_VERSION
+
             agbom = await client.get("/compliance/agbom")
             assert agbom.status_code == 200
-            assert agbom.json()["signature"]["alg"] == "HMAC-SHA256"
+            agbom_body = agbom.json()
+            assert agbom_body["app_version"] == APP_VERSION
+            assert "hard_stop" in agbom_body["budget"]
+            assert agbom_body["signature"]["alg"] == "HMAC-SHA256"
+            assert agbom_body["signature"]["value"]
 
             # 8. 30-request concurrent burst
             burst_routes = ["/", "/bots/list", "/tasks/list", "/health", "/bundle.css", "/metrics"]

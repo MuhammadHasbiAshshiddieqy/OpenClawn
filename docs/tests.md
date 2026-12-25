@@ -1794,3 +1794,4 @@ with patch.object(llm_client, "stream_with_fallback", side_effect=_mock_stream):
 | `tests/test_loop7_perf_indexes_and_parallel.py` | Composite SQL indexes (`EXPLAIN QUERY PLAN`), cache kill-switch `_kv_cache`, query paralel `asyncio.gather()`, fix `hard_stopped` AgBOM. |
 | `tests/test_loop8_modularization.py` | Ekstraksi `core/post_turn.py`, `core/session_env.py`, `web/routers/settings.py`, dan `web/static/chat-history.js` dengan kompatibilitas route/API penuh. |
 | `tests/test_loop9_docs_env_cli_hygiene.py` | Paritas `.env.example` vs `infra/config.py`, integritas link Markdown `README.md`/`docs/*.md`, packaging `[build-system]` + `core.cli.build_parser()`, kebersihan aset demo biner. |
+| `tests/test_loop10_release_readiness.py` | Single-source `APP_VERSION` (`1.0.0`) di FastAPI/`/health`/A2A/AgBOM, paritas penuh i18n EN/ID & template, invarian keamanan (`code_run` gated, `security` read-only) dan kebersihan `roles/`. |

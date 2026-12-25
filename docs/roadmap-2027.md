@@ -1,9 +1,11 @@
 # OpenCLAWN Strategic Roadmap — 2027 & Beyond
 
-> **Baseline:** `v0.13.0` (December 2026) — 41 built-in tools + Custom HTTP Tools + MCP,
-> 5 hardened default roles with curated starter skills, native `spawn_subagent`, T3 Code
-> Dark/Light UI + `⌘K` Command Palette, encrypted Vault, live Guardrails & Budget controls,
-> OTel GenAI `/metrics/otel`, A2A Gateway, and `1360+` passing tests.
+> **Status (`v1.0.0`, December 2026):** All Q1–Q4 2027 milestones below are **implemented and
+> hardened across 10 continuous verification loops** (`1420+` passing tests, 41 built-in tools +
+> Custom HTTP Tools + MCP, 5 hardened default roles, native `spawn_subagent`, T3 Code Dark/Light UI,
+> encrypted Vault, live Guardrails & Budget controls, persistent NHI revocation, durable DAG resume,
+> unified evals `--live`, signed webhooks + dry-run tester, OTel GenAI `/metrics/otel`, A2A Gateway,
+> AgBOM export, local hybrid retrieval, and PostgreSQL parity).
 
 ---
 

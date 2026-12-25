@@ -16,6 +16,7 @@ from infra.chat_sessions import ChatSessionStore
 from infra.logging import log
 from infra.settings import SettingsStore
 from infra.tenant import CURRENT_TENANT_ID, current_tenant_id
+from infra.version import APP_VERSION
 from infra.workspace import (
     SessionWorkspaceStore,
     WorkspaceViolation,
@@ -73,6 +74,7 @@ async def health():
     return {
         "ok": db_ok,
         "service": "openclawn",
+        "version": APP_VERSION,
         "database": "up" if db_ok else "down",
         "ollama": "up" if ollama_ok else "down",
         "cloud_keys": {

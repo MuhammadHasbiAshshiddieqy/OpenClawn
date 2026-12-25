@@ -78,8 +78,8 @@ class RuntimeControl:
                     cache[KILL_SWITCH_SETTING_KEY] = val
                 if val is not None:
                     self._kill_switch = str(val or "") == "1"
-            except Exception:  # noqa: BLE001 — fall back to in-memory flag
-                pass
+            except Exception as exc:  # noqa: BLE001 — fall back to in-memory flag
+                log.debug("kill_switch_db_read_fallback", error=str(exc))
         return self._kill_switch
 
     async def set_kill_switch(self, db: DatabaseManager | None, active: bool) -> dict:

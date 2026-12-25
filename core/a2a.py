@@ -4,6 +4,7 @@ import tomllib
 from pathlib import Path
 
 from infra.config import AppConfig
+from infra.version import APP_VERSION
 from roles.registry import available_roles
 
 A2A_PROTOCOL_VERSION = "0.2"
@@ -55,7 +56,7 @@ def build_agent_card(
         "name": "OpenCLAWN",
         "description": "Self-hosted AI agent control plane with policy-before-dispatch, HITL approvals, and immutable audit evidence.",
         "url": f"{clean_base}/a2a/tasks/send",
-        "version": "0.12.0",
+        "version": APP_VERSION,
         "protocolVersion": A2A_PROTOCOL_VERSION,
         "capabilities": {
             "streaming": False,
