@@ -68,17 +68,21 @@ async def test_openai_gateway_session_isolation_and_stream_error_no_stop(tmp_pat
             assert r_tenant.status_code == 403
             assert r_tenant.json()["error"]["code"] == "session_forbidden"
 
-            # Cross-user session hijack rejected with 403
-            r_user = await client.post(
-                "/v1/chat/completions",
+            # Cross-user session hijack rejected with 403 (use client-level cookies)
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=wm.app),
+                base_url="http://localhost",
                 cookies={"openclawn_session": bob_tok, "openclawn_csrf": "csrf-bob"},
-                headers={"X-CSRF-Token": "csrf-bob"},
-                json={
-                    "model": "openclawn/pm",
-                    "session_id": "sess-alice",
-                    "messages": [{"role": "user", "content": "steal"}],
-                },
-            )
+            ) as bob_client:
+                r_user = await bob_client.post(
+                    "/v1/chat/completions",
+                    headers={"X-CSRF-Token": "csrf-bob"},
+                    json={
+                        "model": "openclawn/pm",
+                        "session_id": "sess-alice",
+                        "messages": [{"role": "user", "content": "steal"}],
+                    },
+                )
             assert r_user.status_code == 403
             assert r_user.json()["error"]["code"] == "session_forbidden"
 
@@ -243,3 +247,54 @@ def test_backup_same_second_uniqueness(tmp_path):
     p2 = backup_database(str(src), str(bkp_dir))
     assert p1.exists() and p2.exists()
     assert p1 != p2
+
+
+def test_postgres_dialect_balanced_julianday_max_and_is_param():
+    from infra.sql_dialect import translate_sql_to_postgres
+
+    q_diff = "SELECT julianday('now') - julianday(COALESCE(last_used_at, created_at)) AS days_idle FROM skills"
+    out_diff = translate_sql_to_postgres(q_diff)
+    assert (
+        out_diff
+        == "SELECT (EXTRACT(EPOCH FROM (NOW() - COALESCE(last_used_at, created_at))) / 86400.0) AS days_idle FROM skills"
+    )
+    assert out_diff.count("(") == out_diff.count(")")
+
+    assert "EXTRACT(EPOCH FROM NOW()) / 86400.0 + 2440587.5" in translate_sql_to_postgres(
+        "SELECT julianday('now') AS now"
+    )
+    assert translate_sql_to_postgres("UPDATE t SET v=? WHERE key=? AND value IS ?") == (
+        "UPDATE t SET v=$1 WHERE key=$2 AND value IS NOT DISTINCT FROM $3"
+    )
+
+    q_max = (
+        "UPDATE skills SET decay_score = decay_score * POWER(?, MAX(0.0, ? - "
+        "MAX(julianday(COALESCE(last_used_at, created_at)), ?))) WHERE tenant_id=?"
+    )
+    out_max = translate_sql_to_postgres(q_max)
+    assert "GREATEST(0.0," in out_max
+    assert "GREATEST((EXTRACT(EPOCH FROM (COALESCE(last_used_at, created_at)))" in out_max
+    assert out_max.count("(") == out_max.count(")")
+
+    assert translate_sql_to_postgres("SELECT MAX(id) FROM skills") == "SELECT MAX(id) FROM skills"
+
+
+@pytest.mark.asyncio
+async def test_router_and_settings_msg_allowlist(tmp_path, monkeypatch):
+    test_db = DatabaseManager(replace(wm.CONFIG, db_path=str(tmp_path / "test_msg_al.db")))
+    await test_db.run_migration("migrations/001_initial.sql")
+    monkeypatch.setattr(wm, "db", test_db)
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=wm.app), base_url="http://localhost"
+        ) as client:
+            r = await client.get("/router?msg=ollama_synced_evil")
+            assert r.status_code == 200
+            assert "evil" not in r.text
+            assert "saved-banner" not in r.text
+
+            s = await client.get("/settings?msg=spoofed_banner")
+            assert s.status_code == 200
+            assert "saved-banner" not in s.text
+    finally:
+        await test_db.close()

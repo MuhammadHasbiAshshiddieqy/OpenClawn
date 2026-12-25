@@ -1,6 +1,7 @@
 """Router, model registry, runtime settings, guardrails, budget, and Vault routes."""
 
 import asyncio
+import re
 from urllib.parse import quote
 
 from fastapi import APIRouter, Request
@@ -60,7 +61,12 @@ async def router_page(request: Request, saved: bool = False):
             "vault_keys": vault_keys,
             "overridden": overridden,
             "saved": saved,
-            "msg": request.query_params.get("msg"),
+            "msg": (
+                request.query_params.get("msg")
+                if request.query_params.get("msg") in {"model_added", "model_deleted"}
+                or re.fullmatch(r"ollama_synced_\d+", request.query_params.get("msg") or "")
+                else None
+            ),
             "error": request.query_params.get("err"),
             **ui_ctx,
         },
@@ -195,7 +201,20 @@ async def settings_page(request: Request, saved: bool = False):
             "provider_keys": provider_keys,
             "encryption_ready": is_encryption_configured(),
             "saved": saved,
-            "msg": request.query_params.get("msg"),
+            "msg": (
+                request.query_params.get("msg")
+                if request.query_params.get("msg")
+                in {
+                    "guardrails_saved",
+                    "guardrails_reset",
+                    "budget_saved",
+                    "budget_reset",
+                    "vault_saved",
+                    "vault_deleted",
+                    "reindexed",
+                }
+                else None
+            ),
             "error": request.query_params.get("err"),
             "locales": LOCALES,
             **ui_ctx,

@@ -275,8 +275,9 @@ async def receive_webhook(request: Request, slug: str):
 
         session_id = f"hook-{slug}-{delivery_id[:8]}"
         before_row = await m.db.fetchone(
-            "SELECT COUNT(*) AS n FROM approval_log WHERE session_id=? AND decision='proposal:pending'",
-            (session_id,),
+            "SELECT COUNT(*) AS n FROM approval_log WHERE session_id=? AND decision='proposal:pending' "
+            "AND (tenant_id=? OR (?='default' AND tenant_id IS NULL))",
+            (session_id, tenant_id, tenant_id),
         )
         before = (before_row or {}).get("n", 0)
         agent = m.AgentLoop(
@@ -307,8 +308,9 @@ async def receive_webhook(request: Request, slug: str):
             return JSONResponse({"ok": False, "error": "trigger execution failed"}, status_code=500)
 
         after_row = await m.db.fetchone(
-            "SELECT COUNT(*) AS n FROM approval_log WHERE session_id=? AND decision='proposal:pending'",
-            (session_id,),
+            "SELECT COUNT(*) AS n FROM approval_log WHERE session_id=? AND decision='proposal:pending' "
+            "AND (tenant_id=? OR (?='default' AND tenant_id IS NULL))",
+            (session_id, tenant_id, tenant_id),
         )
         proposals = max(0, (after_row or {}).get("n", 0) - before)
         await store.record_event(

@@ -19,7 +19,6 @@ import uuid
 
 from core.task_graph import TaskGraph, TaskGraphError, TaskNode
 from infra.config import CONFIG
-from security.approval import ApprovalGate
 from tools.base import Tool
 
 # `TaskGraphExecutor`/`AgentLoop` diimpor LOKAL di dalam fungsi (bukan di sini) —
@@ -150,5 +149,6 @@ def _build_agent(cfg, db):
     siklus impor (`core.agent_loop` sudah mengimpor `tools/__init__.py` yang
     mengimpor modul tool ini)."""
     from core.agent_loop import AgentLoop
+    from security.approval import ApprovalGate
 
     return AgentLoop(cfg, db=db, config=CONFIG, approval=ApprovalGate(db, CONFIG))

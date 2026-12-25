@@ -18,7 +18,6 @@ import uuid
 from infra.config import CONFIG
 from infra.tenant import current_tenant_id
 from roles.registry import available_roles
-from security.approval import ApprovalGate
 from tools.base import Tool
 
 MAX_SUBAGENT_DEPTH = 2
@@ -95,6 +94,7 @@ def _normalize_requests(input_data: dict) -> tuple[list[dict] | None, str | None
 def _build_subagent_loop(cfg, db):
     """Factory lokal untuk menghindari siklus impor `core.agent_loop` <-> `tools`."""
     from core.agent_loop import AgentLoop
+    from security.approval import ApprovalGate
 
     return AgentLoop(cfg, db=db, config=CONFIG, approval=ApprovalGate(db, CONFIG))
 
