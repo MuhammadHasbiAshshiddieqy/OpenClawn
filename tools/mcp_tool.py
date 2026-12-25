@@ -42,6 +42,8 @@ class MCPTool(Tool):
             return {"error": f"MCP tool '{self.name}' bukan milik tenant aktif"}
         role = input_data.get("_role")
         policy_engine = input_data.get("_policy_engine")
+        allowed_tools = input_data.get("_allowed_tools_override")
+        approval_granted = input_data.get("_approval_granted")
         args = {k: v for k, v in input_data.items() if not k.startswith("_")}
         return await MCP_GATEWAY.call(
             self._spec.server,
@@ -51,6 +53,8 @@ class MCPTool(Tool):
             self._client,
             role=role,
             policy_engine=policy_engine,
+            allowed_tools=allowed_tools,
+            approval_granted=approval_granted,
             tenant_id=self.tenant_id,
         )
 

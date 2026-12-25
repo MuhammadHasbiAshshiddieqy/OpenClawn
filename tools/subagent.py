@@ -134,24 +134,33 @@ class SpawnSubagentTool(Tool):
         from roles.registry import load_soul
 
         parent_allowed: frozenset[str] | None = None
-        if parent_role and parent_role != "security":
+        if parent_role:
             try:
                 raw_allowed = (load_soul(parent_role).get("tools") or {}).get("allowed") or ()
-                if raw_allowed:
-                    parent_allowed = frozenset(str(t) for t in raw_allowed)
+                parent_allowed = (
+                    frozenset(str(t) for t in raw_allowed) if raw_allowed else frozenset()
+                )
             except (OSError, ValueError):
-                parent_allowed = None
+                parent_allowed = frozenset()
 
         caller_override = input_data.get("_allowed_tools_override")
         caller_override_set = (
             frozenset(str(t) for t in caller_override) if caller_override is not None else None
         )
+        parent_tainted = bool(input_data.get("_private_data_read"))
 
         async def _run_one(spec: dict) -> dict:
             sub_id = uuid.uuid4().hex[:8]
             child_session = f"{session_id}:sub:{sub_id}"
             effective_read_only = bool(spec["read_only"] or parent_role == "security")
-            base_allowed = READ_ONLY_SUBAGENT_TOOLS if effective_read_only else parent_allowed
+            if effective_read_only:
+                base_allowed: frozenset[str] | None = (
+                    (READ_ONLY_SUBAGENT_TOOLS & parent_allowed)
+                    if parent_allowed is not None
+                    else READ_ONLY_SUBAGENT_TOOLS
+                )
+            else:
+                base_allowed = parent_allowed
             if caller_override_set is not None:
                 allowed_override: frozenset[str] | None = (
                     (base_allowed & caller_override_set)
@@ -173,6 +182,8 @@ class SpawnSubagentTool(Tool):
                 subagent_depth=parent_depth + 1,
                 allowed_tools_override=allowed_override,
                 tenant_id=current_tenant_id(input_data.get("_tenant_id")),
+                initial_taint=parent_tainted,
+                is_inter_agent_turn=True,
             )
             started = time.monotonic()
             content_parts: list[str] = []
@@ -182,19 +193,31 @@ class SpawnSubagentTool(Tool):
             tokens_out = 0
             status = "done"
             error_msg = ""
+            child_tainted = parent_tainted
 
             async def _drain() -> None:
-                nonlocal tool_calls, model, tokens_in, tokens_out
+                nonlocal tool_calls, model, tokens_in, tokens_out, child_tainted
                 agent = _build_subagent_loop(cfg, db)
-                async for ev in agent.run(spec["task"]):
-                    if ev.type == "token":
-                        content_parts.append(ev.text)
-                    elif ev.type == "status" and ev.text in ("tool", "tool_trusted", "approval"):
-                        tool_calls += 1
-                    elif ev.type == "usage" and isinstance(ev.usage, dict):
-                        model = str(ev.usage.get("model") or model)
-                        tokens_in += int(ev.usage.get("tokens_in") or 0)
-                        tokens_out += int(ev.usage.get("tokens_out") or 0)
+                try:
+                    async for ev in agent.run(spec["task"]):
+                        if ev.type == "token":
+                            content_parts.append(ev.text)
+                        elif ev.type == "status" and ev.text in (
+                            "tool",
+                            "tool_trusted",
+                            "approval",
+                        ):
+                            tool_calls += 1
+                        elif ev.type == "guardrail" and ev.replacement_text is not None:
+                            content_parts.clear()
+                            content_parts.append(ev.replacement_text)
+                        elif ev.type == "usage" and isinstance(ev.usage, dict):
+                            model = str(ev.usage.get("model") or model)
+                            tokens_in += int(ev.usage.get("tokens_in") or 0)
+                            tokens_out += int(ev.usage.get("tokens_out") or 0)
+                finally:
+                    if bool(getattr(agent, "_private_data_read", False)):
+                        child_tainted = True
 
             try:
                 await asyncio.wait_for(_drain(), timeout=SUBAGENT_TIMEOUT_SEC)
@@ -222,11 +245,13 @@ class SpawnSubagentTool(Tool):
                 "tokens_out": tokens_out,
                 "latency_ms": latency_ms,
                 "tool_calls": tool_calls,
+                "_child_tainted": child_tainted,
                 **({"error": error_msg} if error_msg else {}),
             }
 
         results = list(await asyncio.gather(*(_run_one(s) for s in specs)))
-        out: dict = {"ok": True, "subagents": results}
+        any_tainted = any(r.pop("_child_tainted", False) for r in results)
+        out: dict = {"ok": True, "subagents": results, "_private_data_read": any_tainted}
         if len(results) == 1:
             out["summary"] = results[0]["summary"]
         return out

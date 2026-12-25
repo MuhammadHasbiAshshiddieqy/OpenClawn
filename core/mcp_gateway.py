@@ -59,6 +59,7 @@ class MCPPolicyGateway:
         role: str | None = None,
         policy_engine: PolicyEngine | None = None,
         allowed_tools: frozenset[str] | set[str] | None = None,
+        approval_granted: bool | None = None,
         tenant_id: str | None = None,
     ) -> dict:
         if allowed_tools is not None and tool_full_name not in allowed_tools:
@@ -75,6 +76,12 @@ class MCPPolicyGateway:
             decision = engine.evaluate(tool_full_name, args)
             if decision.action == "deny":
                 return {"error": f"MCP gateway policy denied '{tool_full_name}': {decision.reason}"}
+            if decision.action == "require_approval" and approval_granted is False:
+                return {
+                    "error": (
+                        f"MCP gateway approval required for '{tool_full_name}': {decision.reason}"
+                    )
+                }
 
         from infra.tenant import current_tenant_id
 

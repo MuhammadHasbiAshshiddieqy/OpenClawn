@@ -242,23 +242,25 @@ async def receive_webhook(request: Request, slug: str):
         return JSONResponse({"ok": False, "error": "trigger not found"}, status_code=404)
 
     raw_body = await request.body()
-    delivery_id = (
-        request.headers.get("x-github-delivery")
-        or request.headers.get("x-request-id")
-        or uuid.uuid4().hex
-    )
-    event_type = (
+    explicit_delivery_id = (
+        request.headers.get("x-github-delivery") or request.headers.get("x-request-id") or ""
+    ).strip()
+    delivery_id = explicit_delivery_id or uuid.uuid4().hex
+    import re
+
+    raw_event_type = (
         request.headers.get("x-github-event")
         or request.headers.get("x-event-type")
         or trigger.get("source_type")
         or "generic"
-    )
+    ).strip()
+    event_type = raw_event_type if re.match(r"^[a-zA-Z0-9._-]{1,64}$", raw_event_type) else "event"
     tenant_id = trigger.get("tenant_id") or "default"
     tok = CURRENT_TENANT_ID.set(tenant_id)
     try:
-        if not vault_key_allowed(trigger["secret_vault_key"]):
-            raise ValueError("disallowed_vault_key")
         try:
+            if not vault_key_allowed(trigger["secret_vault_key"]):
+                return JSONResponse({"ok": False, "error": "disallowed vault key"}, status_code=403)
             secret = await Vault(db=m.db).get(trigger["secret_vault_key"])
         except ValueError:
             await store.record_event(
@@ -285,6 +287,15 @@ async def receive_webhook(request: Request, slug: str):
                 error=sig_reason,
             )
             return JSONResponse({"ok": False, "error": sig_reason}, status_code=401)
+
+        if explicit_delivery_id:
+            dup = await m.db.fetchone(
+                "SELECT id FROM webhook_events "
+                "WHERE trigger_id=? AND delivery_id=? AND status!='rejected' LIMIT 1",
+                (trigger["id"], explicit_delivery_id),
+            )
+            if dup is not None:
+                return JSONResponse({"ok": True, "duplicate": True}, status_code=200)
 
         try:
             payload = json.loads(raw_body.decode("utf-8") or "{}")
@@ -318,6 +329,7 @@ async def receive_webhook(request: Request, slug: str):
                 session_id=session_id,
                 autopilot=True,
                 persist_history=False,
+                workdir_roots=(),
                 tenant_id=tenant_id,
             ),
             db=m.db,

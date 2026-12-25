@@ -108,19 +108,20 @@ _LEAK_PATTERNS = [
 
 # PII umum. Konservatif untuk hindari false-positive berlebih; redaksi, bukan blokir.
 _PII_PATTERNS: list[tuple[str, str]] = [
-    ("email", r"[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}"),
+    (
+        "email",
+        r"(?<![a-zA-Z0-9._%+-])[a-zA-Z0-9._%+-]{1,64}@(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,24}",
+    ),
     # Kartu kredit 13-16 digit (boleh berspasi/strip) — divalidasi Luhn di PIIRail
     # (audit 2026-09-25: tanpa Luhn, timestamp/ID pesanan ikut diredaksi).
     ("credit_card", r"\b(?:\d[ -]*?){13,16}\b"),
-    # Kunci API umum. Audit 2026-09-25: pola lama `sk-[A-Za-z0-9]{20,}` berhenti di
-    # tanda hubung — kunci Anthropic (`sk-ant-api03-...`, kredensial UTAMA proyek
-    # ini) dan OpenAI `sk-proj-...` TIDAK PERNAH diredaksi. Ditambah Tavily,
-    # GitHub fine-grained, Slack.
+    # Kunci API umum, NHI token OpenClawn (`agt_...`), AWS temp (`ASIA...`), GitHub (`gh[ousr]_...`), PEM key.
     (
         "api_key",
-        r"\b(?:sk-[A-Za-z0-9_\-]{20,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}"
-        r"|AIza[A-Za-z0-9_\-]{20,}|AKIA[A-Z0-9]{16}|tvly-[A-Za-z0-9_\-]{16,}"
-        r"|xox[abprs]-[A-Za-z0-9\-]{10,})",
+        r"\b(?:sk-[A-Za-z0-9_\-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}"
+        r"|AIza[A-Za-z0-9_\-]{20,}|(?:AKIA|ASIA)[A-Z0-9]{16}|tvly-[A-Za-z0-9_\-]{16,}"
+        r"|xox[abprs]-[A-Za-z0-9\-]{10,}|agt_[A-Za-z0-9_\-]{20,}\.[A-Za-z0-9_\-]{16,})"
+        r"|-----BEGIN [A-Z ]*PRIVATE KEY-----",
     ),
 ]
 
@@ -174,6 +175,8 @@ class PIIRail(Rail):
         findings: list[str] = []
         redacted = text
         for label, pat in _PII_PATTERNS:
+            if label == "email" and "@" not in redacted:
+                continue
             if label == "credit_card":
                 new = re.sub(
                     pat, lambda m: self.MASK if _luhn_ok(m.group(0)) else m.group(0), redacted

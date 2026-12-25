@@ -19,6 +19,7 @@ from tools.custom_tool import (
 from tools.web import ALLOWED_METHODS, _ssrf_guard
 
 TOOL_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{1,31}$")
+_CUSTOM_LOAD_LOCK: asyncio.Lock | None = None
 
 
 def _parse_json_obj(
@@ -110,6 +111,16 @@ def _validate_fields(
     url_t = (url_template or "").strip()
     if not url_t.startswith(("http://", "https://")):
         return None, "URL template wajib diawali http:// atau https://"
+    from urllib.parse import urlparse
+
+    parsed_url = urlparse(url_t)
+    if (
+        "{" in parsed_url.scheme
+        or "}" in parsed_url.scheme
+        or "{" in parsed_url.netloc
+        or "}" in parsed_url.netloc
+    ):
+        return None, "Placeholder {param} tidak diizinkan pada scheme/host URL template"
     headers, err = _parse_json_obj(headers_json, "headers_json", {})
     if err:
         return None, err
@@ -123,6 +134,8 @@ def _validate_fields(
     if params_schema.get("type") != "object":
         return None, 'params_schema_json wajib memiliki "type": "object"'
     roles = [str(r).strip() for r in (allowed_roles or []) if str(r).strip()]
+    if "security" in roles:
+        return None, "Role 'security' (read-only) tidak boleh diberi akses custom HTTP tool"
     if not roles:
         roles = ["dev"]
     timeout_clamped = max(3, min(60, int(timeout_sec or 20)))
@@ -315,21 +328,28 @@ class CustomToolRegistry:
             del TOOL_REGISTRY[key]
 
     async def load_all(self) -> dict:
-        self._clear_registered()
-        rows = await self.db.fetchall(
-            "SELECT * FROM custom_tools WHERE enabled=1 "
-            "ORDER BY CASE WHEN tenant_id='default' OR tenant_id IS NULL THEN 0 ELSE 1 END, id"
-        )
-        count = 0
-        for row in rows:
-            spec = _row_to_spec(row)
-            reg_key = (
-                f"{spec.registry_name}@{spec.tenant_id}"
-                if spec.tenant_id != "default"
-                else spec.registry_name
+        import asyncio
+
+        global _CUSTOM_LOAD_LOCK
+        if _CUSTOM_LOAD_LOCK is None:
+            _CUSTOM_LOAD_LOCK = asyncio.Lock()
+        async with _CUSTOM_LOAD_LOCK:
+            rows = await self.db.fetchall(
+                "SELECT * FROM custom_tools WHERE enabled=1 "
+                "ORDER BY CASE WHEN tenant_id='default' OR tenant_id IS NULL THEN 0 ELSE 1 END, id"
             )
-            TOOL_REGISTRY[reg_key] = CustomHTTPTool(spec)
-            count += 1
+            staged: dict[str, CustomHTTPTool] = {}
+            for row in rows:
+                spec = _row_to_spec(row)
+                reg_key = (
+                    f"{spec.registry_name}@{spec.tenant_id}"
+                    if spec.tenant_id != "default"
+                    else spec.registry_name
+                )
+                staged[reg_key] = CustomHTTPTool(spec)
+            self._clear_registered()
+            TOOL_REGISTRY.update(staged)
+            count = len(staged)
         if count:
             log.info("custom_tools_loaded", count=count)
         return {"tools": count}

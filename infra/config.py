@@ -179,6 +179,9 @@ class AppConfig:
     # Workspace root: semua tool file (read/write/edit/glob/grep/list_dir) dibatasi
     # ke folder ini. Path di luar root ditolak (anti ../ & symlink escape). Keamanan #1.
     workspace_root: str = "."
+    # Optional per-agent workspace directory isolation (default False keeps single-user
+    # local dev compatible; non-default tenants are always isolated).
+    isolate_agent_workspaces: bool = False
     # Audit 2026-09-25 (#1, kritis): allowlist folder yang BOLEH dipilih sebagai
     # folder kerja per-sesi (field UI `workdir` / tool `set_workdir`). Sebelumnya
     # path APA PUN diterima (termasuk `/`) — user login mana pun bisa membaca
@@ -347,6 +350,10 @@ class AppConfig:
             anthropic_base=os.environ.get("ANTHROPIC_BASE", "https://api.anthropic.com"),
             gemini_base=os.environ.get("GEMINI_BASE", "https://generativelanguage.googleapis.com"),
             workspace_root=os.environ.get("OPENCLAWN_WORKSPACE", "."),
+            isolate_agent_workspaces=os.environ.get("OPENCLAWN_ISOLATE_AGENT_WORKSPACES", "")
+            .strip()
+            .lower()
+            in ("1", "true", "yes", "on"),
             workdir_allowed_roots=tuple(
                 p.strip()
                 for p in os.environ.get("OPENCLAWN_WORKDIR_ROOTS", "").split(os.pathsep)

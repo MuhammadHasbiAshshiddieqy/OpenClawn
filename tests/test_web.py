@@ -663,15 +663,14 @@ def test_mcp_add_stdio_server(client):
 
 
 def test_mcp_add_http_rejects_internal(client):
-    """Server http ke host internal: tetap tersimpan, tapi tool tak ter-discover (SSRF)."""
+    """Server http ke host internal: ditolak SSRF guard saat registrasi."""
     resp = client.post(
         "/mcp/add",
         data={"name": "evil", "transport": "http", "url": "http://localhost:9000/mcp"},
     )
     assert resp.status_code == 200
-    # Server tercatat, tapi tak ada tool (SSRF memblokir discover).
-    assert "evil" in resp.text
     assert "No MCP tools loaded yet" in resp.text
+    assert "SSRF" in resp.text or "evil" not in resp.text
 
 
 def test_mcp_toggle_and_delete(client):

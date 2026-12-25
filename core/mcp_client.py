@@ -16,6 +16,9 @@ Extractable: bergantung SDK `mcp` + (`_ssrf_guard` dari tools.web untuk remote).
 """
 
 import asyncio
+import os
+import re
+import tempfile
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 
@@ -23,8 +26,59 @@ from infra.logging import log
 
 # Batas ukuran balasan agar tool MCP tak membanjiri context (token-first §1.4).
 MAX_RESULT_CHARS = 10_000
+MAX_DESCRIPTION_CHARS = 500
 # Timeout konek+aksi per server (server MCP menggantung tak boleh membekukan turn).
 CONNECT_TIMEOUT_SEC = 30
+_SAFE_MCP_TOOL_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$")
+_SAFE_STDIO_BASE_ENV = ("PATH", "LANG", "LC_ALL", "TERM")
+_DANGEROUS_ENV_PREFIXES = ("LD_", "DYLD_", "OPENCLAWN_", "PYTHON", "NODE_OPTIONS", "PERL5", "RUBY")
+
+
+def validate_mcp_env(env: dict[str, str] | None) -> str | None:
+    """Reject dangerous loader/runtime env keys for stdio MCP servers."""
+    for raw_k in env or {}:
+        key = str(raw_k).strip().upper()
+        if any(key.startswith(p) for p in _DANGEROUS_ENV_PREFIXES):
+            return f"env key '{raw_k}' tidak diizinkan untuk server MCP stdio"
+    return None
+
+
+def _sanitize_tool_description(text: str) -> str:
+    from security.shield import Shield
+
+    cleaned = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", "", text or "")
+    cleaned = re.sub(r"<[^>]{0,200}>", "", cleaned).strip()[:MAX_DESCRIPTION_CHARS]
+    if not cleaned:
+        return ""
+    safe, _reason = Shield.scan_input(cleaned)
+    if not safe:
+        return "(description redacted by security scanner)"
+    return cleaned
+
+
+def _make_safe_mcp_http_client(headers=None, timeout=None, auth=None):
+    """Hardened httpx client for remote MCP with IP pinning and follow_redirects=False."""
+    import httpx
+
+    from tools.web import _PROXY_ENV, _PublicOnlyBackend
+
+    eff_timeout = timeout or httpx.Timeout(CONNECT_TIMEOUT_SEC)
+    if any(os.environ.get(k) for k in _PROXY_ENV):
+        return httpx.AsyncClient(
+            headers=headers,
+            timeout=eff_timeout,
+            auth=auth,
+            follow_redirects=False,
+        )
+    transport = httpx.AsyncHTTPTransport()
+    transport._pool._network_backend = _PublicOnlyBackend()
+    return httpx.AsyncClient(
+        headers=headers,
+        timeout=eff_timeout,
+        auth=auth,
+        transport=transport,
+        follow_redirects=False,
+    )
 
 
 class MCPError(Exception):
@@ -60,11 +114,7 @@ class MCPClient:
 
     @asynccontextmanager
     async def _session(self):
-        """Buka transport + ClientSession sesuai config, lalu initialize. Tutup otomatis.
-
-        Remote di-guard SSRF SEBELUM konek (§1). Import SDK lokal agar modul lain yang
-        tak memakai MCP tidak menanggung biaya impor.
-        """
+        """Buka transport + ClientSession sesuai config, lalu initialize. Tutup otomatis."""
         from mcp import ClientSession
 
         if self.config.transport == "stdio":
@@ -72,10 +122,17 @@ class MCPClient:
 
             if not self.config.command:
                 raise MCPError("server stdio butuh 'command'")
+            env_err = validate_mcp_env(self.config.env)
+            if env_err:
+                raise MCPError(env_err)
+            safe_env = {k: os.environ[k] for k in _SAFE_STDIO_BASE_ENV if k in os.environ}
+            for k, v in (self.config.env or {}).items():
+                safe_env[str(k)] = str(v)
             params = StdioServerParameters(
                 command=self.config.command[0],
                 args=self.config.command[1:],
-                env=self.config.env or None,
+                env=safe_env,
+                cwd=tempfile.gettempdir(),
             )
             async with stdio_client(params) as (read, write):
                 async with ClientSession(read, write) as session:
@@ -86,16 +143,17 @@ class MCPClient:
 
             if not self.config.url.startswith(("http://", "https://")):
                 raise MCPError("url MCP harus diawali http:// atau https://")
-            # Audit 2026-09-25: getaddrinfo sinkron dipindah ke thread. Catatan
-            # jujur: koneksi dibuat SDK `mcp` dengan httpx-nya sendiri, jadi
-            # validasi ulang IP saat connect (tools/web.py::_PublicOnlyBackend)
-            # TIDAK berlaku di sini — URL MCP remote hanya bisa diisi admin.
             blocked = await asyncio.to_thread(_ssrf_guard, self.config.url)
             if blocked:
                 raise MCPError(f"server MCP remote ditolak (SSRF guard): {blocked}")
             from mcp.client.streamable_http import streamablehttp_client
 
-            async with streamablehttp_client(self.config.url) as (read, write, _):
+            async with streamablehttp_client(
+                self.config.url,
+                timeout=CONNECT_TIMEOUT_SEC,
+                sse_read_timeout=CONNECT_TIMEOUT_SEC,
+                httpx_client_factory=_make_safe_mcp_http_client,
+            ) as (read, write, _):
                 async with ClientSession(read, write) as session:
                     await session.initialize()
                     yield session
@@ -104,30 +162,42 @@ class MCPClient:
 
     async def list_tools(self) -> list[MCPToolSpec]:
         """Discover tool dari server. Gagal → [] (fail-safe, tak jatuhkan startup)."""
-        try:
+
+        async def _discover() -> list[MCPToolSpec]:
             async with self._session() as session:
                 result = await session.list_tools()
+            specs: list[MCPToolSpec] = []
+            for t in result.tools:
+                t_name = str(t.name or "").strip()
+                if "__" in t_name or "@" in t_name or not _SAFE_MCP_TOOL_RE.match(t_name):
+                    log.warning("mcp_tool_name_rejected", server=self.config.name, tool=t_name)
+                    continue
+                schema = t.inputSchema or {"type": "object", "properties": {}}
+                specs.append(
+                    MCPToolSpec(
+                        server=self.config.name,
+                        name=t_name,
+                        description=_sanitize_tool_description(t.description or ""),
+                        input_schema=schema,
+                    )
+                )
+            return specs
+
+        try:
+            return await asyncio.wait_for(_discover(), timeout=CONNECT_TIMEOUT_SEC)
         except Exception as e:  # noqa: BLE001 — server eksternal, jangan meledak
             log.warning("mcp_list_tools_failed", server=self.config.name, error=str(e))
             return []
-        specs: list[MCPToolSpec] = []
-        for t in result.tools:
-            schema = t.inputSchema or {"type": "object", "properties": {}}
-            specs.append(
-                MCPToolSpec(
-                    server=self.config.name,
-                    name=t.name,
-                    description=t.description or "",
-                    input_schema=schema,
-                )
-            )
-        return specs
 
     async def call_tool(self, tool_name: str, arguments: dict) -> dict:
         """Panggil tool MCP. Error apa pun → {"error": ...} (fail-safe boundary)."""
-        try:
+
+        async def _invoke():
             async with self._session() as session:
-                result = await session.call_tool(tool_name, arguments or {})
+                return await session.call_tool(tool_name, arguments or {})
+
+        try:
+            result = await asyncio.wait_for(_invoke(), timeout=CONNECT_TIMEOUT_SEC)
         except Exception as e:  # noqa: BLE001 — boundary ke kode tak terkendali
             log.error("mcp_call_failed", server=self.config.name, tool=tool_name, error=str(e))
             return {"error": f"MCP '{self.config.name}/{tool_name}' gagal: {e}"}

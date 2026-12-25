@@ -99,6 +99,14 @@ async def evals_run(request: Request):
             else m._redirect_with_error(request, "/evals", err)
         )
 
+    if len(cases) > 50:
+        err = "Suite exceeds maximum of 50 cases"
+        return (
+            JSONResponse({"ok": False, "error": err}, status_code=400)
+            if want_json
+            else m._redirect_with_error(request, "/evals", err)
+        )
+
     report = await TrajectoryEvaluator(m.db, m.CONFIG).run_suite(
         cases, suite_name=suite_name, role_filter=role_filter
     )

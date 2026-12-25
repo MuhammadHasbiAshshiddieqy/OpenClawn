@@ -84,6 +84,11 @@ async def models_add(request: Request):
     m._require_role(request, "admin")
     form = await request.form()
     want_json = "application/json" in (request.headers.get("accept") or "")
+    from infra.tenant import current_tenant_id
+
+    is_host_admin = (not m.CONFIG.auth_active) or (
+        current_tenant_id(getattr(request.state, "tenant_id", None)) == "default"
+    )
     try:
         res = await ModelRegistry(m.db).add_model(
             provider=str(form.get("provider") or ""),
@@ -91,6 +96,7 @@ async def models_add(request: Request):
             label=str(form.get("label") or ""),
             base_url=str(form.get("base_url") or ""),
             api_key_vault=str(form.get("api_key_vault") or ""),
+            allow_private=is_host_admin,
         )
     except ValueError as exc:
         return (
@@ -122,7 +128,7 @@ async def models_delete(request: Request):
 @router.post("/models/sync-ollama")
 async def models_sync_ollama(request: Request):
     m = get_main()
-    m._require_role(request, "admin")
+    m._require_host_admin(request)
     want_json = "application/json" in (request.headers.get("accept") or "")
     res = await ModelRegistry(m.db).sync_ollama(m.CONFIG.ollama_base)
     if want_json:

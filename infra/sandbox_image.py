@@ -12,6 +12,7 @@ docstring modul `infra/workspace.py`).
 import contextvars
 
 from infra.database import DatabaseManager
+from infra.tenant import current_tenant_id
 
 # None → pakai SANDBOX_IMAGE dasar (perilaku lama, tak ada perubahan). Diisi
 # AgentLoop.run() dari session_sandbox_image (kalau sesi ini pernah sukses
@@ -37,16 +38,61 @@ class SessionSandboxImageStore:
     def __init__(self, db: DatabaseManager):
         self.db = db
 
-    async def get(self, session_id: str) -> str | None:
+    async def get(
+        self,
+        session_id: str,
+        *,
+        tenant_id: str | None = None,
+        owner_user_id: str | None = None,
+        role: str | None = None,
+    ) -> str | None:
+        tid = current_tenant_id(tenant_id)
         row = await self.db.fetchone(
-            "SELECT image_tag FROM session_sandbox_image WHERE session_id=?", (session_id,)
+            "SELECT image_tag, tenant_id, owner_user_id, role FROM session_sandbox_image WHERE session_id=?",
+            (session_id,),
         )
-        return row["image_tag"] if row else None
+        if not row:
+            return None
+        row_tid = (row.get("tenant_id") or "default").strip() or "default"
+        if row_tid != tid:
+            return None
+        row_owner = (row.get("owner_user_id") or "default").strip() or "default"
+        if owner_user_id and row_owner != "default" and row_owner != owner_user_id:
+            return None
+        row_role = (row.get("role") or "").strip()
+        if role and row_role and row_role != role:
+            return None
+        return row["image_tag"]
 
-    async def set(self, session_id: str, image_tag: str) -> None:
+    async def set(
+        self,
+        session_id: str,
+        image_tag: str,
+        *,
+        tenant_id: str | None = None,
+        owner_user_id: str = "default",
+        role: str = "",
+    ) -> None:
+        tid = current_tenant_id(tenant_id)
         await self.db.execute(
-            """INSERT INTO session_sandbox_image (session_id, image_tag) VALUES (?, ?)
-               ON CONFLICT(session_id) DO UPDATE SET image_tag=excluded.image_tag,
-               updated_at=CURRENT_TIMESTAMP""",
-            (session_id, image_tag),
+            """INSERT INTO session_sandbox_image
+               (session_id, tenant_id, owner_user_id, role, image_tag)
+               VALUES (?, ?, ?, ?, ?)
+               ON CONFLICT(session_id) DO UPDATE SET
+                   image_tag=excluded.image_tag,
+                   tenant_id=excluded.tenant_id,
+                   owner_user_id=excluded.owner_user_id,
+                   role=CASE WHEN session_sandbox_image.role='' THEN excluded.role ELSE session_sandbox_image.role END,
+                   updated_at=CURRENT_TIMESTAMP
+               WHERE session_sandbox_image.tenant_id=excluded.tenant_id""",
+            (session_id, tid, (owner_user_id or "default"), (role or ""), image_tag),
         )
+
+    async def delete(self, session_id: str, *, tenant_id: str | None = None) -> None:
+        if tenant_id is not None:
+            await self.db.execute(
+                "DELETE FROM session_sandbox_image WHERE session_id=? AND tenant_id=?",
+                (session_id, current_tenant_id(tenant_id)),
+            )
+            return
+        await self.db.execute("DELETE FROM session_sandbox_image WHERE session_id=?", (session_id,))

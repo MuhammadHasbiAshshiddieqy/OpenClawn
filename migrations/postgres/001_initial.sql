@@ -29,7 +29,9 @@ CREATE INDEX IF NOT EXISTS idx_memory_l2_role_user ON memory_l2(role, user_id, i
 
 CREATE TABLE IF NOT EXISTS session_turns (
     id BIGSERIAL PRIMARY KEY,
+    tenant_id TEXT NOT NULL DEFAULT 'default',
     session_id TEXT NOT NULL,
+    agent_role TEXT NOT NULL DEFAULT '',
     role TEXT NOT NULL,
     content TEXT NOT NULL,
     created_at TIMESTAMPTZ DEFAULT NOW()
@@ -38,18 +40,26 @@ CREATE INDEX IF NOT EXISTS idx_session_turns ON session_turns(session_id, id);
 
 CREATE TABLE IF NOT EXISTS session_workspace (
     session_id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL DEFAULT 'default',
+    role TEXT NOT NULL DEFAULT '',
     workdir TEXT NOT NULL,
     updated_at TIMESTAMPTZ DEFAULT NOW()
 );
 
 CREATE TABLE IF NOT EXISTS session_sandbox_image (
     session_id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL DEFAULT 'default',
+    owner_user_id TEXT NOT NULL DEFAULT 'default',
+    role TEXT NOT NULL DEFAULT '',
     image_tag TEXT NOT NULL,
     updated_at TIMESTAMPTZ DEFAULT NOW()
 );
 
 CREATE TABLE IF NOT EXISTS session_sandbox_container (
     session_id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL DEFAULT 'default',
+    owner_user_id TEXT NOT NULL DEFAULT 'default',
+    role TEXT NOT NULL DEFAULT '',
     container_id TEXT NOT NULL,
     volume_name TEXT NOT NULL,
     state TEXT NOT NULL DEFAULT 'running',
@@ -319,6 +329,8 @@ CREATE TABLE IF NOT EXISTS task_graphs (
     owner_user_id TEXT,
     session_id TEXT NOT NULL,
     status TEXT NOT NULL DEFAULT 'running',
+    allowed_tools_json TEXT,
+    creator_access_role TEXT,
     created_at TIMESTAMPTZ DEFAULT NOW(),
     finished_at TIMESTAMPTZ
 );
@@ -498,6 +510,7 @@ CREATE TABLE IF NOT EXISTS vault_secrets (
     key_name TEXT NOT NULL,
     ciphertext TEXT NOT NULL,
     description TEXT DEFAULT '',
+    allowed_roles_json TEXT NOT NULL DEFAULT '[]',
     updated_at TIMESTAMPTZ DEFAULT NOW(),
     PRIMARY KEY (tenant_id, key_name)
 );
@@ -571,24 +584,26 @@ CREATE TABLE IF NOT EXISTS memory_embeddings (
     id BIGSERIAL PRIMARY KEY,
     tenant_id TEXT NOT NULL DEFAULT 'default',
     role TEXT NOT NULL,
+    user_id TEXT NOT NULL DEFAULT 'default',
     source_kind TEXT NOT NULL,
     source_id TEXT NOT NULL,
     content_hash TEXT NOT NULL,
     text_preview TEXT NOT NULL,
     vector_json TEXT NOT NULL,
     created_at TIMESTAMPTZ DEFAULT NOW(),
-    UNIQUE(tenant_id, role, source_kind, source_id)
+    UNIQUE(tenant_id, role, user_id, source_kind, source_id)
 );
 CREATE INDEX IF NOT EXISTS idx_memory_embeddings_lookup ON memory_embeddings(tenant_id, role, source_kind);
 
 -- ===================== REVOKED NHI AGENT TOKENS (Q3 2027) =====================
 CREATE TABLE IF NOT EXISTS revoked_agent_tokens (
-    jti TEXT PRIMARY KEY,
+    jti TEXT NOT NULL,
     tenant_id TEXT NOT NULL DEFAULT 'default',
     role TEXT,
     revoked_by TEXT,
     expires_at INTEGER,
-    revoked_at TIMESTAMPTZ DEFAULT NOW()
+    revoked_at TIMESTAMPTZ DEFAULT NOW(),
+    PRIMARY KEY (tenant_id, jti)
 );
 CREATE INDEX IF NOT EXISTS idx_revoked_agent_tokens_tenant
     ON revoked_agent_tokens(tenant_id, revoked_at DESC);

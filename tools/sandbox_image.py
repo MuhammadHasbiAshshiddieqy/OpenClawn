@@ -12,9 +12,11 @@ folder kerja adaptif) — model TIDAK perlu memanggil tool lain untuk
 
 import asyncio
 import re
+import shlex
 
 from infra.config import CONFIG
 from infra.sandbox_image import CURRENT_SANDBOX_IMAGE, SessionSandboxImageStore
+from infra.tenant import current_tenant_id
 from infra.workspace import WorkspaceViolation, resolve_in_current_workspace
 from tools.base import Tool
 from tools.sandbox import SANDBOX_BUILD_TIMEOUT_SEC, DockerSandbox, SandboxUnavailable
@@ -37,12 +39,37 @@ _REQ_NAME_SPEC = re.compile(
 _HASH_OPT = re.compile(r"\s+--hash=sha(256|384|512):[0-9a-fA-F]+")
 
 
+_STRICT_HASH_TOKEN = re.compile(r"^--hash=sha(256|384|512):[0-9a-fA-F]+$")
+
+
 def _requirement_line_ok(line: str) -> bool:
+    if "\\" in line or "\x00" in line:
+        return False
     body = line.split(" #", 1)[0].strip()
+    try:
+        tokens = shlex.split(body)
+    except ValueError:
+        return False
+    for tok in tokens:
+        if "://" in tok or "@" in tok:
+            return False
+        if tok.startswith("-") and not _STRICT_HASH_TOKEN.match(tok):
+            return False
     body = _HASH_OPT.sub("", " " + body).strip()
     spec, _, marker = body.partition(";")
-    if "://" in marker or "@" in marker or re.search(r"(?:^|\s)--?[A-Za-z]", marker):
+    if "'" in spec or '"' in spec:
         return False
+    if marker:
+        if "://" in marker or "@" in marker or "\\" in marker:
+            return False
+        if re.search(r"(?:^|[\s\"'])--?[A-Za-z]", marker):
+            return False
+        try:
+            m_tokens = shlex.split(marker)
+        except ValueError:
+            return False
+        if any(t.startswith("-") for t in m_tokens):
+            return False
     return bool(_REQ_NAME_SPEC.match(spec.strip()))
 
 
@@ -117,15 +144,24 @@ class BuildSandboxImageTool(Tool):
         if validation_err:
             return {"error": validation_err}
 
+        tid = current_tenant_id(input_data.get("_tenant_id"))
+        user_id = str(input_data.get("_user_id") or "default")
+        role = str(input_data.get("_role") or "")
         try:
-            result = await self.sandbox.build_project_image(content)
+            result = await self.sandbox.build_project_image(content, tenant_id=tid)
         except SandboxUnavailable as e:
             return {"error": f"{e}. build_sandbox_image butuh Docker."}
 
         if result["ok"]:
             CURRENT_SANDBOX_IMAGE.set(result["image"])
             if db is not None and session_id:
-                await SessionSandboxImageStore(db).set(session_id, result["image"])
+                await SessionSandboxImageStore(db).set(
+                    session_id,
+                    result["image"],
+                    tenant_id=tid,
+                    owner_user_id=user_id,
+                    role=role,
+                )
 
         return result
 

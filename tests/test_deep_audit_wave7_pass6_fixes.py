@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 from pathlib import Path
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 from httpx import ASGITransport, AsyncClient
@@ -417,8 +417,22 @@ async def test_notifications_ssrf_l4_dialect_policy_approval_and_stores(tmp_path
     try:
         # send_notification passes hook tenant_id to record_delivery
         store = NotificationWebhookStore(db)
+
+        class _FakeStreamCM:
+            async def __aenter__(self):
+                r = MagicMock(status_code=200, is_redirect=False, headers={})
+
+                async def _aiter_text():
+                    yield "ok"
+
+                r.aiter_text = _aiter_text
+                return r
+
+            async def __aexit__(self, *a):
+                return False
+
         fake_http = MagicMock()
-        fake_http.post = AsyncMock(return_value=MagicMock(status_code=200, text="ok"))
+        fake_http.stream = MagicMock(return_value=_FakeStreamCM())
         with patch("core.notifications.validate_webhook_url", return_value=None):
             created = await store.create(
                 name="Hook A",

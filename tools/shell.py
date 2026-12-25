@@ -58,6 +58,8 @@ class ShellRunTool(Tool):
         except SandboxUnavailable as e:
             # Fail-safe: tidak ada Docker → tidak menjalankan apa pun di host.
             return {"error": f"{e}. shell_run butuh Docker dan tidak akan jalan di host."}
+        except (WorkspaceViolation, ValueError) as e:
+            return {"error": str(e)}
 
     def schema(self) -> dict:
         return {

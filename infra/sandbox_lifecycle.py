@@ -23,6 +23,7 @@ mencampur dua concern yang tak berhubungan tanpa manfaat.
 import contextvars
 
 from infra.database import DatabaseManager
+from infra.tenant import current_tenant_id
 
 # None → mode ephemeral (perilaku lama, tak ada perubahan). Diisi AgentLoop.run()
 # dari session_sandbox_container (kalau sesi ini pernah sukses menjalankan tool
@@ -49,35 +50,92 @@ class SessionSandboxContainerStore:
     def __init__(self, db: DatabaseManager):
         self.db = db
 
-    async def get(self, session_id: str) -> dict | None:
-        return await self.db.fetchone(
-            """SELECT session_id, container_id, volume_name, state, last_used_at
+    async def get(
+        self,
+        session_id: str,
+        *,
+        tenant_id: str | None = None,
+        owner_user_id: str | None = None,
+        role: str | None = None,
+    ) -> dict | None:
+        tid = current_tenant_id(tenant_id)
+        row = await self.db.fetchone(
+            """SELECT session_id, tenant_id, owner_user_id, role, container_id, volume_name, state, last_used_at
                FROM session_sandbox_container WHERE session_id=?""",
             (session_id,),
         )
+        if not row:
+            return None
+        row_tid = (row.get("tenant_id") or "default").strip() or "default"
+        if row_tid != tid:
+            return None
+        row_owner = (row.get("owner_user_id") or "default").strip() or "default"
+        if owner_user_id and row_owner != "default" and row_owner != owner_user_id:
+            return None
+        row_role = (row.get("role") or "").strip()
+        if role and row_role and row_role != role:
+            return None
+        return row
 
-    async def create(self, session_id: str, container_id: str, volume_name: str) -> None:
+    async def create(
+        self,
+        session_id: str,
+        container_id: str,
+        volume_name: str,
+        *,
+        tenant_id: str | None = None,
+        owner_user_id: str = "default",
+        role: str = "",
+    ) -> None:
+        tid = current_tenant_id(tenant_id)
         await self.db.execute(
-            """INSERT INTO session_sandbox_container (session_id, container_id, volume_name)
-               VALUES (?, ?, ?)""",
-            (session_id, container_id, volume_name),
+            """INSERT INTO session_sandbox_container
+               (session_id, tenant_id, owner_user_id, role, container_id, volume_name)
+               VALUES (?, ?, ?, ?, ?, ?)""",
+            (
+                session_id,
+                tid,
+                (owner_user_id or "default"),
+                (role or ""),
+                container_id,
+                volume_name,
+            ),
         )
 
-    async def touch(self, session_id: str) -> None:
+    async def touch(self, session_id: str, *, tenant_id: str | None = None) -> None:
         """Perbarui `last_used_at` — dipanggil tiap kali container ini benar-benar
         dipakai, agar reaper (`core/sandbox_reaper.py`) tahu ini bukan idle."""
+        if tenant_id is not None:
+            await self.db.execute(
+                "UPDATE session_sandbox_container SET last_used_at=CURRENT_TIMESTAMP "
+                "WHERE session_id=? AND tenant_id=?",
+                (session_id, current_tenant_id(tenant_id)),
+            )
+            return
         await self.db.execute(
             "UPDATE session_sandbox_container SET last_used_at=CURRENT_TIMESTAMP WHERE session_id=?",
             (session_id,),
         )
 
-    async def set_state(self, session_id: str, state: str) -> None:
+    async def set_state(self, session_id: str, state: str, *, tenant_id: str | None = None) -> None:
+        if tenant_id is not None:
+            await self.db.execute(
+                "UPDATE session_sandbox_container SET state=? WHERE session_id=? AND tenant_id=?",
+                (state, session_id, current_tenant_id(tenant_id)),
+            )
+            return
         await self.db.execute(
             "UPDATE session_sandbox_container SET state=? WHERE session_id=?",
             (state, session_id),
         )
 
-    async def delete(self, session_id: str) -> None:
+    async def delete(self, session_id: str, *, tenant_id: str | None = None) -> None:
+        if tenant_id is not None:
+            await self.db.execute(
+                "DELETE FROM session_sandbox_container WHERE session_id=? AND tenant_id=?",
+                (session_id, current_tenant_id(tenant_id)),
+            )
+            return
         await self.db.execute(
             "DELETE FROM session_sandbox_container WHERE session_id=?", (session_id,)
         )
@@ -85,14 +143,19 @@ class SessionSandboxContainerStore:
     async def list_all(self) -> list[dict]:
         """Semua container aktif — dipakai reaper mengevaluasi idle/destroy TTL."""
         return await self.db.fetchall(
-            "SELECT session_id, container_id, volume_name, state, last_used_at "
+            "SELECT session_id, tenant_id, owner_user_id, role, container_id, volume_name, state, last_used_at "
             "FROM session_sandbox_container"
         )
 
-    async def count_active(self) -> int:
+    async def count_active(self, *, tenant_id: str | None = None) -> int:
         """Jumlah sandbox persisten aktif SEKARANG — dicek `sandbox_persist_enable`
         terhadap `AppConfig.sandbox_persist_max_containers` SEBELUM membuat yang
-        baru. Batas ini menutup permukaan DoS baru yang tak ada di model ephemeral
-        (banyak sesi opt-in sekaligus bisa membebani host tanpa batas)."""
-        row = await self.db.fetchone("SELECT COUNT(*) AS n FROM session_sandbox_container")
+        baru. Bila `tenant_id` diberikan, hitung khusus tenant tersebut."""
+        if tenant_id is not None:
+            row = await self.db.fetchone(
+                "SELECT COUNT(*) AS n FROM session_sandbox_container WHERE tenant_id=?",
+                (current_tenant_id(tenant_id),),
+            )
+        else:
+            row = await self.db.fetchone("SELECT COUNT(*) AS n FROM session_sandbox_container")
         return row["n"] if row else 0

@@ -21,6 +21,7 @@ dari `session_sandbox_container` — pola sama `build_sandbox_image`/
 
 from infra.config import CONFIG
 from infra.sandbox_lifecycle import SessionSandboxContainerStore
+from infra.tenant import current_tenant_id
 from tools.base import Tool
 from tools.sandbox import DockerSandbox, SandboxUnavailable
 
@@ -47,11 +48,14 @@ class SandboxPersistEnableTool(Tool):
         if db is None:
             return {"error": "sandbox_persist_enable butuh database"}
 
+        tid = current_tenant_id(input_data.get("_tenant_id"))
+        user_id = str(input_data.get("_user_id") or "default")
+        role = str(input_data.get("_role") or "")
         store = SessionSandboxContainerStore(db)
 
         # Idempoten: sesi ini sudah punya sandbox persisten aktif → no-op sukses,
         # jangan buat container kedua untuk sesi yang sama.
-        existing = await store.get(session_id)
+        existing = await store.get(session_id, tenant_id=tid, owner_user_id=user_id, role=role)
         if existing is not None:
             from infra.sandbox_lifecycle import CURRENT_PERSISTENT_SANDBOX
 
@@ -71,9 +75,20 @@ class SandboxPersistEnableTool(Tool):
                     "di-recycle karena idle, atau lanjutkan tanpa sandbox persisten."
                 )
             }
+        if tid != "default":
+            tenant_cap = max(1, min(2, CONFIG.sandbox_persist_max_containers))
+            tenant_active = await store.count_active(tenant_id=tid)
+            if tenant_active >= tenant_cap:
+                return {
+                    "error": (
+                        f"Batas sandbox persisten tenant tercapai ({tenant_active}/{tenant_cap}). "
+                        "Tunggu sandbox aktif sebelumnya di-recycle."
+                    )
+                }
 
+        scope_key = f"{tid}:{user_id}:{role}:{session_id}"
         try:
-            result = await self.sandbox.create_persistent(session_id)
+            result = await self.sandbox.create_persistent(scope_key)
         except SandboxUnavailable as e:
             return {"error": f"{e}. sandbox_persist_enable butuh Docker."}
 
@@ -81,7 +96,14 @@ class SandboxPersistEnableTool(Tool):
             return {"error": f"Gagal membuat sandbox persisten: {result['error']}"}
 
         try:
-            await store.create(session_id, result["container_id"], result["volume_name"])
+            await store.create(
+                session_id,
+                result["container_id"],
+                result["volume_name"],
+                tenant_id=tid,
+                owner_user_id=user_id,
+                role=role,
+            )
         except Exception as exc:  # noqa: BLE001 — avoid leaking orphan container/volume
             await self.sandbox.destroy_persistent(result["container_id"], result["volume_name"])
             return {"error": f"Gagal menyimpan state sandbox persisten: {exc}"}

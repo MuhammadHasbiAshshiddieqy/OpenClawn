@@ -215,11 +215,11 @@ class SkillCuratorManager:
 
     @staticmethod
     def _merged_content_safe(name: str, content: str) -> bool:
-        """Audit 2026-09-26 (memory poisoning): konten gabungan sintesis LLM dipindai
-        scanner skill impor sebelum menggantikan skill aktif (isinya masuk prompt)."""
-        from security.skill_scanner import scan_skill
+        """Konten gabungan sintesis LLM dipindai Shield + scanner skill sebelum dipakai."""
+        from security.skill_scanner import scan_skill_content_safe
 
-        return not scan_skill(name, content).blocked
+        safe, _ = scan_skill_content_safe(name, content)
+        return safe
 
     async def _merge(self, a: dict, b: dict, similarity: float, judge: dict) -> None:
         """Terapkan merge langsung (curation_auto=True): winner menyerap, loser 'merged'."""
@@ -237,6 +237,9 @@ class SkillCuratorManager:
         """
         winner, loser = self._pick_winner(a, b)
         merged_content = judge.get("merged_content") or winner["skill_content"]
+        if not self._merged_content_safe(winner["skill_name"], merged_content):
+            log.warning("curation_propose_poisoning_suspected", winner=winner["id"])
+            return
         await self.db.execute(
             """INSERT INTO curation_log (tenant_id, role, action, status, winner_id, loser_ids,
                    similarity, judge_confidence, merged_content, reasoning)
@@ -351,6 +354,9 @@ class SkillCuratorManager:
             return {"applied": False, "reason": "skill sudah berubah sejak diusulkan"}
 
         merged_content = row["merged_content"] or winner["skill_content"]
+        if not self._merged_content_safe(winner["skill_name"], merged_content):
+            log.warning("curation_apply_poisoning_suspected", winner=winner["id"])
+            return {"applied": False, "reason": "konten gabungan ditolak pemindai keamanan"}
         await self._apply_merge(
             winner,
             loser,

@@ -227,9 +227,12 @@ def test_default_roots_empty_when_auth_active_without_allowlist():
     from infra.workspace import default_workdir_roots
 
     assert default_workdir_roots(AppConfig(db_path=":memory:", auth_token="x")) == ()
-    assert default_workdir_roots(
-        AppConfig(db_path=":memory:", auth_token="x", workdir_allowed_roots=("/srv",))
-    ) == ("/srv",)
+    assert (
+        default_workdir_roots(
+            AppConfig(db_path=":memory:", auth_token="x", workdir_allowed_roots=("/srv",))
+        )
+        == ()
+    )
     no_auth = default_workdir_roots(AppConfig(db_path=":memory:"))
     assert no_auth and "/" not in no_auth
 

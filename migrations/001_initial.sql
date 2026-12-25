@@ -33,7 +33,9 @@ CREATE TABLE IF NOT EXISTS memory_l2 (
 -- conversations (multi-agent) karena granularitasnya per-turn, bukan per-transkrip.
 CREATE TABLE IF NOT EXISTS session_turns (
     id INTEGER PRIMARY KEY,
+    tenant_id TEXT NOT NULL DEFAULT 'default',
     session_id TEXT NOT NULL,
+    agent_role TEXT NOT NULL DEFAULT '',
     role TEXT NOT NULL,        -- 'user' | 'assistant'
     content TEXT NOT NULL,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
@@ -48,6 +50,8 @@ CREATE INDEX IF NOT EXISTS idx_session_turns ON session_turns(session_id, id);
 -- diisi user secara manual di UI pada request itu — lihat core/agent_loop.py).
 CREATE TABLE IF NOT EXISTS session_workspace (
     session_id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL DEFAULT 'default',
+    role TEXT NOT NULL DEFAULT '',
     workdir TEXT NOT NULL,
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
@@ -59,6 +63,9 @@ CREATE TABLE IF NOT EXISTS session_workspace (
 -- dari sini di awal tiap AgentLoop.run(), sama pola session_workspace di atas).
 CREATE TABLE IF NOT EXISTS session_sandbox_image (
     session_id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL DEFAULT 'default',
+    owner_user_id TEXT NOT NULL DEFAULT 'default',
+    role TEXT NOT NULL DEFAULT '',
     image_tag TEXT NOT NULL,
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
@@ -72,6 +79,9 @@ CREATE TABLE IF NOT EXISTS session_sandbox_image (
 -- (state operasional murni, bukan audit trail — tak ada nilai menyimpan histori).
 CREATE TABLE IF NOT EXISTS session_sandbox_container (
     session_id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL DEFAULT 'default',
+    owner_user_id TEXT NOT NULL DEFAULT 'default',
+    role TEXT NOT NULL DEFAULT '',
     container_id TEXT NOT NULL,
     volume_name TEXT NOT NULL,
     state TEXT NOT NULL DEFAULT 'running',   -- running | paused
@@ -388,6 +398,8 @@ CREATE TABLE IF NOT EXISTS task_graphs (
     owner_user_id TEXT,                      -- pola sama chat_sessions/approval_log — belum digerbangi endpoint apa pun di versi ini (observability/replay = fase terpisah)
     session_id TEXT NOT NULL,                -- sesi chat ASAL yang memanggil task_graph_submit
     status TEXT NOT NULL DEFAULT 'running',  -- running | completed | failed | partial
+    allowed_tools_json TEXT,
+    creator_access_role TEXT,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     finished_at TIMESTAMP
 );
@@ -616,6 +628,7 @@ CREATE TABLE IF NOT EXISTS vault_secrets (
     key_name TEXT NOT NULL,
     ciphertext TEXT NOT NULL,
     description TEXT DEFAULT '',
+    allowed_roles_json TEXT NOT NULL DEFAULT '[]',
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (tenant_id, key_name)
 );
@@ -689,24 +702,26 @@ CREATE TABLE IF NOT EXISTS memory_embeddings (
     id INTEGER PRIMARY KEY,
     tenant_id TEXT NOT NULL DEFAULT 'default',
     role TEXT NOT NULL,
+    user_id TEXT NOT NULL DEFAULT 'default',
     source_kind TEXT NOT NULL,
     source_id TEXT NOT NULL,
     content_hash TEXT NOT NULL,
     text_preview TEXT NOT NULL,
     vector_json TEXT NOT NULL,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    UNIQUE(tenant_id, role, source_kind, source_id)
+    UNIQUE(tenant_id, role, user_id, source_kind, source_id)
 );
 CREATE INDEX IF NOT EXISTS idx_memory_embeddings_lookup ON memory_embeddings(tenant_id, role, source_kind);
 
 -- ===================== REVOKED NHI AGENT TOKENS (Q3 2027) =====================
 CREATE TABLE IF NOT EXISTS revoked_agent_tokens (
-    jti TEXT PRIMARY KEY,
+    jti TEXT NOT NULL,
     tenant_id TEXT NOT NULL DEFAULT 'default',
     role TEXT,
     revoked_by TEXT,
     expires_at INTEGER,
-    revoked_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    revoked_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (tenant_id, jti)
 );
 CREATE INDEX IF NOT EXISTS idx_revoked_agent_tokens_tenant
     ON revoked_agent_tokens(tenant_id, revoked_at DESC);

@@ -105,6 +105,9 @@ _RATE_LIMITED_PATHS = {
     "/v1/chat/completions",
     "/bots/generate",
     "/bots/quick-create",
+    "/studio/agent-token",
+    "/skills/import",
+    "/evals/run",
 }
 _rate_limiter = RateLimiter()
 _login_rate_limiter = RateLimiter(max_requests=20, window_sec=60)
@@ -142,6 +145,7 @@ async def _run_autopilot(ap: dict) -> int:
                 session_id=session_id,
                 autopilot=True,
                 persist_history=False,
+                workdir_roots=(),
                 tenant_id=ap_tenant,
             ),
             db=db,
@@ -807,6 +811,7 @@ async def auth_and_csrf_middleware(request: Request, call_next):
                 return JSONResponse({"ok": False, "error": "csrf_failed"}, status_code=403)
 
     is_resume_path = path.startswith("/tasks/") and path.endswith("/resume")
+    is_notif_test = path.startswith("/notifications/") and path.endswith("/test")
     if path == "/login" and request.method == "POST":
         login_key = f"login:{request.client.host if request.client else 'unknown'}"
         if not _login_rate_limiter.allow(login_key):
@@ -816,16 +821,16 @@ async def auth_and_csrf_middleware(request: Request, call_next):
                 headers={"Retry-After": "60"},
             )
 
-    if path in _RATE_LIMITED_PATHS or is_hook_path or is_resume_path:
+    if path in _RATE_LIMITED_PATHS or is_hook_path or is_resume_path or is_notif_test:
         tenant_claims_rl = getattr(request.state, "agent_token_claims", None)
         if session_user_id is not None:
             key = f"user:{session_user_id}"
         elif tenant_claims_rl is not None:
-            key = f"nhi:{tenant_claims_rl.jti}"
+            key = f"nhi_user:{tenant_claims_rl.tenant_id}:{tenant_claims_rl.user_id}"
         elif request.state.a2a_authenticated:
             key = f"api:{request.client.host if request.client else 'token'}"
         elif is_hook_path:
-            key = f"hook:{path}"
+            key = f"hook:{request.client.host if request.client else 'unknown'}:{path}"
         else:
             key = request.client.host if request.client else "unknown"
         if not _rate_limiter.allow(key):
@@ -872,6 +877,16 @@ async def auth_and_csrf_middleware(request: Request, call_next):
     response.headers.setdefault("X-Frame-Options", "DENY")
     response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
     response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+    response.headers.setdefault(
+        "Content-Security-Policy",
+        "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; "
+        "img-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'none'; "
+        "base-uri 'self'; form-action 'self'",
+    )
+    if _is_secure_request(request):
+        response.headers.setdefault(
+            "Strict-Transport-Security", "max-age=31536000; includeSubDomains"
+        )
 
     return response
 
@@ -972,7 +987,11 @@ def _workdir_roots_for(request: Request) -> tuple[str, ...]:
     if not CONFIG.auth_active:
         return default_workdir_roots(CONFIG)
     user = getattr(request.state, "user", None)
-    if user is None or not role_at_least(user.access_role, "admin"):
+    if (
+        user is None
+        or not role_at_least(user.access_role, "admin")
+        or current_tenant_id(getattr(user, "tenant_id", None)) != "default"
+    ):
         return ()
     return tuple(CONFIG.workdir_allowed_roots)
 

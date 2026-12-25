@@ -138,15 +138,23 @@ def _verdict_for(score: int) -> str:
     return "clean"
 
 
+_MAX_AST_BLOCK_CHARS = 16_384
+
+
 def _scan_ast(code: str) -> list[tuple[str, int]]:
     """Walk AST satu blok kode → list (temuan, severity). Tak pernah raise.
 
     Blok yang tak parse sebagai Python (prosa, pseudo-code) → [] (di-skip diam).
+    Blok raksasa atau adversarial (RecursionError/MemoryError) ditandai risiko sedang.
     """
+    if len(code) > _MAX_AST_BLOCK_CHARS:
+        return [("ast_block_oversized", _SEV_MED)]
     try:
         tree = ast.parse(code)
     except (SyntaxError, ValueError):
         return []  # bukan Python valid → bukan urusan AST scan
+    except (RecursionError, MemoryError):
+        return [("ast_parser_limit", _SEV_MED)]
     out: list[tuple[str, int]] = []
     aliases: dict[str, str] = {}
     from_aliases: dict[str, tuple[str, str]] = {}
@@ -254,3 +262,16 @@ def scan_skill(name: str, content: str) -> ScanResult:
 
     score = min(score, 100)
     return ScanResult(score=score, verdict=_verdict_for(score), findings=findings)
+
+
+def scan_skill_content_safe(name: str, content: str) -> tuple[bool, str]:
+    """Combined safety gate: Shield prompt-injection scan + AST/pattern skill scanner."""
+    from security.shield import Shield
+
+    safe, reason = Shield.scan_input(f"{name}\n{content}")
+    if not safe:
+        return False, f"ditolak shield: {reason}"
+    scan = scan_skill(name, content)
+    if scan.blocked:
+        return False, f"ditolak scanner (skor {scan.score}): {scan.findings}"
+    return True, ""

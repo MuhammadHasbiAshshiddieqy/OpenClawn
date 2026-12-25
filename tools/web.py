@@ -123,19 +123,21 @@ class _PublicOnlyBackend(httpcore.AsyncNetworkBackend):
 _PROXY_ENV = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy")
 
 
-def _outbound_client() -> httpx.AsyncClient:
+def _outbound_client(timeout: float = 30, *, follow_redirects: bool = False) -> httpx.AsyncClient:
     """Client httpx untuk tool web dengan validasi IP di titik connect.
 
     Bila operator memakai proxy keluar (env *_PROXY), koneksi TCP menuju proxy
     (biasanya IP privat) — pinning dilewati dan resolusi tujuan jadi tanggung
     jawab proxy; `_ssrf_guard` di depan tetap berlaku."""
     if any(os.environ.get(k) for k in _PROXY_ENV):
-        return httpx.AsyncClient(timeout=30)
+        return httpx.AsyncClient(timeout=timeout, follow_redirects=follow_redirects)
     transport = httpx.AsyncHTTPTransport()
     # httpx 0.28 tak mengekspos parameter network_backend; atribut pool ini
     # dikunci versinya di uv.lock dan dijaga test (tests/test_tools.py).
     transport._pool._network_backend = _PublicOnlyBackend()
-    return httpx.AsyncClient(timeout=30, transport=transport)
+    return httpx.AsyncClient(
+        timeout=timeout, transport=transport, follow_redirects=follow_redirects
+    )
 
 
 # Audit 2026-09-25 (#3): credential milik APLIKASI sendiri tak boleh dikirim ke
@@ -162,10 +164,14 @@ _BLOCKED_VAULT_PREFIXES = ("OPENCLAWN_", "AWS_", "PG", "POSTGRES_")
 
 def vault_key_allowed(key: str) -> bool:
     """True bila `key` boleh di-resolve dari Vault untuk http_request."""
-    if any(key.startswith(p) for p in _BLOCKED_VAULT_PREFIXES) or key in _APP_SECRET_KEYS:
+    norm = (key or "").strip().upper()
+    if not norm:
+        return False
+    if any(norm.startswith(p) for p in _BLOCKED_VAULT_PREFIXES) or norm in _APP_SECRET_KEYS:
         return False
     if CONFIG.http_vault_allowed_keys:
-        return key in CONFIG.http_vault_allowed_keys
+        allowed_norm = {k.strip().upper() for k in CONFIG.http_vault_allowed_keys}
+        return norm in allowed_norm
     return True
 
 
@@ -401,7 +407,7 @@ class HttpRequestTool(Tool):
             sensitive_headers: set[str] = set()
             for k, v in headers.items():
                 if isinstance(v, str) and v.startswith("vault:"):
-                    key = v[len("vault:") :]
+                    key = v[len("vault:") :].strip().upper()
                     if not vault_key_allowed(key):
                         return {
                             "error": (
@@ -410,7 +416,11 @@ class HttpRequestTool(Tool):
                                 "OPENCLAWN_HTTP_VAULT_KEYS)."
                             )
                         }
-                    resolved_headers[k] = await vault.get(key)
+                    role = input_data.get("_role")
+                    try:
+                        resolved_headers[k] = await vault.get(key, role=role)
+                    except TypeError:
+                        resolved_headers[k] = await vault.get(key)
                     sensitive_headers.add(str(k))
                 else:
                     resolved_headers[k] = v

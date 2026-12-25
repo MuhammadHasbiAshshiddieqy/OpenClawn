@@ -1,5 +1,6 @@
 import base64
 import hashlib
+import json
 import os
 import re
 
@@ -42,37 +43,63 @@ class Vault:
     def clear_cache(self) -> None:
         self._cache.clear()
 
-    async def get(self, key: str, tenant_id: str | None = None) -> str:
+    async def get(self, key: str, tenant_id: str | None = None, *, role: str | None = None) -> str:
         tid = current_tenant_id(tenant_id if tenant_id is not None else self._tenant_id)
-        cache_key = (tid, key)
-        if cache_key in self._cache:
-            return self._cache[cache_key]
+        norm_key = (key or "").strip().upper()
+        if not norm_key:
+            raise ValueError("Nama credential kosong")
+        cache_key = (tid, norm_key)
+        allowed_roles: list[str] = []
+        row = None
         if self._db is not None and is_encryption_configured():
             try:
                 row = await self._db.fetchone(
-                    "SELECT ciphertext FROM vault_secrets WHERE tenant_id=? AND key_name=?",
-                    (tid, key),
+                    "SELECT ciphertext, allowed_roles_json FROM vault_secrets "
+                    "WHERE tenant_id=? AND key_name=?",
+                    (tid, norm_key),
                 )
-            except Exception:  # noqa: BLE001 — DB lama/test tanpa tabel vault_secrets fallback ke env
-                row = None
-            if row and row.get("ciphertext"):
+            except Exception:  # noqa: BLE001 — fallback schema lama tanpa allowed_roles_json
                 try:
-                    value = decrypt_secret(row["ciphertext"])
-                    if value:
-                        self._cache[cache_key] = value
-                        return value
-                except (InvalidToken, ValueError):
-                    pass
-        if key in _BLOCKED_ENV_KEYS or any(key.startswith(p) for p in _BLOCKED_ENV_PREFIXES):
-            raise ValueError(f"Credential '{key}' tidak diizinkan diakses dari environment")
-        if tid != "default" and key not in _PROVIDER_KEY_NAMES:
+                    row = await self._db.fetchone(
+                        "SELECT ciphertext FROM vault_secrets WHERE tenant_id=? AND key_name=?",
+                        (tid, norm_key),
+                    )
+                except Exception:  # noqa: BLE001
+                    row = None
+            if row and row.get("allowed_roles_json"):
+                try:
+                    parsed = json.loads(row["allowed_roles_json"])
+                    if isinstance(parsed, list):
+                        allowed_roles = [str(r).strip() for r in parsed if str(r).strip()]
+                except (json.JSONDecodeError, TypeError):
+                    allowed_roles = []
+        if role:
+            if role == "security" and role not in allowed_roles:
+                raise ValueError(f"Role 'security' tidak diizinkan mengakses secret '{norm_key}'")
+            if allowed_roles and role not in allowed_roles:
+                raise ValueError(f"Role '{role}' tidak diizinkan mengakses secret '{norm_key}'")
+        if cache_key in self._cache:
+            return self._cache[cache_key]
+        if row and row.get("ciphertext"):
+            try:
+                value = decrypt_secret(row["ciphertext"])
+                if value:
+                    self._cache[cache_key] = value
+                    return value
+            except (InvalidToken, ValueError):
+                pass
+        if norm_key in _BLOCKED_ENV_KEYS or any(
+            norm_key.startswith(p) for p in _BLOCKED_ENV_PREFIXES
+        ):
+            raise ValueError(f"Credential '{norm_key}' tidak diizinkan diakses dari environment")
+        if tid != "default" and norm_key not in _PROVIDER_KEY_NAMES:
             raise ValueError(
-                f"Credential '{key}' tidak ditemukan di vault tenant '{tid}' "
+                f"Credential '{norm_key}' tidak ditemukan di vault tenant '{tid}' "
                 "(fallback environment host dinonaktifkan untuk tenant non-default)"
             )
-        value = os.environ.get(key)
+        value = os.environ.get(norm_key)
         if not value:
-            raise ValueError(f"Credential '{key}' tidak ditemukan di vault maupun environment")
+            raise ValueError(f"Credential '{norm_key}' tidak ditemukan di vault maupun environment")
         self._cache[cache_key] = value
         return value
 
@@ -90,7 +117,13 @@ class VaultStore:
         self._tenant_id = tenant_id
 
     async def set_secret(
-        self, key_name: str, plaintext: str, description: str = "", tenant_id: str | None = None
+        self,
+        key_name: str,
+        plaintext: str,
+        description: str = "",
+        tenant_id: str | None = None,
+        *,
+        allowed_roles: list[str] | None = None,
     ) -> dict:
         tid = current_tenant_id(tenant_id if tenant_id is not None else self._tenant_id)
         key = (key_name or "").strip().upper()
@@ -100,17 +133,26 @@ class VaultStore:
             )
         if not plaintext or not plaintext.strip():
             raise ValueError("Nilai secret tidak boleh kosong")
+        roles_clean = [str(r).strip() for r in (allowed_roles or []) if str(r).strip()]
         ciphertext = encrypt_secret(plaintext.strip())
         await self.db.execute(
-            """INSERT INTO vault_secrets (tenant_id, key_name, ciphertext, description, updated_at)
-               VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)
+            """INSERT INTO vault_secrets
+               (tenant_id, key_name, ciphertext, description, allowed_roles_json, updated_at)
+               VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
                ON CONFLICT(tenant_id, key_name) DO UPDATE SET
                    ciphertext=excluded.ciphertext,
                    description=excluded.description,
+                   allowed_roles_json=excluded.allowed_roles_json,
                    updated_at=CURRENT_TIMESTAMP""",
-            (tid, key, ciphertext, (description or "").strip()[:160]),
+            (
+                tid,
+                key,
+                ciphertext,
+                (description or "").strip()[:160],
+                json.dumps(roles_clean),
+            ),
         )
-        return {"ok": True, "key_name": key, "tenant_id": tid}
+        return {"ok": True, "key_name": key, "tenant_id": tid, "allowed_roles": roles_clean}
 
     async def delete_secret(self, key_name: str, tenant_id: str | None = None) -> dict:
         tid = current_tenant_id(tenant_id if tenant_id is not None else self._tenant_id)
@@ -126,20 +168,26 @@ class VaultStore:
         """Kembalikan metadata key saja — TIDAK PERNAH nilai secret/ciphertext."""
         tid = current_tenant_id(tenant_id if tenant_id is not None else self._tenant_id)
         rows = await self.db.fetchall(
-            "SELECT key_name, description, updated_at FROM vault_secrets "
+            "SELECT key_name, description, allowed_roles_json, updated_at FROM vault_secrets "
             "WHERE tenant_id=? ORDER BY key_name",
             (tid,),
         )
-        db_map: dict[str, dict] = {
-            r["key_name"]: {
+        db_map: dict[str, dict] = {}
+        for r in rows:
+            try:
+                roles = json.loads(r.get("allowed_roles_json") or "[]")
+                if not isinstance(roles, list):
+                    roles = []
+            except (json.JSONDecodeError, TypeError):
+                roles = []
+            db_map[r["key_name"]] = {
                 "key_name": r["key_name"],
                 "description": r.get("description") or "",
+                "allowed_roles": [str(x) for x in roles],
                 "updated_at": str(r.get("updated_at") or ""),
                 "source": "vault",
                 "configured": True,
             }
-            for r in rows
-        }
         return list(db_map.values())
 
     async def provider_key_status(self) -> list[dict]:

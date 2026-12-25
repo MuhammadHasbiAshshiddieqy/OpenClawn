@@ -105,6 +105,29 @@ _ADDED_COLUMNS: dict[str, list[tuple[str, str]]] = {
     ],
     "task_graphs": [
         ("tenant_id", "TEXT DEFAULT 'default'"),
+        ("allowed_tools_json", "TEXT"),
+        ("creator_access_role", "TEXT"),
+    ],
+    "session_turns": [
+        ("tenant_id", "TEXT NOT NULL DEFAULT 'default'"),
+        ("agent_role", "TEXT NOT NULL DEFAULT ''"),
+    ],
+    "session_workspace": [
+        ("tenant_id", "TEXT NOT NULL DEFAULT 'default'"),
+        ("role", "TEXT NOT NULL DEFAULT ''"),
+    ],
+    "session_sandbox_image": [
+        ("tenant_id", "TEXT NOT NULL DEFAULT 'default'"),
+        ("owner_user_id", "TEXT NOT NULL DEFAULT 'default'"),
+        ("role", "TEXT NOT NULL DEFAULT ''"),
+    ],
+    "session_sandbox_container": [
+        ("tenant_id", "TEXT NOT NULL DEFAULT 'default'"),
+        ("owner_user_id", "TEXT NOT NULL DEFAULT 'default'"),
+        ("role", "TEXT NOT NULL DEFAULT ''"),
+    ],
+    "vault_secrets": [
+        ("allowed_roles_json", "TEXT NOT NULL DEFAULT '[]'"),
     ],
     "autopilots": [
         ("tenant_id", "TEXT DEFAULT 'default'"),
@@ -434,12 +457,13 @@ class DatabaseManager:
                     key_name TEXT NOT NULL,
                     ciphertext TEXT NOT NULL,
                     description TEXT DEFAULT '',
+                    allowed_roles_json TEXT NOT NULL DEFAULT '[]',
                     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                     PRIMARY KEY (tenant_id, key_name)
                 );
                 INSERT INTO vault_secrets_new
-                    (tenant_id, key_name, ciphertext, description, updated_at)
-                    SELECT 'default', key_name, ciphertext, description, updated_at
+                    (tenant_id, key_name, ciphertext, description, allowed_roles_json, updated_at)
+                    SELECT 'default', key_name, ciphertext, description, '[]', updated_at
                     FROM vault_secrets;
                 DROP TABLE vault_secrets;
                 ALTER TABLE vault_secrets_new RENAME TO vault_secrets;
@@ -505,6 +529,63 @@ class DatabaseManager:
                     FROM custom_tools;
                 DROP TABLE custom_tools;
                 ALTER TABLE custom_tools_new RENAME TO custom_tools;
+                """
+            )
+
+        async with db.execute("PRAGMA table_info(memory_embeddings)") as cursor:
+            emb_cols = {row[1] async for row in cursor}
+        if emb_cols and "user_id" not in emb_cols:
+            await db.executescript(
+                """
+                CREATE TABLE memory_embeddings_new (
+                    id INTEGER PRIMARY KEY,
+                    tenant_id TEXT NOT NULL DEFAULT 'default',
+                    role TEXT NOT NULL,
+                    user_id TEXT NOT NULL DEFAULT 'default',
+                    source_kind TEXT NOT NULL,
+                    source_id TEXT NOT NULL,
+                    content_hash TEXT NOT NULL,
+                    text_preview TEXT NOT NULL,
+                    vector_json TEXT NOT NULL,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    UNIQUE(tenant_id, role, user_id, source_kind, source_id)
+                );
+                INSERT INTO memory_embeddings_new
+                    (id, tenant_id, role, user_id, source_kind, source_id,
+                     content_hash, text_preview, vector_json, created_at)
+                    SELECT id, tenant_id, role, 'default', source_kind, source_id,
+                           content_hash, text_preview, vector_json, created_at
+                    FROM memory_embeddings;
+                DROP TABLE memory_embeddings;
+                ALTER TABLE memory_embeddings_new RENAME TO memory_embeddings;
+                CREATE INDEX IF NOT EXISTS idx_memory_embeddings_lookup
+                    ON memory_embeddings(tenant_id, role, source_kind);
+                """
+            )
+
+        async with db.execute("PRAGMA table_info(revoked_agent_tokens)") as cursor:
+            rev_rows = [row async for row in cursor]
+        rev_pk_cols = {row[1] for row in rev_rows if row[5]}
+        if rev_rows and "tenant_id" not in rev_pk_cols:
+            await db.executescript(
+                """
+                CREATE TABLE revoked_agent_tokens_new (
+                    jti TEXT NOT NULL,
+                    tenant_id TEXT NOT NULL DEFAULT 'default',
+                    role TEXT,
+                    revoked_by TEXT,
+                    expires_at INTEGER,
+                    revoked_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    PRIMARY KEY (tenant_id, jti)
+                );
+                INSERT OR IGNORE INTO revoked_agent_tokens_new
+                    (jti, tenant_id, role, revoked_by, expires_at, revoked_at)
+                    SELECT jti, COALESCE(tenant_id, 'default'), role, revoked_by, expires_at, revoked_at
+                    FROM revoked_agent_tokens;
+                DROP TABLE revoked_agent_tokens;
+                ALTER TABLE revoked_agent_tokens_new RENAME TO revoked_agent_tokens;
+                CREATE INDEX IF NOT EXISTS idx_revoked_agent_tokens_tenant
+                    ON revoked_agent_tokens(tenant_id, revoked_at DESC);
                 """
             )
 

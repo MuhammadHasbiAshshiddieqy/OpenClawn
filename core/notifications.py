@@ -339,15 +339,28 @@ async def send_notification(
     own_client = http_client is None
     client = http_client or _outbound_client()
     try:
-        resp = await client.post(url, content=raw_body, headers=headers, timeout=10.0)
-        ok = 200 <= resp.status_code < 300
-        status_text = f"HTTP {resp.status_code}"
-        err = None if ok else (resp.text[:200] or status_text)
+        from tools.web import _stream_capped
+
+        status_code, body_text, _trunc = await asyncio.wait_for(
+            _stream_capped(
+                client,
+                "POST",
+                url,
+                8192,
+                content=raw_body,
+                headers=headers,
+                timeout=10.0,
+            ),
+            timeout=15.0,
+        )
+        ok = 200 <= status_code < 300
+        status_text = f"HTTP {status_code}"
+        err = None if ok else (body_text[:200] or status_text)
         if hook.get("id") is not None:
             await NotificationWebhookStore(db).record_delivery(
                 int(hook["id"]), ok, status_text, err, tenant_id=hook.get("tenant_id")
             )
-        return {"ok": ok, "status_code": resp.status_code, "error": err}
+        return {"ok": ok, "status_code": status_code, "error": err}
     except Exception as exc:  # noqa: BLE001 — fail-soft webhook delivery
         err_msg = str(exc)[:300]
         if hook.get("id") is not None:

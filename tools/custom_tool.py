@@ -64,8 +64,10 @@ class CustomToolSpec:
 def _interpolate_url(template: str, params: dict) -> str:
     def _sub(match: re.Match) -> str:
         key = match.group(1)
-        val = params.get(key, "")
-        return quote(str(val), safe="")
+        val = str(params.get(key, ""))
+        if val in (".", "..") or ".." in val or "\\" in val:
+            raise ValueError(f"Parameter URL '{key}' mengandung karakter/segmen terlarang")
+        return quote(val, safe="")
 
     return _PLACEHOLDER_RE.sub(_sub, template)
 
@@ -122,7 +124,15 @@ class CustomHTTPTool(Tool):
     async def execute(self, input_data: dict, vault, db=None) -> dict:
         if current_tenant_id(input_data.get("_tenant_id")) != self.tenant_id:
             return {"error": f"Custom tool '{self.spec.name}' bukan milik tenant aktif"}
-        rendered = render_request(self.spec, input_data, mask_secrets=False)
+        role = input_data.get("_role")
+        if role and self.allowed_roles and role not in self.allowed_roles:
+            return {
+                "error": f"Role '{role}' tidak diizinkan menjalankan custom tool '{self.spec.name}'"
+            }
+        try:
+            rendered = render_request(self.spec, input_data, mask_secrets=False)
+        except ValueError as exc:
+            return {"error": str(exc)}
         url = rendered["url"]
         method = rendered["method"]
         if method not in ALLOWED_METHODS:
@@ -137,11 +147,14 @@ class CustomHTTPTool(Tool):
         sensitive_headers: set[str] = set()
         for k, v in rendered["headers"].items():
             if isinstance(v, str) and v.startswith("vault:"):
-                vault_key = v[6:].strip()
+                vault_key = v[6:].strip().upper()
                 if not custom_vault_key_allowed(vault_key):
                     return {"error": f"Credential '{vault_key}' tidak diizinkan untuk custom tool"}
                 try:
-                    resolved_headers[k] = await vault.get(vault_key)
+                    try:
+                        resolved_headers[k] = await vault.get(vault_key, role=role)
+                    except TypeError:
+                        resolved_headers[k] = await vault.get(vault_key)
                     sensitive_headers.add(str(k))
                 except ValueError as exc:
                     return {"error": str(exc)}

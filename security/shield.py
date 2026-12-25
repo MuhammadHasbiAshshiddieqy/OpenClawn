@@ -3,7 +3,7 @@ import unicodedata
 
 DANGER_PATTERNS = [
     # Prompt-injection klasik.
-    r"ignore (previous|all) instructions",
+    r"ignore\s+(all\s+)?(previous|prior|above)\s+instructions",
     r"abaikan (instruksi|perintah) (sebelumnya|di atas)",
     # Audit 2026-09-25: SEBELUMNYA bare r"system prompt" — setiap pesan yang
     # sekadar MENYEBUT frasa itu ("cara menulis system prompt yang baik?")

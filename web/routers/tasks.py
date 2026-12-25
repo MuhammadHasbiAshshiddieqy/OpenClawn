@@ -14,6 +14,7 @@ from infra.tenant import current_tenant_id
 from web.runtime import get_main
 
 router = APIRouter()
+_RESUMING_CHECKPOINTS: set[str] = set()
 
 
 async def _list_task_graphs_for(m, request: Request, limit: int = 50) -> list[dict]:
@@ -116,13 +117,18 @@ async def tasks_page(request: Request, selected: str = ""):
 async def list_checkpoints(request: Request, limit: int = 30, resumable_only: bool = False):
     m = get_main()
     clamped = max(1, min(100, limit))
+    user_filter = m._session_owner_filter(request)
+    strict = bool(m.CONFIG.strict_ownership or (m.CONFIG.auth_active and user_filter is not None))
     runs = await RunCheckpointer(m.db).list_runs(
         limit=clamped,
         resumable_only=resumable_only,
-        user_id=m._session_owner_filter(request),
-        strict_ownership=m.CONFIG.strict_ownership,
+        user_id=user_filter,
+        strict_ownership=strict,
     )
-    return {"checkpoints": runs}
+    sanitized = [
+        {k: v for k, v in r.items() if k not in ("messages", "idempotency_results")} for r in runs
+    ]
+    return {"checkpoints": sanitized}
 
 
 @router.post("/tasks/checkpoints/{run_id}/resume")
@@ -130,7 +136,8 @@ async def resume_checkpoint(request: Request, run_id: str):
     m = get_main()
     m._require_role(request, "member")
     want_json = "application/json" in (request.headers.get("accept") or "")
-    cp = await RunCheckpointer(m.db).load(run_id)
+    tid = current_tenant_id()
+    cp = await RunCheckpointer(m.db).load(run_id, tenant_id=tid)
     if cp is None:
         return (
             JSONResponse({"ok": False, "error": "checkpoint not found"}, status_code=404)
@@ -140,27 +147,84 @@ async def resume_checkpoint(request: Request, run_id: str):
     owner = cp["user_id"] if cp.get("user_id") and cp["user_id"] != "default" else None
     if not m._can_access_owned_resource(request, owner):
         raise StarletteHTTPException(status_code=403, detail="forbidden")
-    agent = m.AgentLoop(
-        AgentConfig(
-            role=cp["role"],
-            session_id=cp["session_id"],
-            user_id=cp.get("user_id") or "default",
-            autopilot=True,
-            run_id=run_id,
-            resume_from_run_id=run_id,
-            workdir_roots=m._workdir_roots_for(request),
-            access_role=m._access_role_of(request),
-            tenant_id=current_tenant_id(),
-        ),
-        db=m.db,
-        approval=m.approval_gate,
-        question_gate=m.question_gate,
-    )
-    tokens: list[str] = []
-    async for ev in agent.run(cp["prompt"]):
-        if ev.type == "token":
-            tokens.append(ev.text)
+    if cp.get("role") not in m.available_roles():
+        return (
+            JSONResponse({"ok": False, "error": "unknown checkpoint role"}, status_code=400)
+            if want_json
+            else RedirectResponse(url="/tasks", status_code=303)
+        )
+    if cp.get("status") not in ("paused", "aborted", "failed", "running"):
+        return (
+            JSONResponse(
+                {"ok": False, "error": f"checkpoint status '{cp.get('status')}' cannot be resumed"},
+                status_code=409,
+            )
+            if want_json
+            else RedirectResponse(url="/tasks", status_code=303)
+        )
+    from core.runtime_control import RUNTIME_CONTROL
+
+    if run_id in _RESUMING_CHECKPOINTS or run_id in RUNTIME_CONTROL._runs:
+        return (
+            JSONResponse({"ok": False, "error": "checkpoint already running"}, status_code=409)
+            if want_json
+            else RedirectResponse(url="/tasks", status_code=303)
+        )
+    _RESUMING_CHECKPOINTS.add(run_id)
+    try:
+        claim = await m.db.execute(
+            "UPDATE run_checkpoints SET status='running', updated_at=CURRENT_TIMESTAMP "
+            "WHERE run_id=? AND tenant_id=? AND status IN ('paused', 'aborted', 'failed', 'running')",
+            (run_id, tid),
+        )
+        if not claim.rowcount:
+            return (
+                JSONResponse({"ok": False, "error": "checkpoint already running"}, status_code=409)
+                if want_json
+                else RedirectResponse(url="/tasks", status_code=303)
+            )
+
+        caller_role = m._access_role_of(request)
+        creator_role = (cp.get("turn") or {}).get("creator_access_role")
+        _RANK = {"viewer": 0, "member": 1, "admin": 2}
+        eff_role = caller_role
+        eff_roots = m._workdir_roots_for(request)
+        if creator_role in _RANK and eff_role in _RANK and _RANK[creator_role] < _RANK[eff_role]:
+            eff_role = creator_role
+            eff_roots = ()
+        elif creator_role != "admin" and eff_role == "admin":
+            eff_roots = ()
+
+        agent = m.AgentLoop(
+            AgentConfig(
+                role=cp["role"],
+                session_id=cp["session_id"],
+                user_id=cp.get("user_id") or "default",
+                autopilot=True,
+                run_id=run_id,
+                resume_from_run_id=run_id,
+                workdir_roots=eff_roots,
+                access_role=eff_role,
+                tenant_id=tid,
+            ),
+            db=m.db,
+            approval=m.approval_gate,
+            question_gate=m.question_gate,
+        )
+        tokens: list[str] = []
+        err_msg: str | None = None
+        async for ev in agent.run(cp["prompt"]):
+            if ev.type == "token":
+                tokens.append(ev.text)
+            elif ev.type == "guardrail" and ev.replacement_text is not None:
+                tokens = [ev.replacement_text]
+            elif ev.type == "error":
+                err_msg = ev.text or ev.detail or "checkpoint resume failed"
+    finally:
+        _RESUMING_CHECKPOINTS.discard(run_id)
     if want_json:
+        if err_msg:
+            return JSONResponse({"ok": False, "run_id": run_id, "error": err_msg}, status_code=500)
         return JSONResponse({"ok": True, "run_id": run_id, "output": "".join(tokens)[:2000]})
     return RedirectResponse(url="/tasks", status_code=303)
 

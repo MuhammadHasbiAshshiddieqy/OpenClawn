@@ -111,8 +111,10 @@ class HybridMemoryIndex:
         text: str,
         *,
         tenant_id: str | None = None,
+        user_id: str = "default",
     ) -> None:
         tid = current_tenant_id(tenant_id)
+        uid = (user_id or "default").strip() or "default"
         cleaned = (text or "").strip()
         if not cleaned:
             return
@@ -120,15 +122,38 @@ class HybridMemoryIndex:
         vec = await embed_text(cleaned, self.config)
         await self.db.execute(
             """INSERT INTO memory_embeddings
-               (tenant_id, role, source_kind, source_id, content_hash, text_preview, vector_json)
-               VALUES (?, ?, ?, ?, ?, ?, ?)
-               ON CONFLICT(tenant_id, role, source_kind, source_id) DO UPDATE SET
+               (tenant_id, role, user_id, source_kind, source_id, content_hash, text_preview, vector_json)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+               ON CONFLICT(tenant_id, role, user_id, source_kind, source_id) DO UPDATE SET
                    content_hash=excluded.content_hash,
                    text_preview=excluded.text_preview,
                    vector_json=excluded.vector_json,
                    created_at=CURRENT_TIMESTAMP""",
-            (tid, role, source_kind, str(source_id), digest, cleaned[:300], json.dumps(vec)),
+            (tid, role, uid, source_kind, str(source_id), digest, cleaned[:300], json.dumps(vec)),
         )
+
+    async def delete(
+        self,
+        role: str,
+        source_kind: str,
+        source_id: str,
+        *,
+        tenant_id: str | None = None,
+        user_id: str | None = None,
+    ) -> None:
+        tid = current_tenant_id(tenant_id)
+        if user_id is not None:
+            await self.db.execute(
+                "DELETE FROM memory_embeddings WHERE tenant_id=? AND role=? AND user_id=? "
+                "AND source_kind=? AND source_id=?",
+                (tid, role, (user_id or "default"), source_kind, str(source_id)),
+            )
+        else:
+            await self.db.execute(
+                "DELETE FROM memory_embeddings WHERE tenant_id=? AND role=? "
+                "AND source_kind=? AND source_id=?",
+                (tid, role, source_kind, str(source_id)),
+            )
 
     async def search(
         self,
@@ -138,21 +163,23 @@ class HybridMemoryIndex:
         top_k: int = 5,
         source_kind: str | None = None,
         tenant_id: str | None = None,
+        user_id: str = "default",
     ) -> list[dict]:
         tid = current_tenant_id(tenant_id)
+        uid = (user_id or "default").strip() or "default"
         if source_kind:
             rows = await self.db.fetchall(
                 """SELECT source_kind, source_id, text_preview, vector_json
                    FROM memory_embeddings
-                   WHERE tenant_id=? AND role=? AND source_kind=?""",
-                (tid, role, source_kind),
+                   WHERE tenant_id=? AND role=? AND user_id=? AND source_kind=?""",
+                (tid, role, uid, source_kind),
             )
         else:
             rows = await self.db.fetchall(
                 """SELECT source_kind, source_id, text_preview, vector_json
                    FROM memory_embeddings
-                   WHERE tenant_id=? AND role=?""",
-                (tid, role),
+                   WHERE tenant_id=? AND role=? AND user_id=?""",
+                (tid, role, uid),
             )
         if not rows:
             return []
@@ -179,17 +206,20 @@ class HybridMemoryIndex:
         """Incrementally index existing L2 memory facts into `memory_embeddings`."""
         tid = current_tenant_id(tenant_id)
         rows = await self.db.fetchall(
-            """SELECT id, role, fact FROM memory_l2
+            """SELECT id, role, user_id, fact FROM memory_l2
                WHERE (tenant_id=? OR (?='default' AND tenant_id IS NULL))
                ORDER BY id DESC LIMIT ?""",
             (tid, tid, limit),
         )
         existing_rows = await self.db.fetchall(
-            """SELECT role, source_id, content_hash FROM memory_embeddings
+            """SELECT role, user_id, source_id, content_hash FROM memory_embeddings
                WHERE tenant_id=? AND source_kind='l2'""",
             (tid,),
         )
-        existing = {(r["role"], str(r["source_id"])): r["content_hash"] for r in existing_rows}
+        existing = {
+            (r["role"], (r.get("user_id") or "default"), str(r["source_id"])): r["content_hash"]
+            for r in existing_rows
+        }
         indexed = 0
         skipped = 0
         for r in rows:
@@ -197,12 +227,13 @@ class HybridMemoryIndex:
             if not cleaned:
                 skipped += 1
                 continue
+            uid = (r.get("user_id") or "default").strip() or "default"
             digest = hashlib.sha256(cleaned.encode("utf-8")).hexdigest()[:32]
-            key = (r["role"], str(r["id"]))
+            key = (r["role"], uid, str(r["id"]))
             if existing.get(key) == digest:
                 skipped += 1
                 continue
-            await self.upsert(r["role"], "l2", str(r["id"]), cleaned, tenant_id=tid)
+            await self.upsert(r["role"], "l2", str(r["id"]), cleaned, tenant_id=tid, user_id=uid)
             indexed += 1
         return {"ok": True, "indexed": indexed, "skipped": skipped, "total": len(rows)}
 

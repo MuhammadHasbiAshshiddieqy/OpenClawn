@@ -53,7 +53,8 @@ class RunCheckpointer:
                     status, messages_json, idempotency_keys_json, turn_json, updated_at)
                    VALUES (?, ?, ?, ?, ?, ?, 0, 'running', '[]', '{}', '{}', CURRENT_TIMESTAMP)
                    ON CONFLICT(run_id) DO UPDATE SET
-                       status='running', error=NULL, updated_at=CURRENT_TIMESTAMP""",
+                       status='running', error=NULL, updated_at=CURRENT_TIMESTAMP
+                   WHERE run_checkpoints.tenant_id = excluded.tenant_id""",
                 (run_id, session_id, role, tid, user_id or "default", (prompt or "")[:4000]),
             )
         except Exception as exc:  # noqa: BLE001 — checkpointing must not break turns
@@ -68,7 +69,9 @@ class RunCheckpointer:
         turn_summary: dict,
         *,
         status: str = "running",
+        tenant_id: str | None = None,
     ) -> None:
+        tid = current_tenant_id(tenant_id)
         try:
             msgs_raw = json.dumps(messages, ensure_ascii=False, default=str)
             if len(msgs_raw.encode("utf-8")) > MAX_CHECKPOINT_MESSAGES_BYTES:
@@ -81,21 +84,27 @@ class RunCheckpointer:
                 """UPDATE run_checkpoints
                    SET hop_index=?, status=?, messages_json=?, idempotency_keys_json=?,
                        turn_json=?, updated_at=CURRENT_TIMESTAMP
-                   WHERE run_id=?""",
-                (hop_index, status, msgs_raw, idem_raw, turn_raw, run_id),
+                   WHERE run_id=? AND tenant_id=?""",
+                (hop_index, status, msgs_raw, idem_raw, turn_raw, run_id, tid),
             )
         except Exception as exc:  # noqa: BLE001
             log.warning("checkpoint_save_failed", run_id=run_id, hop=hop_index, error=str(exc))
 
     async def mark_finished(
-        self, run_id: str, status: str = "completed", error: str | None = None
+        self,
+        run_id: str,
+        status: str = "completed",
+        error: str | None = None,
+        *,
+        tenant_id: str | None = None,
     ) -> None:
+        tid = current_tenant_id(tenant_id)
         try:
             await self.db.execute(
                 """UPDATE run_checkpoints
                    SET status=?, error=?, updated_at=CURRENT_TIMESTAMP
-                   WHERE run_id=?""",
-                (status, (error or "")[:1000] if error else None, run_id),
+                   WHERE run_id=? AND tenant_id=?""",
+                (status, (error or "")[:1000] if error else None, run_id, tid),
             )
         except Exception as exc:  # noqa: BLE001
             log.warning("checkpoint_finish_failed", run_id=run_id, error=str(exc))

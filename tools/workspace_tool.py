@@ -43,7 +43,12 @@ class SetWorkdirTool(Tool):
 
         CURRENT_WORKSPACE_ROOT.set(resolved)
         if db is not None:
-            await SessionWorkspaceStore(db).set(session_id, resolved)
+            await SessionWorkspaceStore(db).set(
+                session_id,
+                resolved,
+                tenant_id=input_data.get("_tenant_id"),
+                role=input_data.get("_role"),
+            )
 
         return {"ok": True, "workdir": resolved}
 

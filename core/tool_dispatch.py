@@ -29,7 +29,9 @@ _PRIVATE_DATA_TOOLS = frozenset(
         "file_read",
         "read_many",
         "file_info",
+        "list_dir",
         "dir_tree",
+        "glob",
         "grep",
         "pdf_read",
         "doc_read",
@@ -38,12 +40,13 @@ _PRIVATE_DATA_TOOLS = frozenset(
         "db_query",
         "memory_search",
         "shell_run",
+        "code_run",
         "git_diff",
         "git_log",
         "git_status",
     }
 )
-_EXFIL_TOOLS = frozenset({"web_fetch"})
+_EXFIL_TOOLS = frozenset({"web_fetch", "web_search", "http_request"})
 
 # Read-only, side-effect-free tools safe to execute concurrently within a single
 # LLM hop when policy allows and no approval/taint boundary is crossed.
@@ -107,14 +110,16 @@ def can_parallelize_tool_batch(
     return True
 
 
-def _trust_mode_exempt(name: str, tool_input: dict) -> bool:
+def _trust_mode_exempt(name: str, tool_input: dict, tenant_id: str | None = None) -> bool:
     """True bila panggilan ini TAK boleh dilewati trust mode."""
     if name in _TRUST_MODE_EXEMPT:
         return True
+    if name.startswith("mcp__"):
+        return True
     if name.startswith("custom__"):
-        from tools import TOOL_REGISTRY
+        from tools import resolve_tool
 
-        tool_obj = TOOL_REGISTRY.get(name)
+        tool_obj = resolve_tool(name, tenant_id)
         if tool_obj is not None and callable(getattr(tool_obj, "uses_vault_credential", None)):
             if tool_obj.uses_vault_credential():
                 return True

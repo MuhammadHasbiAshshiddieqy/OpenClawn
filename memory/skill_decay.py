@@ -129,14 +129,17 @@ class SkillDecayManager:
                 reverse=True,
             )
         ][: self.config.max_active_skills]
-        # I2: beri 1 slot percobaan untuk draft yang trigger-nya cocok — satu-satunya
-        # cara draft bisa terbukti & dipromosikan. Draft trial TIDAK menggusur active.
+        # I2: beri 1 slot percobaan untuk draft lokal (BUKAN hasil impor) yang lolos scanner.
         draft_rows = await self.db.fetchall(
             f"""SELECT {cols} FROM skills
                WHERE tenant_id=? AND role=? AND status='draft' AND trigger_pattern IS NOT NULL
+                 AND COALESCE(generator_model, '') != 'imported'
+                 AND COALESCE(visibility, 'private') != 'inherited'
                ORDER BY draft_success_count DESC, id DESC LIMIT ?""",
             (self.tenant_id, self.role, _CANDIDATE_LIMIT),
         )
+        from security.skill_scanner import scan_skill_content_safe
+
         draft_scored = [
             (
                 trigger_score(query, r["trigger_pattern"]),
@@ -145,6 +148,7 @@ class SkillDecayManager:
                 r,
             )
             for r in draft_rows
+            if scan_skill_content_safe(r.get("skill_name") or "", r.get("skill_content") or "")[0]
         ]
         trial = [
             item[3]
@@ -154,6 +158,9 @@ class SkillDecayManager:
                 reverse=True,
             )
         ][:1]
+        if self.role == "security":
+            # Keep security auditor isolated from cross-role shared/inherited skills.
+            return active + trial
         shared_rows = await self.db.fetchall(
             f"""SELECT {cols} FROM skills
                WHERE tenant_id=? AND role!=? AND status='active'
@@ -214,33 +221,46 @@ class SkillDecayManager:
         Hanya berefek pada skill berstatus 'draft'. Return ringkasan untuk audit.
         """
         row = await self.db.fetchone(
-            "SELECT status, draft_success_count, confidence FROM skills WHERE id=? AND tenant_id=?",
-            (skill_id, self.tenant_id),
+            "SELECT skill_name, skill_content, status, draft_success_count, confidence, "
+            "generator_model, visibility FROM skills WHERE id=? AND tenant_id=? AND role=?",
+            (skill_id, self.tenant_id, self.role),
         )
         if not row or row["status"] != "draft":
+            return {"skill_id": skill_id, "action": "noop"}
+        if (row.get("generator_model") or "") == "imported" or (
+            row.get("visibility") or "private"
+        ) == "inherited":
             return {"skill_id": skill_id, "action": "noop"}
 
         if not success:
             await self.db.execute(
-                "UPDATE skills SET draft_success_count=0 WHERE id=? AND tenant_id=?",
-                (skill_id, self.tenant_id),
+                "UPDATE skills SET draft_success_count=0 WHERE id=? AND tenant_id=? AND role=?",
+                (skill_id, self.tenant_id, self.role),
             )
             return {"skill_id": skill_id, "action": "reset"}
 
         new_count = (row["draft_success_count"] or 0) + 1
         if new_count >= self.config.draft_promote_uses:
+            from security.skill_scanner import scan_skill_content_safe
+
+            safe, _reason = scan_skill_content_safe(
+                row.get("skill_name") or "", row.get("skill_content") or ""
+            )
+            if not safe:
+                return {"skill_id": skill_id, "action": "blocked"}
             # Promote: status active + confidence minimal ke ambang (threshold/5).
             promoted_conf = max(row["confidence"] or 0.0, self.config.confidence_threshold / 5.0)
             await self.db.execute(
                 """UPDATE skills SET status='active', draft_success_count=?,
-                       confidence=?, last_used_at=datetime('now') WHERE id=? AND tenant_id=?""",
-                (new_count, promoted_conf, skill_id, self.tenant_id),
+                       confidence=?, last_used_at=datetime('now')
+                   WHERE id=? AND tenant_id=? AND role=?""",
+                (new_count, promoted_conf, skill_id, self.tenant_id, self.role),
             )
             return {"skill_id": skill_id, "action": "promoted", "uses": new_count}
 
         await self.db.execute(
-            "UPDATE skills SET draft_success_count=? WHERE id=? AND tenant_id=?",
-            (new_count, skill_id, self.tenant_id),
+            "UPDATE skills SET draft_success_count=? WHERE id=? AND tenant_id=? AND role=?",
+            (new_count, skill_id, self.tenant_id, self.role),
         )
         return {"skill_id": skill_id, "action": "incremented", "uses": new_count}
 

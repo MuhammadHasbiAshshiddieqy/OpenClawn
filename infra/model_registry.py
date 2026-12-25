@@ -40,7 +40,9 @@ _IPV4_COMPAT_V6 = ipaddress.ip_network("::/96")
 _IPV4_TRANSLATED_V6 = ipaddress.ip_network("::ffff:0:0:0/96")
 
 
-def _check_ip_allowed(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> None:
+def _check_ip_allowed(
+    ip: ipaddress.IPv4Address | ipaddress.IPv6Address, *, allow_private: bool = True
+) -> None:
     candidates: list[ipaddress.IPv4Address | ipaddress.IPv6Address] = [ip]
     if isinstance(ip, ipaddress.IPv6Address):
         if ip in _NAT64_WELL_KNOWN or ip in _NAT64_LOCAL_USE:
@@ -63,6 +65,13 @@ def _check_ip_allowed(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> None
             or cand.is_unspecified
         ):
             raise ValueError("base_url tidak boleh menunjuk ke alamat link-local/metadata/NAT64")
+        if not allow_private and (cand.is_private or cand.is_loopback or cand.is_reserved):
+            raise ValueError(
+                "base_url untuk tenant non-default tidak boleh menunjuk ke alamat private/loopback"
+            )
+
+
+_BLOCKED_INTERNAL_HOSTS = frozenset({"localhost", "host.docker.internal", "ip6-localhost"})
 
 
 def _parse_ip_literal(host: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
@@ -103,7 +112,7 @@ def _canonicalize_url_host(url: str, ascii_host: str) -> str:
         raise ValueError("base_url tidak valid") from exc
 
 
-def _normalize_base_url(raw: str) -> str:
+def _normalize_base_url(raw: str, *, allow_private: bool = True) -> str:
     url = (raw or "").strip().rstrip("/")
     if not url:
         return ""
@@ -117,9 +126,13 @@ def _normalize_base_url(raw: str) -> str:
     host = _idna_ascii_host(parsed.hostname)
     if host in _BLOCKED_METADATA_HOSTS:
         raise ValueError("base_url tidak boleh menunjuk ke endpoint metadata cloud")
+    if not allow_private and (host in _BLOCKED_INTERNAL_HOSTS or host.endswith(".localhost")):
+        raise ValueError(
+            "base_url untuk tenant non-default tidak boleh menunjuk ke localhost/host internal"
+        )
     ip = _parse_ip_literal(host)
     if ip is not None:
-        _check_ip_allowed(ip)
+        _check_ip_allowed(ip, allow_private=allow_private)
     normalized = _canonicalize_url_host(url, host)
     try:
         httpx_host = _idna_ascii_host(httpx.URL(normalized).host)
@@ -127,14 +140,20 @@ def _normalize_base_url(raw: str) -> str:
         raise ValueError("base_url tidak valid") from exc
     if httpx_host in _BLOCKED_METADATA_HOSTS:
         raise ValueError("base_url tidak boleh menunjuk ke endpoint metadata cloud")
+    if not allow_private and (
+        httpx_host in _BLOCKED_INTERNAL_HOSTS or httpx_host.endswith(".localhost")
+    ):
+        raise ValueError(
+            "base_url untuk tenant non-default tidak boleh menunjuk ke localhost/host internal"
+        )
     h_ip = _parse_ip_literal(httpx_host)
     if h_ip is not None:
-        _check_ip_allowed(h_ip)
+        _check_ip_allowed(h_ip, allow_private=allow_private)
     return normalized
 
 
-def validate_base_url_dns(url: str) -> None:
-    """Resolve hostname at call time and reject metadata/link-local/NAT64/multicast IPs."""
+def validate_base_url_dns(url: str, *, allow_private: bool = True) -> None:
+    """Resolve hostname at call time and reject disallowed IPs (fail-closed on DNS errors)."""
     parsed = urlparse((url or "").strip())
     raw_host = parsed.hostname or ""
     if not raw_host:
@@ -142,14 +161,18 @@ def validate_base_url_dns(url: str) -> None:
     host = _idna_ascii_host(raw_host)
     if host in _BLOCKED_METADATA_HOSTS:
         raise ValueError("base_url tidak boleh menunjuk ke endpoint metadata cloud")
+    if not allow_private and (host in _BLOCKED_INTERNAL_HOSTS or host.endswith(".localhost")):
+        raise ValueError(
+            "base_url untuk tenant non-default tidak boleh menunjuk ke localhost/host internal"
+        )
     ip = _parse_ip_literal(host)
     if ip is not None:
-        _check_ip_allowed(ip)
+        _check_ip_allowed(ip, allow_private=allow_private)
         return
     try:
         infos = socket.getaddrinfo(host, parsed.port or 443, type=socket.SOCK_STREAM)
-    except OSError:
-        return
+    except OSError as exc:
+        raise ValueError(f"Hostname base_url '{host}' tidak dapat di-resolve") from exc
     for info in infos:
         sockaddr = info[4]
         if not sockaddr:
@@ -157,7 +180,7 @@ def validate_base_url_dns(url: str) -> None:
         raw_ip = str(sockaddr[0]).split("%", 1)[0]
         resolved = _parse_ip_literal(raw_ip)
         if resolved is not None:
-            _check_ip_allowed(resolved)
+            _check_ip_allowed(resolved, allow_private=allow_private)
 
 
 class ModelRegistry:
@@ -221,14 +244,20 @@ class ModelRegistry:
         label: str = "",
         base_url: str = "",
         api_key_vault: str = "",
+        *,
+        allow_private: bool = True,
     ) -> dict:
+        import asyncio
+
         prov = (provider or "").strip().lower()
         mdl = (model or "").strip()
         if prov not in SUPPORTED_PROVIDERS:
             raise ValueError(f"Provider tidak didukung: '{prov}'")
         if not _MODEL_NAME_RE.match(mdl):
             raise ValueError("Nama model tidak valid (spasi/karakter terlarang)")
-        norm_url = _normalize_base_url(base_url)
+        norm_url = _normalize_base_url(base_url, allow_private=allow_private)
+        if norm_url and not allow_private:
+            await asyncio.to_thread(validate_base_url_dns, norm_url, allow_private=False)
         if prov == "openai_compat" and not norm_url:
             raise ValueError("Provider 'openai_compat' wajib mengisi base_url")
         vault_key = (api_key_vault or "").strip().upper()

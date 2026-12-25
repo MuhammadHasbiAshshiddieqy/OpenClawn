@@ -150,9 +150,16 @@ class DocWriteTool(Tool):
         if fmt not in DOC_FORMATS:
             return {"error": f"format harus salah satu: {', '.join(sorted(DOC_FORMATS))}"}
         try:
-            safe = resolve_in_current_workspace(path, CONFIG.workspace_root)
+            safe = resolve_in_current_workspace(path, CONFIG.workspace_root, write=True)
         except WorkspaceViolation as e:
             return {"error": str(e)}
+        if safe.suffix.lower() != f".{fmt}":
+            return {
+                "error": (
+                    f"Ekstensi file '{safe.suffix or '(tanpa ekstensi)'}' tidak cocok dengan format '{fmt}'. "
+                    f"Gunakan ekstensi '.{fmt}'."
+                )
+            }
         if safe.is_dir():
             return {"error": f"'{path}' adalah direktori."}
         try:
@@ -317,9 +324,16 @@ class PdfWriteTool(Tool):
         if not isinstance(content, dict):
             return {"error": "content harus objek {title, sections}"}
         try:
-            safe = resolve_in_current_workspace(path, CONFIG.workspace_root)
+            safe = resolve_in_current_workspace(path, CONFIG.workspace_root, write=True)
         except WorkspaceViolation as e:
             return {"error": str(e)}
+        if safe.suffix.lower() != ".pdf":
+            return {
+                "error": (
+                    f"Ekstensi file '{safe.suffix or '(tanpa ekstensi)'}' tidak cocok dengan format 'pdf'. "
+                    "Gunakan ekstensi '.pdf'."
+                )
+            }
         if safe.is_dir():
             return {"error": f"'{path}' adalah direktori."}
         try:

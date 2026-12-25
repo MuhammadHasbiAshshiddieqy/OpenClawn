@@ -186,17 +186,49 @@ class ChatSessionStore:
         (UUID sudah sulit ditebak, ini lapis kedua defense-in-depth)."""
         if not await self.belongs_to_tenant(session_id):
             return
-        await self.db.execute(
+        cur = await self.db.execute(
             "UPDATE chat_sessions SET deleted_at=CURRENT_TIMESTAMP "
+            "WHERE session_id=? AND tenant_id=? AND deleted_at IS NULL",
+            (session_id, self.tenant_id),
+        )
+        if not cur.rowcount:
+            # Unregistered or already-deleted session: never delete unscoped/other-tenant data.
+            return
+        await self.db.execute(
+            "DELETE FROM session_turns WHERE session_id=? AND (tenant_id=? OR tenant_id='default' OR tenant_id IS NULL)",
+            (session_id, self.tenant_id),
+        )
+        await self.db.execute(
+            "DELETE FROM session_workspace WHERE session_id=? AND tenant_id=?",
+            (session_id, self.tenant_id),
+        )
+        await self.db.execute(
+            "DELETE FROM session_sandbox_image WHERE session_id=? AND tenant_id=?",
+            (session_id, self.tenant_id),
+        )
+        container = await self.db.fetchone(
+            "SELECT container_id, volume_name FROM session_sandbox_container "
             "WHERE session_id=? AND tenant_id=?",
             (session_id, self.tenant_id),
         )
-        await self.db.execute("DELETE FROM session_turns WHERE session_id=?", (session_id,))
-        await self.db.execute("DELETE FROM session_workspace WHERE session_id=?", (session_id,))
+        if container:
+            await self.db.execute(
+                "DELETE FROM session_sandbox_container WHERE session_id=? AND tenant_id=?",
+                (session_id, self.tenant_id),
+            )
+            try:
+                from tools.sandbox import DockerSandbox
+
+                await DockerSandbox().destroy_persistent(
+                    container["container_id"], container["volume_name"]
+                )
+            except Exception:  # noqa: BLE001 — best-effort cleanup when Docker is offline
+                pass
         # Audit 2026-09-25: arsip L4 (full_content = transkrip penuh, bisa dicari
         # FTS dan disuntik ke prompt berikutnya) dan checkpoint L1 per sesi
         # SEBELUMNYA tertinggal setelah "hapus" — isi percakapan tak benar hilang.
-        # (routing_events/audit_chain TETAP — jejak audit dengan retensi minimum,
-        # infra/retention.py, bukan isi percakapan yang bisa dipakai ulang agent.)
         await self.db.execute("DELETE FROM memory_l4 WHERE session_id=?", (session_id,))
-        await self.db.execute("DELETE FROM memory_l1 WHERE key=?", (f"last_summary:{session_id}",))
+        await self.db.execute(
+            "DELETE FROM memory_l1 WHERE key=? AND tenant_id=?",
+            (f"last_summary:{session_id}", self.tenant_id),
+        )

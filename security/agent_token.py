@@ -233,9 +233,10 @@ async def revoke_agent_token_db(
         _prune_revoked_cache(now)
     _REVOKED_JTIS[(tid, clean_jti)] = effective_exp
     await db.execute(
-        """INSERT OR IGNORE INTO revoked_agent_tokens
+        """INSERT INTO revoked_agent_tokens
            (jti, tenant_id, role, revoked_by, expires_at)
-           VALUES (?, ?, ?, ?, ?)""",
+           VALUES (?, ?, ?, ?, ?)
+           ON CONFLICT(tenant_id, jti) DO NOTHING""",
         (clean_jti, tid, role, revoked_by, effective_exp),
     )
     return True

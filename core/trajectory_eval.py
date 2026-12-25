@@ -418,33 +418,29 @@ class TrajectoryEvaluator:
         t0 = time.monotonic()
         session_id = f"eval-{case.id}-{uuid.uuid4().hex[:8]}"
         tid = current_tenant_id(tenant_id)
-        tmpdir_ctx: tempfile.TemporaryDirectory[str] | None = None
-        workspace_override: str | None = None
-        workdir_roots: tuple[str, ...] | None = None
-        if case.setup_files:
-            tmpdir_ctx = tempfile.TemporaryDirectory(prefix="openclawn-eval-")
-            root = Path(tmpdir_ctx.name).resolve()
-            for rel_path, content in case.setup_files.items():
-                target = (root / rel_path).resolve()
-                try:
-                    target.relative_to(root)
-                except ValueError:
-                    tmpdir_ctx.cleanup()
-                    return EvalCaseResult(
-                        case_id=case.id,
-                        role=case.role,
-                        passed=False,
-                        checks={"setup_files_safe": False},
-                        tools_called=[],
-                        hops=0,
-                        latency_ms=int((time.monotonic() - t0) * 1000),
-                        cost_usd=0.0,
-                        error=f"Unsafe setup_files path: '{rel_path}'",
-                    )
-                target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_text(content, encoding="utf-8")
-            workspace_override = str(root)
-            workdir_roots = (str(root),)
+        tmpdir_ctx = tempfile.TemporaryDirectory(prefix="openclawn-eval-")
+        root = Path(tmpdir_ctx.name).resolve()
+        for rel_path, content in (case.setup_files or {}).items():
+            target = (root / rel_path).resolve()
+            try:
+                target.relative_to(root)
+            except ValueError:
+                tmpdir_ctx.cleanup()
+                return EvalCaseResult(
+                    case_id=case.id,
+                    role=case.role,
+                    passed=False,
+                    checks={"setup_files_safe": False},
+                    tools_called=[],
+                    hops=0,
+                    latency_ms=int((time.monotonic() - t0) * 1000),
+                    cost_usd=0.0,
+                    error=f"Unsafe setup_files path: '{rel_path}'",
+                )
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(content, encoding="utf-8")
+        workspace_override = str(root)
+        workdir_roots: tuple[str, ...] = (str(root),)
 
         agent = AgentLoop(
             AgentConfig(
@@ -459,8 +455,8 @@ class TrajectoryEvaluator:
             db=self.db,
             config=self.config,
         )
-        # Use deterministic mock LLM when fixture response or tool calls are supplied and not live.
-        if not live and (case.mock_response or case.mock_tool_calls):
+        # SECURITY: when live=False, ALWAYS use deterministic mock LLM (never fall back to live).
+        if not live:
             agent.llm = _DeterministicEvalLLM(case)  # type: ignore[assignment]
 
         tokens: list[str] = []

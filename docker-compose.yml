@@ -9,6 +9,10 @@ services:
     volumes:
       - ./data:/app/data
       - roles-data:/app/roles
+      - workspace-data:/sandbox/workspace
+    environment:
+      OPENCLAWN_WORKSPACE: ${OPENCLAWN_WORKSPACE:-/sandbox/workspace}
+      OPENCLAWN_ISOLATE_AGENT_WORKSPACES: ${OPENCLAWN_ISOLATE_AGENT_WORKSPACES:-1}
     env_file:
       - .env
     restart: unless-stopped
@@ -95,6 +99,7 @@ volumes:
   connector-data:
   postgres-data:
   roles-data:
+  workspace-data:
 
   # Sandbox image di-build terpisah — tidak dijalankan sebagai service,
   # hanya dipakai oleh DockerSandbox.run_python() via docker run

@@ -164,20 +164,21 @@ async def test_custom_tools_and_mcp_servers_tenant_isolation_and_agbom(tmp_path:
         # MCP servers isolation + execute tenant guard
         mr_a = MCPRegistry(db, tenant_id="tenant-a")
         mr_b = MCPRegistry(db, tenant_id="tenant-b")
-        assert (
-            await mr_a.add_server(
-                name="shared",
-                transport="http",
-                url="https://mcp-a.example.com",
-            )
-        )["ok"]
-        assert (
-            await mr_b.add_server(
-                name="shared",
-                transport="http",
-                url="https://mcp-b.example.com",
-            )
-        )["ok"]
+        with patch("tools.web._ssrf_guard", return_value=None):
+            assert (
+                await mr_a.add_server(
+                    name="shared",
+                    transport="http",
+                    url="https://mcp-a.example.com",
+                )
+            )["ok"]
+            assert (
+                await mr_b.add_server(
+                    name="shared",
+                    transport="http",
+                    url="https://mcp-b.example.com",
+                )
+            )["ok"]
         assert len(await mr_a.list_servers()) == 1
         assert (await mr_a.list_servers())[0]["url"] == "https://mcp-a.example.com"
         assert (await mr_b.list_servers())[0]["url"] == "https://mcp-b.example.com"
@@ -201,13 +202,14 @@ async def test_custom_tools_and_mcp_servers_tenant_isolation_and_agbom(tmp_path:
         assert agent_a._tool_allowed(mcp_tool.name) is True
 
         # Compliance AGBOM filters mcp_servers & custom_tools per tenant
-        assert (
-            await mr_a.add_server(
-                name="only_a",
-                transport="http",
-                url="https://only-a.example.com",
-            )
-        )["ok"]
+        with patch("tools.web._ssrf_guard", return_value=None):
+            assert (
+                await mr_a.add_server(
+                    name="only_a",
+                    transport="http",
+                    url="https://only-a.example.com",
+                )
+            )["ok"]
         assert (
             await ct_b.create_tool(
                 name="only_b",

@@ -82,16 +82,24 @@ async def activity_page(request: Request, role: str | None = None):
             "roles": roles,
             "active_role": active_role,
             "open_blockers": open_blockers,
-            "control": await RUNTIME_CONTROL.snapshot(m.db, tenant_id=current_tenant_id()),
+            "control": await RUNTIME_CONTROL.snapshot(
+                m.db,
+                tenant_id=current_tenant_id(),
+                user_id=m._session_owner_filter(request),
+            ),
             **await m._ui_ctx("activity", request),
         },
     )
 
 
 @router.get("/control/status")
-async def control_status():
+async def control_status(request: Request):
     m = get_main()
-    return await RUNTIME_CONTROL.snapshot(m.db, tenant_id=current_tenant_id())
+    return await RUNTIME_CONTROL.snapshot(
+        m.db,
+        tenant_id=current_tenant_id(),
+        user_id=m._session_owner_filter(request),
+    )
 
 
 @router.post("/control/kill-switch")
@@ -349,17 +357,28 @@ async def mcp_delete(request: Request):
 @router.get("/events/stream")
 async def runtime_events_stream(request: Request, once: int = 0):
     """Tenant-isolated real-time SSE stream backed by RUNTIME_EVENTS broker."""
+    from core.event_bus import StreamLimitExceeded
+
     m = get_main()
     m._require_role(request, "viewer")
     tid = current_tenant_id(getattr(request.state, "tenant_id", None))
+    user = getattr(request.state, "user", None)
+    uid = str(user.id) if user is not None else "default"
+    is_admin = (not m.CONFIG.auth_active) or (m._session_owner_filter(request) is None)
+    q = None
+    if not once:
+        try:
+            q = RUNTIME_EVENTS.subscribe_stream(tid, user_id=uid, is_admin=is_admin)
+        except StreamLimitExceeded as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=429)
 
     async def _gen():
-        yield 'event: connected\ndata: {"ok": true}\n\n'
-        if once:
-            return
-        q = RUNTIME_EVENTS.subscribe_stream(tid)
+        deadline = asyncio.get_running_loop().time() + 1800.0
         try:
-            while True:
+            yield 'event: connected\ndata: {"ok": true}\n\n'
+            if once or q is None:
+                return
+            while asyncio.get_running_loop().time() < deadline:
                 if await request.is_disconnected():
                     break
                 try:
@@ -368,7 +387,8 @@ async def runtime_events_stream(request: Request, once: int = 0):
                 except asyncio.TimeoutError:
                     yield ": heartbeat\n\n"
         finally:
-            RUNTIME_EVENTS.unsubscribe_stream(tid, q)
+            if q is not None:
+                RUNTIME_EVENTS.unsubscribe_stream(tid, q)
 
     return StreamingResponse(
         _gen(),

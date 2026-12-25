@@ -748,12 +748,13 @@ async def test_exec_persistent_writes_code_via_stdin_not_shell_arg():
         lambda: sandbox.exec_persistent("openclawn-persist-abc", "print('hi')")
     )
 
-    assert len(calls) == 2
-    write_argv, run_argv = calls
+    assert len(calls) == 3
+    write_argv, run_argv, cleanup_argv = calls
     assert write_argv[:3] == ["docker", "exec", "-i"]
     assert "print('hi')" not in write_argv  # kode TIDAK ada di argv, hanya via stdin
     assert run_argv[:2] == ["docker", "exec"]
     assert "python" in run_argv
+    assert cleanup_argv[:4] == ["docker", "exec", "openclawn-persist-abc", "rm"]
 
 
 @pytest.mark.asyncio
@@ -804,7 +805,7 @@ async def test_run_python_delegates_to_exec_persistent_when_container_active():
     finally:
         CURRENT_PERSISTENT_SANDBOX.reset(token)
 
-    assert len(calls) == 2  # tulis via stdin, lalu jalankan — bukan docker run baru
+    assert len(calls) == 3  # tulis via stdin, jalankan, lalu bersihkan script temp
     assert all(c[1] == "exec" for c in calls)
 
 

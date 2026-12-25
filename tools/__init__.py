@@ -93,7 +93,9 @@ def resolve_tool(
     if tid != "default":
         suffixed = reg.get(f"{name}@{tid}")
         if suffixed is not None:
-            return suffixed
+            suff_tid = getattr(suffixed, "tenant_id", None)
+            if suff_tid is None or suff_tid == tid:
+                return suffixed
     tool = reg.get(name)
     if tool is None:
         return None

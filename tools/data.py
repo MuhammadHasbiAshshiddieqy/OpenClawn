@@ -161,7 +161,7 @@ class MemorySearchTool(Tool):
             if table == "skills":
                 rows = await db.fetchall(
                     f"SELECT * FROM {table} WHERE {col} LIKE ? "  # noqa: S608 — table dari allowlist
-                    f"AND {tenant_sql} "
+                    f"AND {tenant_sql} AND status='active' "
                     "AND (role=? OR visibility IN ('shared','inherited')) LIMIT ?",
                     (like, tid, tid, role, MAX_ROWS),
                 )
@@ -482,11 +482,22 @@ class MemoryWriteTool(Tool):
             importance = max(1, min(5, int(input_data.get("importance") or 3)))
         except (ValueError, TypeError):
             importance = 3
+        from security.guardrails import PIIRail
+        from security.shield import Shield
+
+        safe, reason = Shield.scan_input(fact)
+        if not safe:
+            return {"error": f"memory_write ditolak scanner keamanan: {reason}"}
+        fact = PIIRail().check(fact).text
         session_id = str(input_data.get("_session_id") or "")
         user_id = str(input_data.get("_user_id") or "default")
-        await MemoryManager(role=role, session_id=session_id, db=db, user_id=user_id).add_fact(
-            fact, importance=importance
-        )
+        await MemoryManager(
+            role=role,
+            session_id=session_id,
+            db=db,
+            user_id=user_id,
+            tenant_id=input_data.get("_tenant_id"),
+        ).add_fact(fact, importance=importance)
         return {"ok": True, "role": role, "fact": fact, "importance": importance}
 
     def schema(self) -> dict:

@@ -61,6 +61,7 @@ class TaskGraphExecutor:
         tenant_id: str | None = None,
         subagent_depth: int = 0,
         parent_allowed_tools: frozenset[str] | None = None,
+        initial_taint: bool = False,
     ):
         self.db = db
         self.config = config
@@ -77,6 +78,7 @@ class TaskGraphExecutor:
             if parent_allowed_tools is not None
             else None
         )
+        self.private_data_read = bool(initial_taint)
 
     async def run(
         self,
@@ -86,18 +88,27 @@ class TaskGraphExecutor:
         parent_session_id: str,
         goal: str = "",
     ) -> dict:
-        """Persist graph, jalankan sampai tuntas, return ringkasan.
-
-        Return `{"status": "completed"|"partial"|"failed", "nodes": {node_id:
-        {"status", "result_summary", "error"}}}`. `graph.validate()` HARUS
-        sudah dipanggil caller (tool) SEBELUM ini — executor tidak validasi
-        ulang, hanya mengeksekusi apa yang diberikan.
-        """
+        """Persist graph, jalankan sampai tuntas, return ringkasan."""
         tid = current_tenant_id(self._tenant_id)
+        allowed_json = (
+            json.dumps(sorted(self._parent_allowed_tools))
+            if self._parent_allowed_tools is not None
+            else None
+        )
         await self.db.execute(
-            """INSERT INTO task_graphs (id, tenant_id, goal, owner_user_id, session_id, status)
-               VALUES (?, ?, ?, ?, ?, 'running')""",
-            (task_id, tid, goal, owner_user_id, parent_session_id),
+            """INSERT INTO task_graphs
+               (id, tenant_id, goal, owner_user_id, session_id, status,
+                allowed_tools_json, creator_access_role)
+               VALUES (?, ?, ?, ?, ?, 'running', ?, ?)""",
+            (
+                task_id,
+                tid,
+                goal,
+                owner_user_id,
+                parent_session_id,
+                allowed_json,
+                self._access_role,
+            ),
         )
         for node in graph.nodes.values():
             await self.db.execute(
@@ -123,7 +134,8 @@ class TaskGraphExecutor:
         hanya node non-completed yang direset ke `pending` lalu dijalankan ulang."""
         tid = current_tenant_id(self._tenant_id)
         task_row = await self.db.fetchone(
-            "SELECT id, goal, owner_user_id, session_id, status FROM task_graphs "
+            "SELECT id, goal, owner_user_id, session_id, status, allowed_tools_json, "
+            "creator_access_role FROM task_graphs "
             "WHERE id=? AND (tenant_id=? OR (?='default' AND tenant_id IS NULL))",
             (task_id, tid, tid),
         )
@@ -131,6 +143,30 @@ class TaskGraphExecutor:
             raise TaskGraphError(f"task '{task_id}' tidak ditemukan")
         if task_row["status"] == "running":
             raise TaskGraphError(f"task '{task_id}' sedang berjalan")
+
+        raw_allowed_json = task_row.get("allowed_tools_json")
+        if raw_allowed_json is not None:
+            try:
+                stored_allowed = frozenset(str(t) for t in json.loads(raw_allowed_json))
+            except (json.JSONDecodeError, TypeError):
+                stored_allowed = frozenset()
+            self._parent_allowed_tools = (
+                (self._parent_allowed_tools & stored_allowed)
+                if self._parent_allowed_tools is not None
+                else stored_allowed
+            )
+        creator_role = task_row.get("creator_access_role")
+        _RANK = {"viewer": 0, "member": 1, "admin": 2}
+        if creator_role in _RANK:
+            if self._access_role in _RANK:
+                if _RANK[creator_role] < _RANK[self._access_role]:
+                    self._access_role = creator_role
+            else:
+                self._access_role = creator_role
+            if creator_role != "admin":
+                self._workdir_roots = ()
+        elif self._access_role == "admin":
+            self._workdir_roots = ()
 
         node_rows = await self.db.fetchall(
             """SELECT node_id, role, prompt, depends_on_json, status, attempt_count,
@@ -163,16 +199,20 @@ class TaskGraphExecutor:
             fin = await self._finalize(task_id, graph)
             return {**fin, "resumed_nodes": 0, "skipped_completed": len(completed)}
 
+        claim = await self.db.execute(
+            "UPDATE task_graphs SET status='running', finished_at=NULL "
+            "WHERE id=? AND (tenant_id=? OR (?='default' AND tenant_id IS NULL)) "
+            "AND status IN ('failed', 'partial', 'paused', 'aborted')",
+            (task_id, tid, tid),
+        )
+        if not claim.rowcount:
+            raise TaskGraphError(f"task '{task_id}' sedang berjalan atau sudah selesai")
+
         for n in to_resume:
             n.status = "pending"
             n.error = None
             await self._persist_node(task_id, n)
 
-        await self.db.execute(
-            "UPDATE task_graphs SET status='running', finished_at=NULL "
-            "WHERE id=? AND (tenant_id=? OR (?='default' AND tenant_id IS NULL))",
-            (task_id, tid, tid),
-        )
         self._owner_user_id = task_row["owner_user_id"]
         skipped_completed = len(completed)
         result = await self._execute_with_cleanup(task_id, graph, completed)
@@ -265,6 +305,7 @@ class TaskGraphExecutor:
 
         return {
             "status": graph_status,
+            "_private_data_read": self.private_data_read,
             "nodes": {
                 n.node_id: {
                     "status": n.status,
@@ -303,11 +344,17 @@ class TaskGraphExecutor:
                     tenant_id=current_tenant_id(self._tenant_id),
                     subagent_depth=max(1, self._subagent_depth),
                     allowed_tools_override=self._parent_allowed_tools,
+                    initial_taint=self.private_data_read,
+                    is_inter_agent_turn=True,
                 )
                 agent = self.agent_factory(child_cfg)
-                async with asyncio.timeout(self.config.task_graph_node_timeout_sec):
-                    async for _ in agent.run(node.prompt):
-                        pass  # tak ada listener SSE untuk subtask — lihat docstring modul
+                try:
+                    async with asyncio.timeout(self.config.task_graph_node_timeout_sec):
+                        async for _ in agent.run(node.prompt):
+                            pass  # tak ada listener SSE untuk subtask — lihat docstring modul
+                finally:
+                    if bool(getattr(agent, "_private_data_read", False)):
+                        self.private_data_read = True
                 turn = agent.history[-1] if agent.history else None
                 node.result_summary = (turn.content if turn else "")[:MAX_RESULT_SUMMARY_CHARS]
                 node.error = None

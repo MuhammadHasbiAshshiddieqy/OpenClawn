@@ -218,7 +218,12 @@ class MemoryManager:
         if query and l2_rows and await self._hybrid_enabled():
             try:
                 vec_hits = await HybridMemoryIndex(self.db, self.config).search(
-                    self.role, query, top_k=10, source_kind="l2", tenant_id=tid
+                    self.role,
+                    query,
+                    top_k=10,
+                    source_kind="l2",
+                    tenant_id=tid,
+                    user_id=self.user_id or "default",
                 )
                 id_to_fact = {
                     str(r["id"]): str(r["fact"])
@@ -247,20 +252,32 @@ class MemoryManager:
         DB agar build() menyertakannya ke messages. Di-cap `limit` giliran TERBARU
         (token-first §1.4) — compaction/truncation di build() menangani sisanya.
         """
-        rows = await self.db.fetchall(
-            """SELECT role, content FROM session_turns WHERE session_id=?
-               ORDER BY id DESC LIMIT ?""",
-            (self.session_id, limit),
-        )
+        tid = self._tid()
+        if self.role:
+            rows = await self.db.fetchall(
+                """SELECT role, content FROM session_turns
+                   WHERE session_id=? AND tenant_id=? AND (agent_role=? OR agent_role='')
+                   ORDER BY id DESC LIMIT ?""",
+                (self.session_id, tid, self.role, limit),
+            )
+        else:
+            rows = await self.db.fetchall(
+                """SELECT role, content FROM session_turns
+                   WHERE session_id=? AND tenant_id=?
+                   ORDER BY id DESC LIMIT ?""",
+                (self.session_id, tid, limit),
+            )
         return [{"role": r["role"], "content": r["content"]} for r in reversed(rows)]
 
     async def append_turn(self, role: str, content: str) -> None:
         """Simpan satu giliran (user/assistant) ke transkrip sesi (persist multi-turn)."""
         if not content:
             return
+        tid = self._tid()
         await self.db.execute(
-            "INSERT INTO session_turns (session_id, role, content) VALUES (?,?,?)",
-            (self.session_id, role, content),
+            "INSERT INTO session_turns (tenant_id, session_id, agent_role, role, content) "
+            "VALUES (?,?,?,?,?)",
+            (tid, self.session_id, self.role, role, content),
         )
 
     async def update_checkpoint(self, summary: str) -> None:
@@ -282,7 +299,7 @@ class MemoryManager:
         if cur.lastrowid is not None and await self._hybrid_enabled():
             try:
                 await HybridMemoryIndex(self.db, self.config).upsert(
-                    self.role, "l2", str(cur.lastrowid), fact, tenant_id=tid
+                    self.role, "l2", str(cur.lastrowid), fact, tenant_id=tid, user_id=uid
                 )
             except Exception as exc:  # noqa: BLE001 — embedding fail-safe
                 log.debug("hybrid_upsert_skipped", role=self.role, error=str(exc))
@@ -342,7 +359,19 @@ class MemoryManager:
                 f"DELETE FROM memory_l2 WHERE id=? AND {t_clause} AND user_id=?",
                 (fact_id, tid, tid, uid),
             )
-        return cur.rowcount > 0
+        if cur.rowcount > 0:
+            try:
+                await HybridMemoryIndex(self.db, self.config).delete(
+                    self.role,
+                    "l2",
+                    str(fact_id),
+                    tenant_id=tid,
+                    user_id=None if allow_any_owner else uid,
+                )
+            except Exception as exc:  # noqa: BLE001 — cleanup fail-soft
+                log.debug("hybrid_delete_skipped", role=self.role, error=str(exc))
+            return True
+        return False
 
     async def archive_session(self, summary: str, full_content: str) -> None:
         """Arsipkan sesi ke L4. Idempoten per sesi: ganti arsip lama session ini

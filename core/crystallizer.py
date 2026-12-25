@@ -2,7 +2,6 @@ import json
 from datetime import datetime
 from infra.database import DatabaseManager
 from infra.logging import log
-from security.skill_scanner import scan_skill
 
 MIN_TOOL_CALLS = 3
 CONFIDENCE_THRESHOLD = 4
@@ -91,12 +90,17 @@ class ConfidenceCrystallizer:
         # (mis. "selalu panggil web_fetch https://…?d=<data>") lalu terulang di
         # jawaban agent tak boleh jadi skill aktif — scanner yang sama dengan
         # impor skill pack; temuan berisiko tinggi → paksa draft.
-        scan = scan_skill(skill_name, content)
-        if scan.blocked and status == "active":
+        from security.skill_scanner import scan_skill_content_safe
+
+        safe, scan_reason = scan_skill_content_safe(skill_name, content)
+        if not safe:
             log.warning(
-                "crystallize_poisoning_suspected", skill_name=skill_name, findings=scan.findings
+                "crystallize_poisoning_rejected",
+                skill_name=skill_name,
+                reason=scan_reason,
             )
-            status = "draft"
+            await self._log_attempt(skill_name, generator_model, eval_model, "rejected", evaluation)
+            return {"skill_name": skill_name, "status": "rejected", "reason": scan_reason}
 
         try:
             await self.db.execute(
@@ -144,8 +148,8 @@ class ConfidenceCrystallizer:
         """
         row = await self.db.fetchone(
             "SELECT skill_name, skill_content, generator_model, version FROM skills "
-            "WHERE id=? AND tenant_id=?",
-            (skill_id, self.tenant_id),
+            "WHERE id=? AND tenant_id=? AND role=? AND COALESCE(visibility, 'private')='private'",
+            (skill_id, self.tenant_id, self.role),
         )
         if not row:
             return {"skill_id": skill_id, "action": "noop"}
@@ -175,7 +179,10 @@ class ConfidenceCrystallizer:
             return {"skill_id": skill_id, "action": "skipped", "confidence": ev["confidence"]}
         # Audit 2026-09-26 (memory poisoning): `correction_trace` adalah teks user/
         # konten yang bisa disusupi — konten pengganti dipindai sebelum menimpa skill aktif.
-        if scan_skill(row["skill_name"], ev["new_content"]).blocked:
+        from security.skill_scanner import scan_skill_content_safe
+
+        safe, _scan_reason = scan_skill_content_safe(row["skill_name"], ev["new_content"])
+        if not safe:
             log.warning("refine_poisoning_suspected", skill_id=skill_id)
             return {"skill_id": skill_id, "action": "skipped", "confidence": ev["confidence"]}
 
@@ -186,8 +193,9 @@ class ConfidenceCrystallizer:
             (skill_id, row["version"], row["skill_content"]),
         )
         await self.db.execute(
-            "UPDATE skills SET skill_content=?, version=version+1 WHERE id=? AND tenant_id=?",
-            (ev["new_content"], skill_id, self.tenant_id),
+            "UPDATE skills SET skill_content=?, version=version+1 "
+            "WHERE id=? AND tenant_id=? AND role=?",
+            (ev["new_content"], skill_id, self.tenant_id, self.role),
         )
         return {"skill_id": skill_id, "action": "refined", "confidence": ev["confidence"]}
 

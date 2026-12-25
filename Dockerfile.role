@@ -24,7 +24,9 @@ RUN pip install --no-cache-dir -e .
 # privilege sungguhan terjadi di docker-entrypoint.sh (chown bind-mount host
 # dulu, baru setpriv) — bukan `USER appuser` statis di sini, lihat komentar
 # di entrypoint untuk alasannya.
+ENV OPENCLAWN_WORKSPACE=/sandbox/workspace
 RUN groupadd -g 1000 appuser && useradd -u 1000 -g appuser -M -s /usr/sbin/nologin appuser
+RUN mkdir -p /sandbox/workspace && chown appuser:appuser /sandbox/workspace
 RUN chmod +x docker-entrypoint.sh
 
 ENTRYPOINT ["./docker-entrypoint.sh"]

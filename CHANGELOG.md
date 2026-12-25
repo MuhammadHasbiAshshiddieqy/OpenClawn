@@ -7,6 +7,39 @@ pre-release (`-alpha`) menjadi rilis stabil pertama.
 
 ## [Unreleased]
 
+## [1.0.2] - 2026-12-25
+
+### Summary — Per-Agent Isolation & Deep Security Hardening (Wave 9)
+- **Filesystem & Workspace Isolation:**
+  - Protected app source (`core/`, `security/`, `web/`, `infra/`, `tools/`, `memory/`, `migrations/`, `scripts/`), `roles/*/soul.toml`, root manifests (`pyproject.toml`, Docker configs), `.openclawn/context.md`, `openclawn-docker-certs`, and `data/backups/*.db*` from workspace read/write/download exposure.
+  - Added `write=True` enforcement across all file mutation tools and strict extension matching in `DocWriteTool`/`PdfWriteTool` (closing `doc_write(format="md")` bypass).
+  - Added opt-in `OPENCLAWN_ISOLATE_AGENT_WORKSPACES` and mandatory per-tenant workspace isolation via `isolated_workspace_root()`, fail-closed `/workspace/download` for unregistered non-default tenant sessions, host-admin-only `_workdir_roots_for`, `default_workdir_roots() == ()` when `auth_active=True`, and explicit `workdir_roots=()` on `/hooks`, `/v1`, `/a2a`, autopilots, evals, and MCP server entrypoints.
+  - Switched `Dockerfile.role` and `docker-compose.yml` to isolated `/sandbox/workspace` (`workspace-data` volume) outside `/app`.
+- **Sandbox, Persistent Containers & Custom Images:**
+  - Scoped `session_sandbox_container`, `session_sandbox_image`, and `session_workspace` by `(tenant_id, owner_user_id, role)`; reset `CURRENT_SANDBOX_IMAGE` and `CURRENT_PERSISTENT_SANDBOX` on entry to `session_runtime_context` so subagents/TaskGraph nodes never inherit parent containers.
+  - Enforced per-tenant persistent container quotas and container/image cleanup on `ChatSessionStore.soft_delete()`.
+  - Fixed `pip` `shlex`/line-continuation parser differential bypass in `tools/sandbox_image.py`, normalized + tenant-namespaced project image tags, and added `--only-binary=:all: --disable-pip-version-check` at image build time.
+  - Added `--cap-drop=ALL`, `--pids-limit=64`, `--memory-swap`, `--ipc=none`, `--ulimit`, `noexec,nosuid,nodev` on `/tmp`, fail-closed `_sensitive_masks()` with `data/` tmpfs mask, and serialized unique temp script execution + cleanup in `exec_persistent()`.
+- **Taint Propagation, Subagent/TaskGraph & Durable Checkpoints:**
+  - Propagated lethal-trifecta taint (`_private_data_read`) bidirectionally across `spawn_subagent`, `TaskGraphExecutor`, and `ConversationOrchestrator`; added `code_run`, `list_dir`, `glob` to `_PRIVATE_DATA_TOOLS` and `web_search`, `http_request`, `mcp__*` to `_EXFIL_TOOLS`; ensured `trust_mode=True` never bypasses taint-forced approval, `mcp__*`, or non-default-tenant vault `custom__*` tools.
+  - Intersected `READ_ONLY_SUBAGENT_TOOLS` with `parent_allowed` (fail-closed on empty/error) so restricted roles (`qa`, `security`) cannot escalate via `spawn_subagent`.
+  - Persisted `allowed_tools_json` and `creator_access_role` on `task_graphs` and enforced them (plus atomic claim and privilege cap) on `POST /tasks/{task_id}/resume`.
+  - Hardened `run_checkpoints` with tenant/role/user/session scope verification, taint persistence, policy/allowlist enforcement on idempotency replay, metadata-only `GET /tasks/checkpoints`, atomic resume claiming, and creator privilege capping.
+  - Added `<peer_output untrusted_data="true">` trust framing, `is_inter_agent_turn=True`, `trust_mode=False`, per-role sub-session IDs, and strict directive JSON validation in `ConversationOrchestrator`.
+- **ModelRegistry & LLMClient SSRF / Key-Exfil:**
+  - Cleared default `OPENAI_API_KEY` when `provider="openai"` uses a custom `base_url`.
+  - Blocked private/loopback/internal hosts for non-default tenants (`allow_private=False`), made `validate_base_url_dns()` fail-closed on DNS errors, gated `/models/sync-ollama` to `_require_host_admin`, and used IP-pinned `_outbound_client(timeout=180)` for non-default tenant custom endpoints.
+- **Skills, Memory, Vault, CustomHTTPTool & MCP:**
+  - Added combined `scan_skill_content_safe()` (Shield + AST/pattern) across crystallize (now rejects unsafe skills outright), refine (role/private-scoped), curator `_propose`/`_merge`/`apply_pending_merge`, draft promotion, and `POST /skills/{id}/status`.
+  - Blocked imported/inherited drafts from auto-injection/auto-promotion; isolated `security` role from cross-role shared skills; filtered `status='active'` in `MemorySearchTool`; added `user_id` column + unique constraint + orphan deletion on `memory_embeddings`; enforced `session_turns` `(tenant_id, agent_role)` binding and `chat_sessions` role-binding on `/chat/stream` and `/v1/chat/completions`; sanitized `memory_write` & `/memory/facts` with `Shield` + `PIIRail`.
+  - Added `allowed_roles_json` per-role ACL on `vault_secrets` (with `security` restricted), blocked host placeholders & traversal in `CustomHTTPTool`, enforced `allowed_roles` even under `custom__*` wildcard, and made `CustomToolRegistry`/`MCPRegistry` reloads lock-protected and atomic.
+  - Hardened `MCPClient` HTTP with IP-pinned `httpx_client_factory` (`follow_redirects=False`) and `CONNECT_TIMEOUT_SEC`, stdio with minimal env + dangerous loader-key blocklist + temp `cwd`, tool name/description sanitization, `@tenant` collision verification in `resolve_tool()`, wildcard matching in `PolicyEngine`, and `allowed_tools`/`require_approval` forwarding in `MCPPolicyGateway`.
+- **Web Gateways, Guardrails & DoS Protection:**
+  - Fixed $O(n^2)$ ReDoS in `PIIRail` email regex and expanded redaction for `agt_...`, `ASIA...`, `gh[ousr]_...`, and PEM keys; fixed `Shield` `"ignore all previous instructions"` pattern; caught `RecursionError`/`MemoryError` + oversized AST blocks in `skill_scanner._scan_ast()`.
+  - Propagated `AgentEvent.replacement_text` for `redacted`/`blocked` output guardrails across `/v1/chat/completions`, `/a2a/tasks/send`, `/tasks/checkpoints/{id}/resume`, `ConversationOrchestrator`, and `core/mcp_server.py`.
+  - Enforced per-user/tenant/global SSE caps (HTTP 429) and 30-min lifetime in `RuntimeEventBroker` / `/events/stream`; owner-filtered SSE events and `RUNTIME_CONTROL.snapshot()`.
+  - Scoped NHI rate limits per `(tenant_id, user_id)`, `/hooks/{slug}` per `(client_ip, path)` with delivery deduplication & `event_type` validation, added rate limits for `/studio/agent-token`, `/skills/import`, `/evals/run`, `/notifications/*/test`; capped `/evals/run` suites to 50 cases and forced deterministic mocks when `live=False`; capped outbound response reads in `send_notification()` and `SkillPack.import_url()`; changed `revoked_agent_tokens` PK to `(tenant_id, jti)`; added `Content-Security-Policy` and conditional `Strict-Transport-Security`.
+
 ## [1.0.1] - 2026-12-25
 
 ### Summary — Adversarial Security, Multi-Tenant, Postgres Parity, LLM, Frontend & Deploy Hardening (Audit Passes 1–8 / Waves 1–8)

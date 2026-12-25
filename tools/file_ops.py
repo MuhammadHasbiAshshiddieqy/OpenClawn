@@ -197,7 +197,7 @@ class FileWriteTool(Tool):
         if not isinstance(content, str):
             return {"error": "content harus string"}
         try:
-            safe = resolve_in_current_workspace(path, CONFIG.workspace_root)
+            safe = resolve_in_current_workspace(path, CONFIG.workspace_root, write=True)
         except WorkspaceViolation as e:
             return {"error": str(e)}
         try:
@@ -254,7 +254,7 @@ class FileEditTool(Tool):
         if old == new:
             return {"error": "old_string dan new_string identik — tidak ada perubahan"}
         try:
-            safe = resolve_in_current_workspace(path, CONFIG.workspace_root)
+            safe = resolve_in_current_workspace(path, CONFIG.workspace_root, write=True)
         except WorkspaceViolation as e:
             return {"error": str(e)}
 
@@ -328,7 +328,7 @@ class FileAppendTool(Tool):
         if not isinstance(content, str) or not content:
             return {"error": "content wajib diisi"}
         try:
-            safe = resolve_in_current_workspace(path, CONFIG.workspace_root)
+            safe = resolve_in_current_workspace(path, CONFIG.workspace_root, write=True)
         except WorkspaceViolation as e:
             return {"error": str(e)}
         try:
@@ -379,7 +379,7 @@ class ApplyPatchTool(Tool):
         if not isinstance(edits, list) or not edits:
             return {"error": "edits wajib berupa list non-kosong [{old_string,new_string}]"}
         try:
-            safe = resolve_in_current_workspace(path, CONFIG.workspace_root)
+            safe = resolve_in_current_workspace(path, CONFIG.workspace_root, write=True)
         except WorkspaceViolation as e:
             return {"error": str(e)}
         try:
@@ -475,7 +475,7 @@ class FileDeleteTool(Tool):
             if raw_candidate.is_symlink():
                 raw_candidate.unlink()
                 return {"ok": True, "deleted": str(raw_candidate)}
-            safe = resolve_in_current_workspace(path, CONFIG.workspace_root)
+            safe = resolve_in_current_workspace(path, CONFIG.workspace_root, write=True)
         except WorkspaceViolation as e:
             return {"error": str(e)}
         except (ValueError, OSError, RuntimeError) as e:
@@ -543,9 +543,9 @@ class FileMoveTool(Tool):
             src = (
                 raw_src
                 if src_is_link
-                else resolve_in_current_workspace(source, CONFIG.workspace_root)
+                else resolve_in_current_workspace(source, CONFIG.workspace_root, write=True)
             )
-            dst = resolve_in_current_workspace(destination, CONFIG.workspace_root)
+            dst = resolve_in_current_workspace(destination, CONFIG.workspace_root, write=True)
         except WorkspaceViolation as e:
             return {"error": str(e)}
         except (ValueError, OSError, RuntimeError) as e:

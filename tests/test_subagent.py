@@ -101,7 +101,12 @@ async def test_spawn_subagent_parallel_and_security_readonly_forced(tmp_path):
             )
         assert res["ok"] is True
         assert len(res["subagents"]) == 2
-        assert all(c.allowed_tools_override == READ_ONLY_SUBAGENT_TOOLS for c in seen_cfgs)
+        from roles.registry import load_soul
+
+        sec_allowed = frozenset((load_soul("security").get("tools") or {}).get("allowed") or ())
+        expected = READ_ONLY_SUBAGENT_TOOLS & sec_allowed
+        assert "web_fetch" not in expected and "web_search" not in expected
+        assert all(c.allowed_tools_override == expected for c in seen_cfgs)
     finally:
         await db.close()
 

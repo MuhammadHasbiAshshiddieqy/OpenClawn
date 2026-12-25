@@ -61,21 +61,48 @@ class EventBus:
         await self.events.put(Event(topic=topic, payload=payload))
 
 
+class StreamLimitExceeded(Exception):
+    """Raised when SSE stream connection caps are reached."""
+
+
 class RuntimeEventBroker:
     """Tenant-isolated non-blocking pub/sub broker feeding GET /events/stream SSE."""
+
+    MAX_STREAMS_PER_USER = 5
+    MAX_STREAMS_PER_TENANT = 50
+    MAX_STREAMS_GLOBAL = 200
 
     def __init__(self, max_queue_size: int = 64) -> None:
         self._max_queue_size = max_queue_size
         self._streams: dict[str, set[asyncio.Queue[dict]]] = {}
+        self._meta: dict[asyncio.Queue[dict], tuple[str, str, bool]] = {}
 
-    def subscribe_stream(self, tenant_id: str = "default") -> asyncio.Queue[dict]:
+    def subscribe_stream(
+        self,
+        tenant_id: str = "default",
+        *,
+        user_id: str = "default",
+        is_admin: bool = True,
+    ) -> asyncio.Queue[dict]:
         tid = (tenant_id or "default").strip() or "default"
+        uid = (user_id or "default").strip() or "default"
+        total = sum(len(b) for b in self._streams.values())
+        if total >= self.MAX_STREAMS_GLOBAL:
+            raise StreamLimitExceeded("global SSE stream cap reached")
+        bucket = self._streams.get(tid, set())
+        if len(bucket) >= self.MAX_STREAMS_PER_TENANT:
+            raise StreamLimitExceeded("tenant SSE stream cap reached")
+        user_count = sum(1 for q in bucket if self._meta.get(q, ("", "", True))[1] == uid)
+        if user_count >= self.MAX_STREAMS_PER_USER:
+            raise StreamLimitExceeded("user SSE stream cap reached")
         q: asyncio.Queue[dict] = asyncio.Queue(maxsize=self._max_queue_size)
         self._streams.setdefault(tid, set()).add(q)
+        self._meta[q] = (tid, uid, bool(is_admin))
         return q
 
     def unsubscribe_stream(self, tenant_id: str, q: asyncio.Queue[dict]) -> None:
         tid = (tenant_id or "default").strip() or "default"
+        self._meta.pop(q, None)
         bucket = self._streams.get(tid)
         if bucket:
             bucket.discard(q)
@@ -85,12 +112,17 @@ class RuntimeEventBroker:
     def publish_nowait(self, topic: str, payload: dict, *, tenant_id: str = "default") -> None:
         """Broadcast non-blockingly without ever raising. `tenant_id='*'` reaches all tenants."""
         event = {"topic": topic, "payload": payload}
+        owner_uid = payload.get("owner_user_id") if isinstance(payload, dict) else None
         if tenant_id == "*":
             targets = [q for bucket in list(self._streams.values()) for q in list(bucket)]
         else:
             tid = (tenant_id or "default").strip() or "default"
             targets = list(self._streams.get(tid, ()))
         for q in targets:
+            if owner_uid is not None:
+                _t, sub_uid, sub_is_admin = self._meta.get(q, ("", "", True))
+                if not sub_is_admin and sub_uid != str(owner_uid):
+                    continue
             if q.full():
                 try:
                     q.get_nowait()

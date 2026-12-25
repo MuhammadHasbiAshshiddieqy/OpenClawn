@@ -63,8 +63,8 @@ class SkillFeedback:
         """
         row = await self.db.fetchone(
             """SELECT id, skill_ids FROM skill_usage_pending
-               WHERE session_id=? AND resolved=0 ORDER BY id DESC LIMIT 1""",
-            (session_id,),
+               WHERE session_id=? AND role=? AND resolved=0 ORDER BY id DESC LIMIT 1""",
+            (session_id, self.role),
         )
         if not row:
             return {"resolved": 0}
@@ -76,8 +76,8 @@ class SkillFeedback:
         summary = {"resolved": row["id"], "corrected": corrected, "promoted": 0, "refined": 0}
         refined = 0
         for sid in skill_ids:
-            meta = await self.db.fetchone("SELECT status FROM skills WHERE id=?", (sid,))
-            if not meta:
+            meta = await self.db.fetchone("SELECT status, role FROM skills WHERE id=?", (sid,))
+            if not meta or meta.get("role") != self.role:
                 continue
             status = meta["status"]
             if not corrected:

@@ -259,12 +259,18 @@ class SkillPack:
         imported = 0
         flagged: list[dict] = []  # diimpor TAPI scanner menandai risiko sedang
         skipped: list[dict] = []
+        from roles.registry import available_roles
+
+        known_roles = set(available_roles())
         for sk in parsed:
             name = sk["name"]
             content = sk["content"]
             role = target_role or sk["role"]
             if not role or not content:
                 skipped.append({"name": name, "reason": "role/konten kosong"})
+                continue
+            if role not in known_roles:
+                skipped.append({"name": name, "reason": f"role '{role}' tidak dikenal"})
                 continue
             # Lapis 2: Shield scan nama + konten (pola prompt-injection).
             safe, reason = Shield.scan_input(f"{name}\n{content}")
@@ -348,11 +354,14 @@ class SkillPack:
             return {"imported": 0, "skipped": 0, "error": blocked}
         try:
             async with _outbound_client() as client:
-                status, text, _truncated = await _stream_capped(
-                    client, "GET", url, MAX_IMPORT_BYTES
+                status, text, _truncated = await asyncio.wait_for(
+                    _stream_capped(client, "GET", url, MAX_IMPORT_BYTES),
+                    timeout=20.0,
                 )
             if status >= 400:
                 return {"imported": 0, "skipped": 0, "error": f"fetch gagal: HTTP {status}"}
+        except asyncio.TimeoutError:
+            return {"imported": 0, "skipped": 0, "error": "fetch gagal: timeout 20s"}
         except SSRFBlockedRedirect as e:
             return {"imported": 0, "skipped": 0, "error": str(e)}
         except httpx.HTTPError as e:
@@ -365,10 +374,16 @@ class SkillPack:
         Fail-soft: lockfile adalah catatan, bukan jalur kritis. Disimpan di
         workspace_root agar bisa di-commit bersama proyek.
         """
-        from infra.workspace import resolve_in_workspace
+        from infra.workspace import isolated_workspace_root, resolve_in_workspace
 
+        tid = current_tenant_id()
+        lock_root = (
+            self.config.workspace_root
+            if tid == "default"
+            else isolated_workspace_root(self.config.workspace_root, tenant_id=tid, role="skills")
+        )
         try:
-            path = resolve_in_workspace(LOCKFILE_NAME, self.config.workspace_root)
+            path = resolve_in_workspace(LOCKFILE_NAME, lock_root)
             data: dict = {"version": 1, "skills": {}}
             if path.exists():
                 try:

@@ -118,6 +118,8 @@ async def list_models(request: Request):
     m = get_main()
     if not getattr(request.state, "a2a_authenticated", False):
         m._require_role(request, "viewer")
+    claims = getattr(request.state, "agent_token_claims", None)
+    roles_out = [claims.role] if (claims is not None and claims.role) else list(m.available_roles())
     return {
         "object": "list",
         "data": [
@@ -127,7 +129,7 @@ async def list_models(request: Request):
                 "created": 1700000000,
                 "owned_by": "openclawn",
             }
-            for role in m.available_roles()
+            for role in roles_out
         ],
     }
 
@@ -211,10 +213,22 @@ async def chat_completions(request: Request):
                 err_type="permission_error",
                 code="session_forbidden",
             )
+        existing_meta = await session_store.get_meta(explicit_session_id)
+        if existing_meta and existing_meta.get("role") and existing_meta["role"] != role:
+            return _openai_error(
+                f"Session bound to role '{existing_meta['role']}', not '{role}'",
+                403,
+                err_type="permission_error",
+                code="role_forbidden",
+            )
         existing_owner = await session_store.get_owner(explicit_session_id)
         if getattr(request.state, "a2a_authenticated", False):
             if claims is not None:
-                allowed_owner = existing_owner is None or existing_owner == claims.user_id
+                allowed_owner = (
+                    existing_meta is None
+                    or (existing_owner is None and not m.CONFIG.strict_ownership)
+                    or existing_owner == claims.user_id
+                )
             else:
                 allowed_owner = True
         else:
@@ -242,6 +256,9 @@ async def chat_completions(request: Request):
             trust_mode=False,
             persist_history=bool(explicit_session_id),
             access_role=m._access_role_of(request),
+            workdir_roots=()
+            if getattr(request.state, "a2a_authenticated", False)
+            else m._workdir_roots_for(request),
             allowed_tools_override=allowed_override,
             tenant_id=req_tenant,
         ),
@@ -351,6 +368,8 @@ async def chat_completions(request: Request):
         async for ev in run_stream:
             if ev.type == "token":
                 parts.append(ev.text)
+            elif ev.type == "guardrail" and getattr(ev, "replacement_text", None) is not None:
+                parts = [ev.replacement_text or ""]
             elif ev.type == "guardrail" and ev.text == "blocked":
                 parts = [f"[blocked: {ev.detail or 'guardrail'}]"]
             elif ev.type == "usage" and isinstance(ev.usage, dict):

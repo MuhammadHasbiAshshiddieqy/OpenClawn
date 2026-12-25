@@ -27,6 +27,7 @@ from infra.version import APP_VERSION
 from infra.workspace import (
     SessionWorkspaceStore,
     WorkspaceViolation,
+    isolated_workspace_root,
     resolve_in_workspace,
     validate_workdir_candidate,
 )
@@ -143,6 +144,12 @@ async def chat_stream(request: Request):
     existing_owner = await session_store.get_owner(session_id)
     if not m._can_access_owned_resource(request, existing_owner):
         raise StarletteHTTPException(status_code=403, detail="forbidden")
+    existing_meta = await session_store.get_meta(session_id)
+    if existing_meta and existing_meta.get("role") and existing_meta["role"] != role:
+        raise StarletteHTTPException(
+            status_code=409,
+            detail=f"Sesi ini terikat ke role '{existing_meta['role']}', bukan '{role}'",
+        )
 
     workdir_roots = m._workdir_roots_for(request)
     workdir, workdir_err = validate_workdir_candidate(form.get("workdir", ""), workdir_roots)
@@ -317,7 +324,9 @@ async def export_chat_session(request: Request, session_id: str, format: str = "
         "role": "",
         "title": "Chat Export",
     }
-    turns = await MemoryManager(role="", session_id=session_id, db=m.db).load_turns(limit=500)
+    turns = await MemoryManager(
+        role="", session_id=session_id, db=m.db, tenant_id=_req_tenant(request)
+    ).load_turns(limit=500)
     safe_id = "".join(ch for ch in session_id if ch.isalnum() or ch in ("-", "_"))[:40] or "chat"
     fmt = (format or "md").strip().lower()
     if fmt == "json":
@@ -360,7 +369,9 @@ async def get_chat_session_turns(request: Request, session_id: str):
     owner = await store.get_owner(session_id)
     if not m._can_access_owned_resource(request, owner):
         raise StarletteHTTPException(status_code=403, detail="forbidden")
-    turns = await MemoryManager(role="", session_id=session_id, db=m.db).load_turns(limit=500)
+    turns = await MemoryManager(
+        role="", session_id=session_id, db=m.db, tenant_id=_req_tenant(request)
+    ).load_turns(limit=500)
     return {"session_id": session_id, "turns": turns}
 
 
@@ -408,7 +419,6 @@ async def converse_stream(request: Request):
         return HTMLResponse(
             f"event: error\ndata: {json.dumps({'text': workdir_err})}\n\nevent: done\ndata: [DONE]\n\n"
         )
-    trust_mode = (form.get("trust_mode") or "").strip().lower() in ("true", "1", "on")
 
     try:
         unknown = [p for p in (participants or []) if p not in m.available_roles()]
@@ -438,19 +448,28 @@ async def converse_stream(request: Request):
     ):
         raise StarletteHTTPException(status_code=403, detail="forbidden")
 
+    if strategy and hasattr(strategy, "participants") and strategy.participants:
+        first_role = strategy.participants[0]
+    elif participants:
+        first_role = participants[0]
+    else:
+        first_role = m.CONFIG.conversation_default_participants[0]
+    await session_store.ensure_created(session_id, first_role, owner_user_id=owner_user_id)
+
     control = ConversationControl(disconnect_check=request.is_disconnected)
 
     def agent_factory(role: str):
         return m.AgentLoop(
             AgentConfig(
                 role=role,
-                session_id=session_id,
+                session_id=f"{session_id}:role:{role}",
                 user_id=owner_user_id or "default",
                 workspace_override=workdir,
                 workdir_roots=workdir_roots,
                 access_role=m._access_role_of(request),
                 persist_history=False,
-                trust_mode=trust_mode,
+                trust_mode=False,
+                is_inter_agent_turn=True,
                 tenant_id=req_tenant,
             ),
             db=m.db,
@@ -592,10 +611,22 @@ async def workspace_download(request: Request, path: str, session_id: str = ""):
             store, session_id
         ):
             raise StarletteHTTPException(status_code=403, detail="forbidden")
+        meta = await store.get_meta(session_id)
+        if req_tenant != "default" and meta is None:
+            raise StarletteHTTPException(status_code=403, detail="forbidden")
         owner = await store.get_owner(session_id)
         if not m._can_access_owned_resource(request, owner):
             raise StarletteHTTPException(status_code=403, detail="forbidden")
-        custom_root = await SessionWorkspaceStore(m.db).get(session_id)
+        if meta and (req_tenant != "default" or m.CONFIG.isolate_agent_workspaces):
+            root = isolated_workspace_root(
+                m.CONFIG.workspace_root,
+                tenant_id=req_tenant,
+                role=meta.get("role") or "default",
+                isolate_agents=m.CONFIG.isolate_agent_workspaces,
+            )
+        custom_root = await SessionWorkspaceStore(m.db).get(
+            session_id, tenant_id=req_tenant, role=(meta.get("role") if meta else None)
+        )
         if custom_root:
             validated, _err = validate_workdir_candidate(custom_root, m._workdir_roots_for(request))
             if validated:

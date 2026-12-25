@@ -172,6 +172,7 @@ async def execute_mcp_tool(
                 autopilot=True,
                 trust_mode=False,
                 persist_history=False,
+                workdir_roots=(),
                 tenant_id=tid,
                 workspace_override=workdir or None,
             ),
@@ -185,6 +186,8 @@ async def execute_mcp_tool(
         async for ev in agent.run(prompt):
             if ev.type == "token":
                 tokens.append(ev.text)
+            elif ev.type == "guardrail" and getattr(ev, "replacement_text", None) is not None:
+                tokens = [ev.replacement_text or ""]
             elif ev.type == "guardrail" and ev.text == "blocked":
                 tokens = [f"[blocked: {ev.detail or 'guardrail'}]"]
             elif ev.type == "status" and ev.text.startswith("tool"):

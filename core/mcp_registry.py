@@ -23,6 +23,8 @@ from security.vault import decrypt_secret, encrypt_secret
 from tools import TOOL_REGISTRY
 from tools.mcp_tool import MCP_PREFIX, MCPTool
 
+_MCP_LOAD_LOCK = None
+
 
 def _decrypt_env_json(raw: str | None) -> dict:
     """Dekripsi kolom `mcp_servers.env`, dengan fallback ke baris LAMA yang masih
@@ -63,16 +65,32 @@ class MCPRegistry:
         tenant_id: str | None = None,
     ) -> dict:
         """Tambah definisi server MCP. Validasi minimal sesuai transport."""
+        import asyncio
+        import re
+
+        from core.mcp_client import validate_mcp_env
+
         tid = self._tid(tenant_id)
         name = name.strip()
         if not name or transport not in ("stdio", "http"):
             return {"error": "name wajib & transport harus stdio|http"}
+        if "__" in name or "@" in name or not re.match(r"^[a-z0-9][a-z0-9_-]{0,47}$", name):
+            return {"error": "name server MCP harus lowercase [a-z0-9_-] tanpa '__' atau '@'"}
         if transport == "stdio" and not command:
             return {"error": "transport stdio butuh command"}
         if transport == "http" and not url.strip():
             return {"error": "transport http butuh url"}
         if transport == "http" and not url.strip().startswith(("http://", "https://")):
             return {"error": "transport http butuh url http:// atau https://"}
+        if transport == "http":
+            from tools.web import _ssrf_guard
+
+            blocked = await asyncio.to_thread(_ssrf_guard, url.strip())
+            if blocked:
+                return {"error": f"url MCP ditolak (SSRF guard): {blocked}"}
+        env_err = validate_mcp_env(env)
+        if env_err:
+            return {"error": env_err}
         env_value = json.dumps({})
         if env:
             try:
@@ -150,33 +168,37 @@ class MCPRegistry:
             del TOOL_REGISTRY[key]
 
     async def load_all(self) -> dict:
-        """Discover & daftarkan tool dari semua server enabled. Fail-safe per server.
+        """Discover & daftarkan tool dari semua server enabled secara atomik. Fail-safe per server."""
+        import asyncio
 
-        Mengembalikan ringkasan {servers, tools, errors} untuk log/UI.
-        """
-        self._clear_registered()
-        rows = await self.db.fetchall(
-            "SELECT * FROM mcp_servers WHERE enabled=1 "
-            "ORDER BY CASE WHEN tenant_id='default' OR tenant_id IS NULL THEN 0 ELSE 1 END, id"
-        )
-        total_tools = 0
-        errors: list[str] = []
-        for row in rows:
-            cfg = self._config_from_row(row)
-            try:
-                client = MCPClient(cfg)
-                specs = await client.list_tools()
-            except Exception as e:  # noqa: BLE001 — server eksternal, jangan jatuhkan startup
-                errors.append(f"{cfg.name}: {e}")
-                log.warning("mcp_load_server_failed", server=cfg.name, error=str(e))
-                continue
-            row_tid = str(row.get("tenant_id") or "default")
-            for spec in specs:
-                tool = MCPTool(spec, client, tenant_id=row_tid)
-                reg_key = f"{tool.name}@{row_tid}" if row_tid != "default" else tool.name
-                TOOL_REGISTRY[reg_key] = tool
-                total_tools += 1
-            log.info("mcp_server_loaded", server=cfg.name, tenant=row_tid, tools=len(specs))
+        global _MCP_LOAD_LOCK
+        if _MCP_LOAD_LOCK is None:
+            _MCP_LOAD_LOCK = asyncio.Lock()
+        async with _MCP_LOAD_LOCK:
+            rows = await self.db.fetchall(
+                "SELECT * FROM mcp_servers WHERE enabled=1 "
+                "ORDER BY CASE WHEN tenant_id='default' OR tenant_id IS NULL THEN 0 ELSE 1 END, id"
+            )
+            staged: dict[str, MCPTool] = {}
+            errors: list[str] = []
+            for row in rows:
+                cfg = self._config_from_row(row)
+                try:
+                    client = MCPClient(cfg)
+                    specs = await client.list_tools()
+                except Exception as e:  # noqa: BLE001 — server eksternal, jangan jatuhkan startup
+                    errors.append(f"{cfg.name}: {e}")
+                    log.warning("mcp_load_server_failed", server=cfg.name, error=str(e))
+                    continue
+                row_tid = str(row.get("tenant_id") or "default")
+                for spec in specs:
+                    tool = MCPTool(spec, client, tenant_id=row_tid)
+                    reg_key = f"{tool.name}@{row_tid}" if row_tid != "default" else tool.name
+                    staged[reg_key] = tool
+                log.info("mcp_server_loaded", server=cfg.name, tenant=row_tid, tools=len(specs))
+            self._clear_registered()
+            TOOL_REGISTRY.update(staged)
+            total_tools = len(staged)
         return {"servers": len(rows), "tools": total_tools, "errors": errors}
 
     async def discovered_tools(self, tenant_id: str | None = None) -> list[dict]:

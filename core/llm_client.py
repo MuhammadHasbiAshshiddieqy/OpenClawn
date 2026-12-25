@@ -1117,15 +1117,21 @@ class LLMClient:
                     has_custom_base = True
                 if spec.get("api_key_vault"):
                     api_key_vault = spec["api_key_vault"]
+                elif has_custom_base:
+                    # SECURITY: Never leak host OPENAI_API_KEY to a custom base_url.
+                    api_key_vault = ""
         if provider == "openai_compat" and not has_custom_base:
             raise ProviderUnavailable(
                 "openai_compat membutuhkan base_url terdaftar di ModelRegistry"
             )
+        from infra.tenant import current_tenant_id
+
+        allow_private = current_tenant_id() == "default"
         try:
             from infra.model_registry import validate_base_url_dns
 
-            base_url = _normalize_base_url(base_url)
-            await asyncio.to_thread(validate_base_url_dns, base_url)
+            base_url = _normalize_base_url(base_url, allow_private=allow_private)
+            await asyncio.to_thread(validate_base_url_dns, base_url, allow_private=allow_private)
         except ValueError as exc:
             raise ProviderUnavailable(f"base_url tidak valid: {exc}") from exc
 
@@ -1145,48 +1151,63 @@ class LLMClient:
             payload["tools"] = to_openai_tools(tools)
 
         url = f"{base_url}/chat/completions"
-        client = get_shared_http_client()
+        client_cm = None
+        if has_custom_base and not allow_private:
+            from tools.web import _outbound_client
+
+            client_cm = _outbound_client(timeout=180)
+            client = await client_cm.__aenter__()
+        else:
+            client = get_shared_http_client()
         tool_acc: dict[int, dict] = {}
-        async with client.stream("POST", url, headers=headers, json=payload, timeout=180) as resp:
-            resp.raise_for_status()
-            async for line in resp.aiter_lines():
-                if not line.startswith("data:"):
-                    continue
-                raw = line[5:].strip()
-                if not raw or raw == "[DONE]":
-                    continue
-                data = json.loads(raw)
-                if not isinstance(data, dict):
-                    continue
-                if data.get("error"):
-                    err = data["error"]
-                    msg = err.get("message", err) if isinstance(err, dict) else err
-                    raise ProviderUnavailable(f"{provider} stream error: {msg}")
-                for choice in data.get("choices") or []:
-                    delta = choice.get("delta") or {}
-                    if delta.get("reasoning_content"):
-                        yield LLMChunk(type="thinking", text=delta["reasoning_content"])
-                    if delta.get("content"):
-                        yield LLMChunk(type="text", text=delta["content"])
-                    for tc in delta.get("tool_calls") or []:
-                        idx = int(tc.get("index", 0))
-                        entry = tool_acc.setdefault(idx, {"id": "", "name": "", "arguments": ""})
-                        if tc.get("id"):
-                            entry["id"] = str(tc["id"])
-                        fn = tc.get("function") or {}
-                        if fn.get("name"):
-                            entry["name"] += str(fn["name"])
-                        if fn.get("arguments"):
-                            entry["arguments"] += str(fn["arguments"])
-                usage = data.get("usage")
-                if isinstance(usage, dict):
-                    yield LLMChunk(
-                        type="usage",
-                        usage={
-                            "input_tokens": usage.get("prompt_tokens", 0) or 0,
-                            "output_tokens": usage.get("completion_tokens", 0) or 0,
-                        },
-                    )
+        try:
+            async with client.stream(
+                "POST", url, headers=headers, json=payload, timeout=180
+            ) as resp:
+                resp.raise_for_status()
+                async for line in resp.aiter_lines():
+                    if not line.startswith("data:"):
+                        continue
+                    raw = line[5:].strip()
+                    if not raw or raw == "[DONE]":
+                        continue
+                    data = json.loads(raw)
+                    if not isinstance(data, dict):
+                        continue
+                    if data.get("error"):
+                        err = data["error"]
+                        msg = err.get("message", err) if isinstance(err, dict) else err
+                        raise ProviderUnavailable(f"{provider} stream error: {msg}")
+                    for choice in data.get("choices") or []:
+                        delta = choice.get("delta") or {}
+                        if delta.get("reasoning_content"):
+                            yield LLMChunk(type="thinking", text=delta["reasoning_content"])
+                        if delta.get("content"):
+                            yield LLMChunk(type="text", text=delta["content"])
+                        for tc in delta.get("tool_calls") or []:
+                            idx = int(tc.get("index", 0))
+                            entry = tool_acc.setdefault(
+                                idx, {"id": "", "name": "", "arguments": ""}
+                            )
+                            if tc.get("id"):
+                                entry["id"] = str(tc["id"])
+                            fn = tc.get("function") or {}
+                            if fn.get("name"):
+                                entry["name"] += str(fn["name"])
+                            if fn.get("arguments"):
+                                entry["arguments"] += str(fn["arguments"])
+                    usage = data.get("usage")
+                    if isinstance(usage, dict):
+                        yield LLMChunk(
+                            type="usage",
+                            usage={
+                                "input_tokens": usage.get("prompt_tokens", 0) or 0,
+                                "output_tokens": usage.get("completion_tokens", 0) or 0,
+                            },
+                        )
+        finally:
+            if client_cm is not None:
+                await client_cm.__aexit__(None, None, None)
 
         for idx in sorted(tool_acc):
             item = tool_acc[idx]

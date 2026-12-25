@@ -36,34 +36,46 @@ class SessionSearch:
         q = query.lower()
         return any(t in q for t in SPECIFIC_TERMS)
 
-    async def search(self, query: str, limit: int = 3) -> list[str]:
-        """Return daftar summary dari sesi lama yang relevan."""
+    async def search(
+        self,
+        query: str,
+        limit: int = 3,
+        *,
+        tenant_id: str | None = None,
+        user_id: str | None = None,
+    ) -> list[str]:
+        """Return daftar summary dari sesi lama yang relevan (ter-scope tenant/user)."""
         if not self.should_search(query):
             return []
         match = fts5_query(query)
         if not match:  # query tanpa token kata → tak ada yang bisa dicari
             return []
+        from infra.tenant import current_tenant_id
+        from memory.layers import l4_owner_filter
+
+        tid = current_tenant_id(tenant_id)
+        owner_sql, owner_params = l4_owner_filter(user_id or "default", tid)
         try:
             if getattr(self.db, "dialect", "sqlite") == "postgres":
                 pg_q = pg_fts_query(query)
                 if not pg_q:
                     return []
                 rows = await self.db.fetchall(
-                    """SELECT summary FROM memory_l4
-                       WHERE role=?
+                    f"""SELECT summary FROM memory_l4
+                       WHERE role=? AND {owner_sql}
                          AND to_tsvector('simple', COALESCE(summary, '') || ' ' || COALESCE(full_content, ''))
                              @@ plainto_tsquery('simple', ?)
                        ORDER BY ts_rank(
                            to_tsvector('simple', COALESCE(summary, '') || ' ' || COALESCE(full_content, '')),
                            plainto_tsquery('simple', ?)
                        ) DESC LIMIT ?""",
-                    (self.role, pg_q, pg_q, limit),
+                    (self.role, *owner_params, pg_q, pg_q, limit),
                 )
             else:
                 rows = await self.db.fetchall(
-                    """SELECT summary FROM memory_l4
-                       WHERE role=? AND memory_l4 MATCH ? ORDER BY rank LIMIT ?""",
-                    (self.role, match, limit),
+                    f"""SELECT summary FROM memory_l4
+                       WHERE role=? AND {owner_sql} AND memory_l4 MATCH ? ORDER BY rank LIMIT ?""",
+                    (self.role, *owner_params, match, limit),
                 )
             return [r["summary"] for r in rows]
         except Exception as e:

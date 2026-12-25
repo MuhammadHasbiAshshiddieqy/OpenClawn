@@ -62,8 +62,12 @@ async def a2a_send_task(request: Request):
             status_code=403,
         )
 
+    tid = current_tenant_id()
     task_id = req_task_id or f"a2a-{uuid.uuid4().hex[:12]}"
-    existing = await m.db.fetchone("SELECT id FROM task_graphs WHERE id=?", (task_id,))
+    existing = await m.db.fetchone(
+        "SELECT id FROM task_graphs WHERE id=? AND (tenant_id=? OR (?='default' AND tenant_id IS NULL))",
+        (task_id, tid, tid),
+    )
     if existing is not None:
         if is_jsonrpc:
             return JSONResponse(
@@ -85,7 +89,6 @@ async def a2a_send_task(request: Request):
         frozenset(claims.allowed_tools) if (claims is not None and claims.allowed_tools) else None
     )
 
-    tid = current_tenant_id()
     await m.db.execute(
         """INSERT INTO task_graphs (id, tenant_id, goal, owner_user_id, session_id, status)
            VALUES (?, ?, ?, ?, ?, 'running')""",
@@ -106,6 +109,9 @@ async def a2a_send_task(request: Request):
             autopilot=True,
             persist_history=False,
             access_role=m._access_role_of(request),
+            workdir_roots=()
+            if getattr(request.state, "a2a_authenticated", False)
+            else m._workdir_roots_for(request),
             task_id=task_id,
             node_id="a2a",
             allowed_tools_override=allowed_override,
@@ -126,6 +132,8 @@ async def a2a_send_task(request: Request):
             elif ev.type == "error":
                 final_status = "failed"
                 error_msg = ev.text or ev.detail or "agent error"
+            elif ev.type == "guardrail" and getattr(ev, "replacement_text", None) is not None:
+                output_parts = [ev.replacement_text or ""]
             elif ev.type == "guardrail" and ev.text == "blocked":
                 output_parts = [f"[blocked: {ev.detail or 'guardrail'}]"]
     except Exception as exc:  # noqa: BLE001 — fail-safe task error reporting
@@ -162,15 +170,18 @@ async def a2a_get_task(request: Request, task_id: str):
     )
     if task_row is None:
         raise StarletteHTTPException(status_code=404, detail="task not found")
-    node_row = await m.db.fetchone(
-        "SELECT role, result_summary, error FROM task_nodes WHERE task_id=? ORDER BY id LIMIT 1",
+    node_rows = await m.db.fetchall(
+        "SELECT role, result_summary, error FROM task_nodes WHERE task_id=? ORDER BY id",
         (task_id,),
     )
+    node_row = node_rows[0] if node_rows else None
     claims = getattr(request.state, "agent_token_claims", None)
     if claims is not None:
+        if task_row["owner_user_id"] is None and m.CONFIG.strict_ownership:
+            raise StarletteHTTPException(status_code=403, detail="forbidden")
         if task_row["owner_user_id"] and task_row["owner_user_id"] != claims.user_id:
             raise StarletteHTTPException(status_code=403, detail="forbidden")
-        if claims.role and node_row and node_row["role"] and node_row["role"] != claims.role:
+        if claims.role and any(nr.get("role") and nr["role"] != claims.role for nr in node_rows):
             raise StarletteHTTPException(status_code=403, detail="forbidden")
     elif not a2a_authed and not m._can_access_owned_resource(request, task_row["owner_user_id"]):
         raise StarletteHTTPException(status_code=403, detail="forbidden")

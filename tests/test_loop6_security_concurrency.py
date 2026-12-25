@@ -176,7 +176,12 @@ async def test_mcp_http_scheme_validation_and_shlex_args(db, monkeypatch):
     reg = MCPRegistry(db)
     bad = await reg.add_server("bad-file", "http", url="file:///etc/passwd")
     assert "error" in bad and "http://" in bad["error"]
-    good = await reg.add_server("good-http", "http", url="http://localhost:8080/mcp")
+    blocked_local = await reg.add_server("bad-local", "http", url="http://localhost:8080/mcp")
+    assert "error" in blocked_local and "SSRF" in blocked_local["error"]
+    from unittest.mock import patch
+
+    with patch("tools.web._ssrf_guard", return_value=None):
+        good = await reg.add_server("good-http", "http", url="https://mcp.example.com/mcp")
     assert good.get("ok") is True
 
     cfg = _install_auth(monkeypatch, db)

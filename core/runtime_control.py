@@ -108,7 +108,7 @@ class RuntimeControl:
         log.warning("runtime_kill_switch_changed", active=self._kill_switch, aborted_runs=aborted)
         RUNTIME_EVENTS.publish_nowait(
             "kill_switch_changed",
-            {"active": self._kill_switch, "aborted_runs": aborted},
+            {"active": self._kill_switch},
             tenant_id="*",
         )
         if db is not None:
@@ -141,7 +141,12 @@ class RuntimeControl:
         self._runs[run_id] = run
         RUNTIME_EVENTS.publish_nowait(
             "run_changed",
-            {"run_id": run_id, "role": role, "status": run.status},
+            {
+                "run_id": run_id,
+                "role": role,
+                "status": run.status,
+                "owner_user_id": user_id,
+            },
             tenant_id=tenant_id,
         )
         return run
@@ -151,7 +156,12 @@ class RuntimeControl:
         if run is not None:
             RUNTIME_EVENTS.publish_nowait(
                 "run_changed",
-                {"run_id": run_id, "role": run.role, "status": "done"},
+                {
+                    "run_id": run_id,
+                    "role": run.role,
+                    "status": "done",
+                    "owner_user_id": run.user_id,
+                },
                 tenant_id=run.tenant_id,
             )
 
@@ -207,11 +217,14 @@ class RuntimeControl:
         )
         return True
 
-    def list_active_runs(self, tenant_id: str | None = None) -> list[dict]:
+    def list_active_runs(
+        self, tenant_id: str | None = None, *, user_id: str | None = None
+    ) -> list[dict]:
         return [
             r.to_dict()
             for r in self._runs.values()
-            if tenant_id is None or r.tenant_id == tenant_id
+            if (tenant_id is None or r.tenant_id == tenant_id)
+            and (user_id is None or r.user_id == user_id)
         ]
 
     async def check_gate(self, run_id: str, db: DatabaseManager | None = None) -> str:
@@ -232,10 +245,14 @@ class RuntimeControl:
         return "ok"
 
     async def snapshot(
-        self, db: DatabaseManager | None = None, tenant_id: str | None = None
+        self,
+        db: DatabaseManager | None = None,
+        tenant_id: str | None = None,
+        *,
+        user_id: str | None = None,
     ) -> dict:
         ks = await self.is_kill_switch_active(db)
-        runs = self.list_active_runs(tenant_id=tenant_id)
+        runs = self.list_active_runs(tenant_id=tenant_id, user_id=user_id)
         return {
             "kill_switch": ks,
             "active_runs": runs,

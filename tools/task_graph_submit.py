@@ -93,15 +93,16 @@ class TaskGraphSubmitTool(Tool):
 
         parent_role = str(input_data.get("_role") or "")
         parent_allowed_tools: frozenset[str] | None = None
-        if parent_role == "security":
-            parent_allowed_tools = READ_ONLY_SUBAGENT_TOOLS
-        elif parent_role:
+        if parent_role:
             try:
                 raw_allowed = (load_soul(parent_role).get("tools") or {}).get("allowed") or ()
-                if raw_allowed:
-                    parent_allowed_tools = frozenset(str(t) for t in raw_allowed)
+                parent_allowed_tools = (
+                    frozenset(str(t) for t in raw_allowed) if raw_allowed else frozenset()
+                )
             except (OSError, ValueError):
-                parent_allowed_tools = None
+                parent_allowed_tools = frozenset()
+            if parent_role == "security":
+                parent_allowed_tools = parent_allowed_tools & READ_ONLY_SUBAGENT_TOOLS
 
         caller_override = input_data.get("_allowed_tools_override")
         if caller_override is not None:
@@ -126,6 +127,7 @@ class TaskGraphSubmitTool(Tool):
             tenant_id=current_tenant_id(input_data.get("_tenant_id")),
             subagent_depth=int(input_data.get("_subagent_depth") or 0) + 1,
             parent_allowed_tools=parent_allowed_tools,
+            initial_taint=bool(input_data.get("_private_data_read")),
         )
         return await executor.run(
             task_id=task_id,

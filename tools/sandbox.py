@@ -10,7 +10,8 @@ from infra.config import CONFIG
 from infra.logging import log
 from infra.sandbox_image import effective_sandbox_image
 from infra.sandbox_lifecycle import effective_persistent_container
-from infra.workspace import _app_data_files, _within, is_sensitive_name
+from infra.tenant import current_tenant_id
+from infra.workspace import WorkspaceViolation, _app_data_files, _within, is_sensitive_name
 
 # Spesifikasi sandbox code_run (keamanan WAJIB):
 # - Tidak ada akses network (--network none)
@@ -83,7 +84,12 @@ def _sensitive_masks(root: str) -> list[str]:
         masks.extend(["--tmpfs", f"{target}:ro,size=1k"])
 
     # Always mask app SQLite DB / WAL / SHM / journal / audit anchor if inside workspace root.
-    for protected in sorted(_app_data_files(_config_mod.CONFIG)):
+    cfg = _config_mod.CONFIG
+    if cfg.db_path and cfg.db_path != ":memory:":
+        db_parent = Path(cfg.db_path).resolve().parent
+        if _within(db_parent, root_path) and db_parent != root_path:
+            _mask_dir(os.path.relpath(db_parent, root_path))
+    for protected in sorted(_app_data_files(cfg)):
         if protected.exists() and _within(protected, root_path) and protected != root_path:
             _mask_file(os.path.relpath(protected, root_path))
 
@@ -97,8 +103,10 @@ def _sensitive_masks(root: str) -> list[str]:
     for dirpath, dirnames, filenames in os.walk(root):
         visited += 1
         if visited > _MASK_MAX_DIRS or len(masks) >= _MASK_MAX_ENTRIES * 2:
-            log.warning("sandbox_mask_scan_truncated", root=root, dirs=visited)
-            break
+            log.warning("sandbox_mask_scan_exceeded", root=root, dirs=visited)
+            raise WorkspaceViolation(
+                "Workspace terlalu besar atau memiliki terlalu banyak file sensitif untuk di-mask dengan aman di sandbox."
+            )
         rel_dir = os.path.relpath(dirpath, root)
         keep = []
         for d in dirnames:
@@ -215,6 +223,34 @@ _REQUIRED_FLAGS: tuple[tuple[str, ...], ...] = (
 
 
 class DockerSandbox:
+    _persist_locks: dict[str, asyncio.Lock] = {}
+
+    @staticmethod
+    def _hardening_flags(tmpfs_size: str) -> list[str]:
+        return [
+            "--network",
+            "none",
+            "--memory",
+            SANDBOX_MEM_LIMIT,
+            "--memory-swap",
+            SANDBOX_MEM_LIMIT,
+            "--cpus",
+            SANDBOX_CPU_LIMIT,
+            "--pids-limit",
+            "64",
+            "--ipc",
+            "none",
+            "--cap-drop",
+            "ALL",
+            "--ulimit",
+            "nofile=256:256",
+            "--ulimit",
+            "fsize=10485760:10485760",
+            "--read-only",
+            "--tmpfs",
+            f"/tmp:rw,noexec,nosuid,nodev,size={tmpfs_size}",
+        ]
+
     @staticmethod
     def _effective_runtime(config=None) -> str:
         cfg = config if config is not None else CONFIG
@@ -236,15 +272,7 @@ class DockerSandbox:
             "docker",
             "run",
             "--rm",
-            "--network",
-            "none",
-            "--memory",
-            SANDBOX_MEM_LIMIT,
-            "--cpus",
-            SANDBOX_CPU_LIMIT,
-            "--read-only",
-            "--tmpfs",
-            f"/tmp:rw,size={tmpfs_size}",
+            *self._hardening_flags(tmpfs_size),
             "-v",
             mount,
             "--workdir",
@@ -362,7 +390,9 @@ class DockerSandbox:
         except FileNotFoundError as e:
             raise SandboxUnavailable("Docker tidak tersedia di environment ini") from e
 
-    async def build_project_image(self, requirements_content: str) -> dict:
+    async def build_project_image(
+        self, requirements_content: str, *, tenant_id: str | None = None
+    ) -> dict:
         """Bangun image sandbox KHUSUS satu proyek dengan dependency Python
         di-*bake* saat `docker build` — network HANYA terbuka DI SINI, bukan
         saat `docker run` eksekusi kode sungguhan (§ Prioritas 8.3, keputusan
@@ -390,8 +420,24 @@ class DockerSandbox:
         di PyPI) dikembalikan sebagai dict, bukan exception, agar model bisa
         membaca pesan error & mencoba lagi.
         """
-        content_hash = hashlib.sha256(requirements_content.encode()).hexdigest()[:12]
-        tag = f"{PROJECT_IMAGE_PREFIX}:{content_hash}"
+
+        def _normalized_reqs(raw: str) -> str:
+            lines = [
+                ln.split(" #", 1)[0].strip()
+                for ln in raw.splitlines()
+                if ln.strip() and not ln.strip().startswith("#")
+            ]
+            return "\n".join(sorted(lines))
+
+        content_hash = hashlib.sha256(_normalized_reqs(requirements_content).encode()).hexdigest()[
+            :12
+        ]
+        tid = current_tenant_id(tenant_id)
+        if tid != "default":
+            tid_hash = hashlib.sha256(tid.encode()).hexdigest()[:8]
+            tag = f"{PROJECT_IMAGE_PREFIX}:{tid_hash}-{content_hash}"
+        else:
+            tag = f"{PROJECT_IMAGE_PREFIX}:{content_hash}"
 
         try:
             inspect = await asyncio.create_subprocess_exec(
@@ -429,7 +475,7 @@ class DockerSandbox:
                 f"FROM {SANDBOX_IMAGE}\n"
                 "USER root\n"
                 "COPY requirements.txt /tmp/requirements.txt\n"
-                "RUN pip install --no-cache-dir -r /tmp/requirements.txt\n"
+                "RUN pip install --no-cache-dir --disable-pip-version-check --only-binary=:all: -r /tmp/requirements.txt\n"
                 "USER nobody\n"
             )
             # SENGAJA TANPA --network none — satu-satunya invocation Docker di
@@ -500,15 +546,7 @@ class DockerSandbox:
             "-d",
             "--name",
             container_id,
-            "--network",
-            "none",
-            "--memory",
-            SANDBOX_MEM_LIMIT,
-            "--cpus",
-            SANDBOX_CPU_LIMIT,
-            "--read-only",
-            "--tmpfs",
-            f"/tmp:rw,size={PERSISTENT_TMPFS_SIZE}",
+            *self._hardening_flags(PERSISTENT_TMPFS_SIZE),
             "-v",
             f"{volume_name}:/work",
             "--workdir",
@@ -553,57 +591,100 @@ class DockerSandbox:
         injection dari isi `code`); (2) jalankan filenya. Timeout keras sama
         seperti jalur ephemeral (`SANDBOX_TIMEOUT_SEC`).
         """
-        write_cmd = ["docker", "exec", "-i", container_id, "sh", "-c", "cat > /work/script.py"]
-        try:
-            write_proc = await asyncio.create_subprocess_exec(
-                *write_cmd,
-                stdin=asyncio.subprocess.PIPE,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
+        lock = self._persist_locks.setdefault(container_id, asyncio.Lock())
+        run_tag = uuid.uuid4().hex[:12]
+        script_path = f"/tmp/run_{run_tag}.py"
+        async with lock:
+            write_cmd = [
+                "docker",
+                "exec",
+                "-i",
+                container_id,
+                "sh",
+                "-c",
+                f"cat > {script_path}",
+            ]
             try:
-                _, write_err = await asyncio.wait_for(
-                    write_proc.communicate(input=code.encode()), timeout=15.0
+                write_proc = await asyncio.create_subprocess_exec(
+                    *write_cmd,
+                    stdin=asyncio.subprocess.PIPE,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
                 )
-            except BaseException:
-                await _kill_quietly(write_proc)
-                raise
-        except asyncio.TimeoutError:
-            return {"error": "Timeout menulis kode ke sandbox persisten", "exit_code": -1}
-        except FileNotFoundError as e:
-            raise SandboxUnavailable("Docker tidak tersedia di environment ini") from e
-        if write_proc.returncode != 0:
-            return {
-                "error": f"Gagal menulis kode ke sandbox persisten: "
-                f"{write_err.decode(errors='replace')[:500]}",
-                "exit_code": -1,
-            }
+                try:
+                    _, write_err = await asyncio.wait_for(
+                        write_proc.communicate(input=code.encode()), timeout=15.0
+                    )
+                except BaseException:
+                    await _kill_quietly(write_proc)
+                    raise
+            except asyncio.TimeoutError:
+                return {"error": "Timeout menulis kode ke sandbox persisten", "exit_code": -1}
+            except FileNotFoundError as e:
+                raise SandboxUnavailable("Docker tidak tersedia di environment ini") from e
+            if write_proc.returncode != 0:
+                return {
+                    "error": f"Gagal menulis kode ke sandbox persisten: "
+                    f"{write_err.decode(errors='replace')[:500]}",
+                    "exit_code": -1,
+                }
 
-        run_cmd = [
-            "docker",
-            "exec",
-            container_id,
-            "timeout",
-            "-k",
-            "5",
-            str(SANDBOX_TIMEOUT_SEC),
-            "python",
-            "/work/script.py",
-        ]
-        try:
-            run_proc = await asyncio.create_subprocess_exec(
-                *run_cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
-            )
-            stdout, stderr = await _communicate_capped(run_proc, SANDBOX_TIMEOUT_SEC + 8)
-            return {
-                "stdout": stdout.decode(errors="replace")[:4000],
-                "stderr": stderr.decode(errors="replace")[:2000],
-                "exit_code": run_proc.returncode,
-            }
-        except asyncio.TimeoutError:
-            return {"error": "Eksekusi melebihi timeout", "exit_code": -1}
-        except FileNotFoundError as e:
-            raise SandboxUnavailable("Docker tidak tersedia di environment ini") from e
+            run_cmd = [
+                "docker",
+                "exec",
+                container_id,
+                "timeout",
+                "-k",
+                "5",
+                str(SANDBOX_TIMEOUT_SEC),
+                "python",
+                script_path,
+            ]
+            try:
+                run_proc = await asyncio.create_subprocess_exec(
+                    *run_cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
+                )
+                stdout, stderr = await _communicate_capped(run_proc, SANDBOX_TIMEOUT_SEC + 8)
+                return {
+                    "stdout": stdout.decode(errors="replace")[:4000],
+                    "stderr": stderr.decode(errors="replace")[:2000],
+                    "exit_code": run_proc.returncode,
+                }
+            except asyncio.TimeoutError:
+                try:
+                    kill_proc = await asyncio.create_subprocess_exec(
+                        "docker",
+                        "exec",
+                        "-u",
+                        "nobody",
+                        container_id,
+                        "sh",
+                        "-c",
+                        f"pkill -9 -f {script_path} 2>/dev/null || kill -9 -1 2>/dev/null || true",
+                        stdout=asyncio.subprocess.DEVNULL,
+                        stderr=asyncio.subprocess.DEVNULL,
+                    )
+                    await asyncio.wait_for(kill_proc.wait(), timeout=5.0)
+                except Exception:  # noqa: BLE001 — best-effort cleanup
+                    pass
+                return {"error": "Eksekusi melebihi timeout", "exit_code": -1}
+            except FileNotFoundError as e:
+                raise SandboxUnavailable("Docker tidak tersedia di environment ini") from e
+            finally:
+                try:
+                    rm_proc = await asyncio.create_subprocess_exec(
+                        "docker",
+                        "exec",
+                        container_id,
+                        "rm",
+                        "-f",
+                        script_path,
+                        stdout=asyncio.subprocess.DEVNULL,
+                        stderr=asyncio.subprocess.DEVNULL,
+                    )
+                    await asyncio.wait_for(rm_proc.wait(), timeout=5.0)
+                except Exception:  # noqa: BLE001 — best-effort cleanup
+                    pass
 
     async def pause_persistent(self, container_id: str) -> dict:
         """`docker pause` — bekukan SEMUA proses di container (hemat CPU host)

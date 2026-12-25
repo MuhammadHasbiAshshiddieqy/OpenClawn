@@ -352,15 +352,15 @@ async def test_web_fetch_without_private_read_stays_frictionless(db, workspace):
 
 @pytest.mark.asyncio
 async def test_trust_mode_may_skip_tainted_web_fetch(db, workspace):
-    """Trust mode = pilihan sadar otonomi: boleh melewati klik ini (tetap tercatat)."""
+    """Wave 9 hardening: trust mode MUST NEVER bypass tainted outbound exfil approval."""
     agent = AgentLoop(AgentConfig(role="dev", session_id="s-trust", trust_mode=True), db=db)
     agent.llm.stream_with_fallback = _two_step_stream("file_read", {"path": "app.py"})
-    agent.approval.request = AsyncMock(return_value=True)
+    agent.approval.request = AsyncMock(return_value=False)
     agent.approval.auto_approve = AsyncMock(return_value=True)
     with patch("tools.web.WebFetchTool.execute", AsyncMock(return_value={"status": 200})):
         _ = [ev async for ev in agent.run("baca lalu kirim")]
-    agent.approval.request.assert_not_awaited()
-    agent.approval.auto_approve.assert_awaited_once()
+    agent.approval.request.assert_awaited_once()
+    agent.approval.auto_approve.assert_not_awaited()
 
 
 @pytest.mark.asyncio

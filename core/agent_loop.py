@@ -118,6 +118,8 @@ class AgentConfig:
     run_id: str | None = None
     resume_from_run_id: str | None = None
     tenant_id: str | None = None
+    initial_taint: bool = False
+    is_inter_agent_turn: bool = False
 
 
 @dataclass
@@ -150,6 +152,7 @@ class AgentEvent:
     # Audit 2026-09-26: input tool UTUH (dibatasi) untuk kartu approval — `detail`
     # hanya chip ringkas. Lihat approval_preview().
     preview: str = ""
+    replacement_text: str | None = None
 
 
 @dataclass
@@ -342,7 +345,7 @@ class AgentLoop:
         self, user_message: str, *, images: list[dict] | None = None
     ) -> AsyncGenerator[AgentEvent, None]:
         start = time.monotonic()
-        self._private_data_read = False
+        self._private_data_read = bool(self.cfg.initial_taint)
 
         # Q2 2027: Global Kill-Switch check before any LLM or tool work.
         if await RUNTIME_CONTROL.is_kill_switch_active(self.db):
@@ -359,12 +362,28 @@ class AgentLoop:
         resumed_messages: list | None = None
         resumed_turn_meta: dict = {}
         if self.cfg.resume_from_run_id:
-            cp = await self.checkpointer.load(self.cfg.resume_from_run_id)
+            tid = current_tenant_id(self.cfg.tenant_id)
+            cp = await self.checkpointer.load(self.cfg.resume_from_run_id, tenant_id=tid)
             if cp is not None:
-                resumed_messages = list(cp.get("messages") or []) or None
-                self._resumed_hop = int(cp.get("hop_index") or 0)
-                self._idempotency_results = dict(cp.get("idempotency_results") or {})
-                resumed_turn_meta = dict(cp.get("turn") or {})
+                if (
+                    cp.get("tenant_id") == tid
+                    and cp.get("role") == self.cfg.role
+                    and (cp.get("user_id") or "default") == (self.cfg.user_id or "default")
+                    and cp.get("session_id") == self.cfg.session_id
+                ):
+                    resumed_messages = list(cp.get("messages") or []) or None
+                    self._resumed_hop = int(cp.get("hop_index") or 0)
+                    self._idempotency_results = dict(cp.get("idempotency_results") or {})
+                    resumed_turn_meta = dict(cp.get("turn") or {})
+                    if resumed_turn_meta.get("private_data_read"):
+                        self._private_data_read = True
+                else:
+                    log.warning(
+                        "checkpoint_resume_scope_mismatch",
+                        run_id=self.cfg.resume_from_run_id,
+                        expected_role=self.cfg.role,
+                        actual_role=cp.get("role"),
+                    )
 
         RUNTIME_CONTROL.register_run(
             run_id,
@@ -439,19 +458,22 @@ class AgentLoop:
         # web (history selalu kosong di awal), sehingga koreksi tak pernah terdeteksi.
         # check_correction aman dipanggil selalu: hanya UPDATE bila ada event sebelumnya
         # untuk session ini (turn sebelumnya), berdasarkan session_id yang persisten.
-        corrected = await self.auditor.check_correction(user_message, self.cfg.session_id)
-
-        # 1b. Compounding (I2/I3): resolusi outcome skill turn SEBELUMNYA berdasarkan
-        # apakah turn ini mengoreksinya. Sukses → revive/promote; dikoreksi → reset/refine.
-        # Dijalankan di awal turn (sinyal koreksi baru diketahui sekarang).
-        # Audit 2026-09-25 (#6): pembelajaran skill bersifat opsional — gagal di
-        # sini (DB/LLM) tak boleh menggagalkan jawaban untuk user.
-        try:
-            await self.skill_feedback.resolve_previous(
-                self.cfg.session_id, corrected, correction_trace=user_message if corrected else ""
-            )
-        except Exception as e:  # noqa: BLE001 — lihat komentar di atas
-            log.warning("skill_feedback_resolve_failed", session=self.cfg.session_id, error=str(e))
+        if self.cfg.is_inter_agent_turn:
+            corrected = False
+        else:
+            corrected = await self.auditor.check_correction(user_message, self.cfg.session_id)
+            # 1b. Compounding (I2/I3): resolusi outcome skill turn SEBELUMNYA berdasarkan
+            # apakah turn ini mengoreksinya. Sukses → revive/promote; dikoreksi → reset/refine.
+            try:
+                await self.skill_feedback.resolve_previous(
+                    self.cfg.session_id,
+                    corrected,
+                    correction_trace=user_message if corrected else "",
+                )
+            except Exception as e:  # noqa: BLE001 — lihat komentar di atas
+                log.warning(
+                    "skill_feedback_resolve_failed", session=self.cfg.session_id, error=str(e)
+                )
 
         # 2–5a. Batch read independen secara paralel (skill, history, profile, router cfg, override)
         need_turns = self.cfg.persist_history and not self.history
@@ -613,7 +635,9 @@ class AgentLoop:
 
         if checkpoint_enabled:
             await self.checkpointer.mark_finished(
-                run_id, status="aborted" if aborted else "completed"
+                run_id,
+                status="aborted" if aborted else "completed",
+                tenant_id=current_tenant_id(self.cfg.tenant_id),
             )
         if aborted:
             return
@@ -635,7 +659,12 @@ class AgentLoop:
                 )
                 turn.content = out_outcome.text  # pesan tahanan, jangan simpan teks asli
                 guardrail_status, guardrail_detail = "blocked", out_outcome.block_reason
-                yield AgentEvent(type="guardrail", text="blocked", detail=out_outcome.block_reason)
+                yield AgentEvent(
+                    type="guardrail",
+                    text="blocked",
+                    detail=out_outcome.block_reason,
+                    replacement_text=out_outcome.text,
+                )
             elif out_outcome.modified:
                 redactions = [f for r in out_outcome.results for f in r.findings]
                 log.info(
@@ -645,7 +674,12 @@ class AgentLoop:
                 )
                 turn.content = out_outcome.text  # versi teredaksi disimpan & ditandai
                 guardrail_status, guardrail_detail = "redacted", ", ".join(redactions)
-                yield AgentEvent(type="guardrail", text="redacted", detail=", ".join(redactions))
+                yield AgentEvent(
+                    type="guardrail",
+                    text="redacted",
+                    detail=", ".join(redactions),
+                    replacement_text=out_outcome.text,
+                )
 
         # 7. Finalize
         turn.latency_ms = int((time.monotonic() - start) * 1000)
@@ -913,8 +947,11 @@ class AgentLoop:
                                 "tokens_in": turn.tokens_in,
                                 "tokens_out": turn.tokens_out,
                                 "model_used": turn.model_used,
+                                "private_data_read": self._private_data_read,
+                                "creator_access_role": self.cfg.access_role,
                             },
                             status="aborted",
+                            tenant_id=current_tenant_id(self.cfg.tenant_id),
                         )
                     yield AgentEvent(type="status", text="aborted", detail=run_id)
                     return
@@ -950,95 +987,98 @@ class AgentLoop:
                     pending_tool.tool_name, pending_tool.tool_input
                 )
                 policy_forces_approval = policy_decision.action == "require_approval"
+                taint_forces_approval = self._taint_requires_approval(pending_tool.tool_name)
                 requires_approval_effective = (
                     bool(tool_obj and tool_obj.requires_approval)
                     or policy_forces_approval
-                    or self._taint_requires_approval(pending_tool.tool_name)
+                    or taint_forces_approval
                 )
 
-                # Trust mode (§ user request otonomi): sesi ini melewati approval manual
-                # untuk tool yang mengizinkannya — TAPI tidak untuk _TRUST_MODE_EXEMPT
-                # (code_run, CLAUDE.md §1 non-negotiable) DAN TIDAK untuk approval yang
-                # DIPAKSA Policy Engine (§ keputusan desain: policy adalah lapisan
-                # keamanan yang lebih kuat daripada preferensi otonomi sesi — kalau
-                # trust mode bisa melewatinya, policy jadi tidak berarti apa-apa saat
-                # trust mode aktif). Dihitung di sini (bukan di _execute_tool saja) agar
-                # UI menampilkan chip "tool" biasa, bukan kartu approval yang menunggu
-                # klik yang tak akan pernah terjadi.
                 bypass_approval = (
                     self.cfg.trust_mode
                     and not self.cfg.autopilot
-                    and not _trust_mode_exempt(pending_tool.tool_name, pending_tool.tool_input)
+                    and not _trust_mode_exempt(
+                        pending_tool.tool_name,
+                        pending_tool.tool_input,
+                        tenant_id=current_tenant_id(self.cfg.tenant_id),
+                    )
                     and not policy_forces_approval
+                    and not taint_forces_approval
                 )
 
-                # ask_user menunggu input manusia → beri tahu UI agar memunculkan kotak
-                # jawaban (detail = teks pertanyaan), bukan sekadar chip "tool".
-                approval_id = None
-                if pending_tool.tool_name == "ask_user":
-                    question = str(pending_tool.tool_input.get("question", "")).strip()
-                    yield AgentEvent(type="status", text="question", detail=question)
-                elif requires_approval_effective and bypass_approval:
-                    # Trust mode aktif: tool tetap dieksekusi (lewat auto_approve di
-                    # _execute_tool), tapi UI cukup lihat chip tool biasa + tanda "trust".
-                    param_preview = _format_tool_params(
-                        pending_tool.tool_name, pending_tool.tool_input
-                    )
-                    yield AgentEvent(type="status", text="tool_trusted", detail=param_preview)
-                elif requires_approval_effective and not self.cfg.autopilot:
-                    # Tool butuh approval manusia (statis ATAU dipaksa policy) → pre-generate
-                    # ID SEBELUM memanggil _execute_tool (yang akan blocking menunggu Future)
-                    # agar UI dapat ID-nya lebih dulu dan bisa memasang tombol Approve/Reject
-                    # sementara request masih menunggu (dulu: UI tak tahu apa-apa sampai timeout).
-                    approval_id = uuid.uuid4().hex
-                    param_preview = _format_tool_params(
-                        pending_tool.tool_name, pending_tool.tool_input
-                    )
-                    yield AgentEvent(
-                        type="status",
-                        text="approval",
-                        detail=param_preview,
-                        approval_id=approval_id,
-                        preview=approval_preview(
-                            pending_tool.tool_input,
-                            tool_name=pending_tool.tool_name,
-                            workspace_root=CURRENT_WORKSPACE_ROOT.get()
-                            or self.config.workspace_root,
-                        ),
-                    )
-                elif pending_tool.tool_name == "spawn_subagent":
-                    sub_label = str(
-                        pending_tool.tool_input.get("label")
-                        or pending_tool.tool_input.get("role")
-                        or f"{len(pending_tool.tool_input.get('tasks') or [])} subagents"
-                    )
-                    yield AgentEvent(
-                        type="subagent",
-                        text="start",
-                        detail=sub_label,
-                        preview=approval_preview(pending_tool.tool_input),
-                    )
-                    yield AgentEvent(
-                        type="status", text="tool", detail=f"spawn_subagent({sub_label})"
-                    )
-                else:
-                    # Status: tool akan dijalankan — tampilkan nama tool + parameter utamanya
-                    # agar user bisa lihat path/command apa yang sedang dijelajahi.
-                    param_preview = _format_tool_params(
-                        pending_tool.tool_name, pending_tool.tool_input
-                    )
-                    yield AgentEvent(type="status", text="tool", detail=param_preview)
                 idem_key = make_idempotency_key(
                     hop, pending_tool.tool_name, pending_tool.tool_input
                 )
-                if self.cfg.resume_from_run_id and idem_key in self._idempotency_results:
-                    result = self._idempotency_results[idem_key]
+                is_replayed = bool(
+                    self.cfg.resume_from_run_id and idem_key in self._idempotency_results
+                )
+                approval_id = None
+                if is_replayed:
+                    if not self._tool_allowed(pending_tool.tool_name):
+                        result = {
+                            "error": f"Tool '{pending_tool.tool_name}' tidak diizinkan untuk role '{self.cfg.role}'"
+                        }
+                    elif policy_decision.action == "deny":
+                        result = {
+                            "error": f"Tool '{pending_tool.tool_name}' ditolak oleh policy: {policy_decision.reason}"
+                        }
+                    else:
+                        result = self._idempotency_results[idem_key]
+                        if _reads_private_data(pending_tool.tool_name) or (
+                            isinstance(result, dict) and result.get("_private_data_read")
+                        ):
+                            self._private_data_read = True
                     yield AgentEvent(
                         type="status",
                         text="tool",
                         detail=f"{pending_tool.tool_name}(replayed)",
                     )
                 else:
+                    if pending_tool.tool_name == "ask_user":
+                        question = str(pending_tool.tool_input.get("question", "")).strip()
+                        yield AgentEvent(type="status", text="question", detail=question)
+                    elif requires_approval_effective and bypass_approval:
+                        param_preview = _format_tool_params(
+                            pending_tool.tool_name, pending_tool.tool_input
+                        )
+                        yield AgentEvent(type="status", text="tool_trusted", detail=param_preview)
+                    elif requires_approval_effective and not self.cfg.autopilot:
+                        approval_id = uuid.uuid4().hex
+                        param_preview = _format_tool_params(
+                            pending_tool.tool_name, pending_tool.tool_input
+                        )
+                        yield AgentEvent(
+                            type="status",
+                            text="approval",
+                            detail=param_preview,
+                            approval_id=approval_id,
+                            preview=approval_preview(
+                                pending_tool.tool_input,
+                                tool_name=pending_tool.tool_name,
+                                workspace_root=CURRENT_WORKSPACE_ROOT.get()
+                                or self.config.workspace_root,
+                            ),
+                        )
+                    elif pending_tool.tool_name == "spawn_subagent":
+                        sub_label = str(
+                            pending_tool.tool_input.get("label")
+                            or pending_tool.tool_input.get("role")
+                            or f"{len(pending_tool.tool_input.get('tasks') or [])} subagents"
+                        )
+                        yield AgentEvent(
+                            type="subagent",
+                            text="start",
+                            detail=sub_label,
+                            preview=approval_preview(pending_tool.tool_input),
+                        )
+                        yield AgentEvent(
+                            type="status", text="tool", detail=f"spawn_subagent({sub_label})"
+                        )
+                    else:
+                        param_preview = _format_tool_params(
+                            pending_tool.tool_name, pending_tool.tool_input
+                        )
+                        yield AgentEvent(type="status", text="tool", detail=param_preview)
                     result = await self._execute_tool(
                         pending_tool.tool_name,
                         pending_tool.tool_input,
@@ -1134,8 +1174,11 @@ class AgentLoop:
                         "tokens_in": turn.tokens_in,
                         "tokens_out": turn.tokens_out,
                         "model_used": turn.model_used,
+                        "private_data_read": self._private_data_read,
+                        "creator_access_role": self.cfg.access_role,
                     },
                     status="running",
+                    tenant_id=current_tenant_id(self.cfg.tenant_id),
                 )
 
     async def _execute_tool(
@@ -1180,6 +1223,7 @@ class AgentLoop:
             return {"error": f"Tool '{name}' ditolak oleh policy: {policy_decision.reason}"}
         policy_forces_approval = policy_decision.action == "require_approval"
 
+        approval_granted = False
         if tool.requires_approval or policy_forces_approval or self._taint_requires_approval(name):
             if self.cfg.autopilot:
                 await self.approval.queue_proposal(
@@ -1200,8 +1244,9 @@ class AgentLoop:
                 }
             if (
                 bypass_approval
-                and not _trust_mode_exempt(name, public_input)
+                and not _trust_mode_exempt(name, public_input, tenant_id=tid)
                 and not policy_forces_approval
+                and not self._taint_requires_approval(name)
             ):
                 approved = await self.approval.auto_approve(
                     self.cfg.session_id,
@@ -1224,6 +1269,7 @@ class AgentLoop:
                 )
             if not approved:
                 return {"error": f"Tool '{name}' ditolak oleh user"}
+            approval_granted = True
 
         exec_input = {**public_input, "_tenant_id": tid}
         if name in (
@@ -1248,11 +1294,16 @@ class AgentLoop:
             exec_input["_workspace_override"] = self.cfg.workspace_override
             exec_input["_workdir_roots"] = self.cfg.workdir_roots
             exec_input["_allowed_tools_override"] = self.cfg.allowed_tools_override
+            exec_input["_private_data_read"] = self._private_data_read
         if name == "db_query":
             exec_input["_access_role"] = self.cfg.access_role
+        if name == "http_request" or name.startswith("custom__"):
+            exec_input["_role"] = self.cfg.role
         if name.startswith("mcp__"):
             exec_input["_role"] = self.cfg.role
             exec_input["_policy_engine"] = self.policy_engine
+            exec_input["_allowed_tools_override"] = self.cfg.allowed_tools_override
+            exec_input["_approval_granted"] = approval_granted
 
         started = time.monotonic()
         outcome = "ok"
@@ -1263,6 +1314,8 @@ class AgentLoop:
                 timeout=timeout,
             )
             result = self._truncate_tool_output(result)
+            if isinstance(result, dict) and result.pop("_private_data_read", False):
+                self._private_data_read = True
             if _reads_private_data(name) and not (isinstance(result, dict) and result.get("error")):
                 self._private_data_read = True
         except asyncio.TimeoutError:
@@ -1292,7 +1345,7 @@ class AgentLoop:
         privat (keputusan 2026-09-26, lihat _PRIVATE_DATA_TOOLS)."""
         if not self._private_data_read:
             return False
-        return name in _EXFIL_TOOLS or name.startswith("custom__")
+        return name in _EXFIL_TOOLS or name.startswith(("custom__", "mcp__"))
 
     def _truncate_tool_output(self, result: dict) -> dict:
         """Potong field teks panjang ke tool_max_output (token-first §1.4) secara seragam."""
@@ -1318,6 +1371,10 @@ class AgentLoop:
             if cfg.allowed_tools_override is not None and name not in cfg.allowed_tools_override:
                 return False
         if _soul_allows_tool(self._soul, name):
+            if name.startswith("custom__") and cfg is not None and tool_obj is not None:
+                allowed_roles = getattr(tool_obj, "allowed_roles", ())
+                if allowed_roles and cfg.role not in allowed_roles:
+                    return False
             return True
         if name.startswith("custom__") and cfg is not None:
             allowed_roles = getattr(tool_obj, "allowed_roles", ())

@@ -170,6 +170,21 @@ class PolicyEngine:
             return PolicyDecision(action="allow")
         rules = self.policy_cfg.get(tool_name)
         if not isinstance(rules, dict) or not rules:
+            matched_rules = None
+            best_len = -1
+            for pattern, cand in self.policy_cfg.items():
+                if (
+                    isinstance(pattern, str)
+                    and pattern.endswith("*")
+                    and tool_name.startswith(pattern[:-1])
+                    and isinstance(cand, dict)
+                    and cand
+                    and len(pattern) > best_len
+                ):
+                    matched_rules = cand
+                    best_len = len(pattern)
+            rules = matched_rules
+        if not isinstance(rules, dict) or not rules:
             return PolicyDecision(action="allow")
 
         deny_conditions = rules.get("deny_if", [])

@@ -396,6 +396,29 @@ async def skills_set_status(request: Request, skill_id: int):
             else m._redirect_with_error(request, "/skills", err)
         )
     tid = current_tenant_id()
+    if status == "active":
+        row = await m.db.fetchone(
+            "SELECT skill_name, skill_content FROM skills "
+            "WHERE id=? AND (tenant_id=? OR (?='default' AND tenant_id IS NULL))",
+            (skill_id, tid, tid),
+        )
+        if not row:
+            return (
+                JSONResponse({"ok": False, "error": "skill not found"}, status_code=404)
+                if want_json
+                else m._redirect_with_error(request, "/skills", "Skill tidak ditemukan")
+            )
+        from security.skill_scanner import scan_skill_content_safe
+
+        safe, reason = scan_skill_content_safe(
+            row.get("skill_name") or "", row.get("skill_content") or ""
+        )
+        if not safe:
+            return (
+                JSONResponse({"ok": False, "error": reason}, status_code=400)
+                if want_json
+                else m._redirect_with_error(request, "/skills", reason)
+            )
     cursor = await m.db.execute(
         """UPDATE skills
            SET status=?, decay_score=CASE WHEN ?='active' THEN 1.0 ELSE decay_score END
@@ -478,6 +501,18 @@ async def add_memory_fact(request: Request):
         if want_json:
             return JSONResponse({"ok": False, "error": "role dan fact wajib"}, status_code=400)
         return RedirectResponse(url="/skills", status_code=303)
+    from security.guardrails import PIIRail
+    from security.shield import Shield
+
+    safe, reason = Shield.scan_input(fact)
+    if not safe:
+        err = f"Fakta ditolak scanner keamanan: {reason}"
+        return (
+            JSONResponse({"ok": False, "error": err}, status_code=400)
+            if want_json
+            else m._redirect_with_error(request, "/skills", err)
+        )
+    fact = PIIRail().check(fact).text
     await MemoryManager(
         role=role, session_id="", db=m.db, user_id=uid, tenant_id=current_tenant_id()
     ).add_fact(fact, importance=importance)
