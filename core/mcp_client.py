@@ -22,6 +22,7 @@ import tempfile
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 
+from infra.config import CONFIG, AppConfig
 from infra.logging import log
 
 # Batas ukuran balasan agar tool MCP tak membanjiri context (token-first §1.4).
@@ -106,6 +107,51 @@ class MCPToolSpec:
     input_schema: dict
 
 
+_DOCKER_IMAGE_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,127}$")
+
+
+def build_stdio_server_params(
+    cfg: MCPServerConfig, app_cfg: AppConfig = CONFIG
+) -> tuple[str, list[str], dict[str, str]]:
+    """Validate MCP stdio policy and optionally wrap execution inside Docker.
+
+    Returns `(command, args, env)`.
+    """
+    if not getattr(app_cfg, "mcp_stdio_allowed", True):
+        raise MCPError("transport stdio dinonaktifkan oleh kebijakan OPENCLAWN_MCP_STDIO_ALLOWED=0")
+    if not cfg.command:
+        raise MCPError("server stdio butuh 'command'")
+    env_err = validate_mcp_env(cfg.env)
+    if env_err:
+        raise MCPError(env_err)
+    safe_env = {k: os.environ[k] for k in _SAFE_STDIO_BASE_ENV if k in os.environ}
+    for k, v in (cfg.env or {}).items():
+        safe_env[str(k)] = str(v)
+
+    docker_image = (getattr(app_cfg, "mcp_stdio_docker_image", "") or "").strip()
+    if docker_image:
+        if not _DOCKER_IMAGE_RE.match(docker_image):
+            raise MCPError(f"image Docker MCP stdio tidak valid: {docker_image}")
+        docker_args = [
+            "run",
+            "--rm",
+            "-i",
+            "--read-only",
+            "--network=none",
+            "--cap-drop=ALL",
+            "--security-opt=no-new-privileges",
+            "--user",
+            "nobody",
+        ]
+        for k, v in (cfg.env or {}).items():
+            docker_args.extend(["-e", f"{k}={v}"])
+        docker_args.append(docker_image)
+        docker_args.extend(cfg.command)
+        return "docker", docker_args, {k: os.environ[k] for k in ("PATH",) if k in os.environ}
+
+    return cfg.command[0], list(cfg.command[1:]), safe_env
+
+
 class MCPClient:
     """Klien satu server MCP via SDK resmi. Koneksi per-panggilan, fail-safe."""
 
@@ -120,17 +166,10 @@ class MCPClient:
         if self.config.transport == "stdio":
             from mcp.client.stdio import StdioServerParameters, stdio_client
 
-            if not self.config.command:
-                raise MCPError("server stdio butuh 'command'")
-            env_err = validate_mcp_env(self.config.env)
-            if env_err:
-                raise MCPError(env_err)
-            safe_env = {k: os.environ[k] for k in _SAFE_STDIO_BASE_ENV if k in os.environ}
-            for k, v in (self.config.env or {}).items():
-                safe_env[str(k)] = str(v)
+            cmd, args, safe_env = build_stdio_server_params(self.config, CONFIG)
             params = StdioServerParameters(
-                command=self.config.command[0],
-                args=self.config.command[1:],
+                command=cmd,
+                args=args,
                 env=safe_env,
                 cwd=tempfile.gettempdir(),
             )

@@ -58,7 +58,13 @@ async def test_postgres_adapter_with_mock_pool():
     assert one == {"id": 1, "role": "dev"}
 
     await mgr.run_migration("migrations/001_initial.sql")
-    assert pool.execute.await_count == 2
+    # 1 UPDATE + 001_initial + schema_migrations ensure + 001 record + 2 forward migrations (SQL + record)
+    assert pool.execute.await_count == 8
+    executed_sqls = [str(call.args[0]) for call in pool.execute.await_args_list]
+    assert any("schema_migrations" in s for s in executed_sqls)
+    assert any(
+        "ALTER TABLE session_turns ADD COLUMN IF NOT EXISTS agent_role" in s for s in executed_sqls
+    )
     await mgr.close()
     pool.close.assert_awaited_once()
 

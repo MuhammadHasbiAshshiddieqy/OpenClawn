@@ -84,11 +84,30 @@ class PostgresDatabaseManager:
     """Adapter PostgreSQL pluggable yang mengikuti interface `DatabaseManager`."""
 
     dialect: str = "postgres"
+    is_postgres: bool = True
 
     def __init__(self, config: AppConfig, pool: Any = None):
         self._url = config.database_url
         self._pool = pool
         self._kv_cache: dict[str, str | None] = {}
+        self._coordinator: Any = None
+
+    def set_coordinator(self, coord: Any) -> None:
+        self._coordinator = coord
+
+    def invalidate_kv_cache(self, key: str | None = None) -> None:
+        if key:
+            self._kv_cache.pop(key, None)
+        else:
+            self._kv_cache.clear()
+
+    def _notify_kv_invalidation(self, sql: str) -> None:
+        self._kv_cache.clear()
+        coord = self._coordinator
+        if coord is not None:
+            low = sql.lstrip().lower()
+            if low.startswith(("insert", "update", "delete")):
+                coord.publish_nowait("kv_cache_invalidate", {"key": None})
 
     async def conn(self) -> Any:
         if self._pool is None:
@@ -115,7 +134,7 @@ class PostgresDatabaseManager:
             ret_sql = f"{pg_sql.rstrip('; \t\r\n')} RETURNING id"
             ret_id = await pool.fetchval(ret_sql, *params)
             if "app_settings" in sql.lower():
-                self._kv_cache.clear()
+                self._notify_kv_invalidation(sql)
             if isinstance(ret_id, int) and not isinstance(ret_id, bool):
                 return _ExecResult(status="INSERT 0 1", lastrowid=ret_id)
             if ret_id is None:
@@ -123,7 +142,7 @@ class PostgresDatabaseManager:
             return _ExecResult(status="INSERT 0 1", lastrowid=None)
         status = await pool.execute(pg_sql, *params)
         if "app_settings" in sql.lower():
-            self._kv_cache.clear()
+            self._notify_kv_invalidation(sql)
         return _ExecResult(status=str(status or ""))
 
     async def fetchall(self, sql: str, params: tuple = ()) -> list[dict]:
@@ -140,12 +159,20 @@ class PostgresDatabaseManager:
 
     async def run_migration(self, sql_path: str) -> None:
         target = Path(sql_path)
-        pg_candidate = target.parent / "postgres" / target.name
-        actual = pg_candidate if pg_candidate.exists() else target
+        if target.parent.name == "postgres":
+            actual = target
+            pg_dir = target.parent
+        else:
+            pg_dir = target.parent / "postgres"
+            pg_candidate = pg_dir / target.name
+            actual = pg_candidate if pg_candidate.exists() else target
         sql_text = actual.read_text(encoding="utf-8")
         pool = await self.conn()
         await pool.execute(sql_text)
         self._kv_cache.clear()
+        from infra.migrations import MigrationRunner
+
+        await MigrationRunner.apply_pending(self, pg_dir, dialect="postgres")
 
     async def close(self) -> None:
         if self._pool is not None:

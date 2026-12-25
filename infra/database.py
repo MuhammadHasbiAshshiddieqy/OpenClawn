@@ -1,5 +1,7 @@
 import hashlib
 
+from pathlib import Path
+
 import aiosqlite
 from infra.config import AppConfig
 
@@ -210,7 +212,7 @@ class DatabaseManager:
             return dict(row) if row else None
 
     async def run_migration(self, sql_path: str) -> None:
-        """Jalankan migration SQL dari file, lalu tambal kolom baru di tabel lama."""
+        """Jalankan migration SQL dari file, tambal kolom lama, lalu jalankan forward migrations."""
         with open(sql_path) as f:
             sql = f.read()
         db = await self.conn()
@@ -218,6 +220,9 @@ class DatabaseManager:
         await db.commit()
         self._kv_cache.clear()
         await self._ensure_columns()
+        from infra.migrations import MigrationRunner
+
+        await MigrationRunner.apply_pending(self, Path(sql_path).parent, dialect="sqlite")
 
     async def _ensure_columns(self) -> None:
         """Tambal kolom yang hilang di tabel EXISTING (lihat `_ADDED_COLUMNS`).

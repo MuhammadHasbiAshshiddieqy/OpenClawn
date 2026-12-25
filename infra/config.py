@@ -225,6 +225,19 @@ class AppConfig:
     # Token bearer opsional untuk endpoint A2A eksternal (/a2a/tasks/*).
     # Kosong → hanya user terautentikasi sesi (member/admin). Env: OPENCLAWN_A2A_TOKEN.
     a2a_token: str = ""
+    # Eksekusi webhook async (202 Accepted + GET /jobs/{job_id}). Default False (sinkron).
+    webhook_async: bool = False
+    # Batas konkurensi job background async (asyncio.Semaphore).
+    max_concurrent_bg_tasks: int = 8
+    # Exporter OTLP/HTTP JSON (zero-SDK, memakai httpx) bila diisi.
+    otlp_endpoint: str = ""
+    otlp_headers: str = ""
+    # Hardening MCP stdio: izinkan/blokir transport stdio, atau bungkus dalam container Docker.
+    mcp_stdio_allowed: bool = True
+    mcp_stdio_docker_image: str = ""
+    # Proxy egress & allowlist paket saat `docker build` sandbox image proyek.
+    sandbox_build_proxy: str = ""
+    sandbox_build_allowlist: tuple = ()
     # Seed 10 curated starter skills secara idempoten saat startup (env: OPENCLAWN_SEED_STARTER_SKILLS).
     seed_starter_skills: bool = True
     # Optional local hybrid retrieval (pure-Python cosine + RRF + optional Ollama embeddings).
@@ -372,6 +385,26 @@ class AppConfig:
             otel_service_name=os.environ.get("OPENCLAWN_OTEL_SERVICE_NAME", "openclawn").strip()
             or "openclawn",
             a2a_token=os.environ.get("OPENCLAWN_A2A_TOKEN", "").strip(),
+            webhook_async=os.environ.get("OPENCLAWN_WEBHOOK_ASYNC", "").strip().lower()
+            in ("1", "true", "yes", "on"),
+            max_concurrent_bg_tasks=max(
+                1,
+                min(
+                    64,
+                    _parse_positive_int(os.environ.get("OPENCLAWN_MAX_CONCURRENT_BG_TASKS")) or 8,
+                ),
+            ),
+            otlp_endpoint=os.environ.get("OPENCLAWN_OTLP_ENDPOINT", "").strip(),
+            otlp_headers=os.environ.get("OPENCLAWN_OTLP_HEADERS", "").strip(),
+            mcp_stdio_allowed=os.environ.get("OPENCLAWN_MCP_STDIO_ALLOWED", "1").strip().lower()
+            not in ("0", "false", "no", "off"),
+            mcp_stdio_docker_image=os.environ.get("OPENCLAWN_MCP_STDIO_DOCKER_IMAGE", "").strip(),
+            sandbox_build_proxy=os.environ.get("OPENCLAWN_SANDBOX_BUILD_PROXY", "").strip(),
+            sandbox_build_allowlist=tuple(
+                p.strip().lower()
+                for p in os.environ.get("OPENCLAWN_SANDBOX_BUILD_ALLOWLIST", "").split(",")
+                if p.strip()
+            ),
             seed_starter_skills=os.environ.get("OPENCLAWN_SEED_STARTER_SKILLS", "1").strip().lower()
             not in ("0", "false", "no", "off"),
             hybrid_retrieval_enabled=os.environ.get("OPENCLAWN_HYBRID_RETRIEVAL", "")

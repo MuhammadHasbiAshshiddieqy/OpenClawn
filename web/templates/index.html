@@ -279,6 +279,9 @@
         ROLES_COLORS_BE: {{ roles_colors|tojson }},
     };
 </script>
+<script src="/static/chat-markdown.js?v={{ asset_v or '1' }}"></script>
 <script src="/static/chat.js?v={{ asset_v or '1' }}"></script>
+<script src="/static/chat-approvals.js?v={{ asset_v or '1' }}"></script>
+<script src="/static/chat-attachments.js?v={{ asset_v or '1' }}"></script>
 <script src="/static/chat-history.js?v={{ asset_v or '1' }}"></script>
 {% endblock %}

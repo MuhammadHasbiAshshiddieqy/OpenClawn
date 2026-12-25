@@ -179,15 +179,26 @@ async def _cmd_eval(args: argparse.Namespace) -> int:
 
 
 def _cmd_serve(args: argparse.Namespace) -> int:
-    if args.workers > 1 and not getattr(args, "allow_unsafe_multiworker", False):
+    from infra.config import CONFIG
+    from security.process_hardening import harden_process
+
+    harden_process()
+    is_pg = CONFIG.database_url.strip().lower().startswith(("postgresql://", "postgres://"))
+    if args.workers > 1 and not is_pg and not getattr(args, "allow_unsafe_multiworker", False):
         print(
-            "ERROR: OpenCLAWN uses in-process state for HITL approval futures, kill-switch "
+            "ERROR: SQLite deployments use in-process state for HITL approval futures, kill-switch "
             "cache, SSE broker (RUNTIME_EVENTS), and background schedulers.\n"
-            "Use --workers 1 (uvloop async handles high concurrency), or pass "
-            "--allow-unsafe-multiworker only if you understand the split-brain risks.",
+            "Use --workers 1, configure PostgreSQL (OPENCLAWN_DATABASE_URL=postgresql://...) for "
+            "coordinated multi-worker mode, or pass --allow-unsafe-multiworker only if you "
+            "understand the split-brain risks.",
             file=sys.stderr,
         )
         return 2
+    if args.workers > 1 and is_pg:
+        print(
+            f"INFO: PostgreSQL multi-worker coordination enabled ({args.workers} workers via LISTEN/NOTIFY).",
+            file=sys.stderr,
+        )
 
     import uvicorn
 

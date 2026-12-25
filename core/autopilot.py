@@ -168,13 +168,18 @@ class AutopilotScheduler:
         runner: AutopilotRunner,
         config: AppConfig = CONFIG,
         tick_sec: int = 30,
+        coordinator=None,
     ):
         self.store = store
         self.runner = runner
         self.config = config
         self.tick_sec = tick_sec
+        self._coordinator = coordinator
         self._task: asyncio.Task | None = None
         self._stop = asyncio.Event()
+
+    def set_coordinator(self, coord) -> None:
+        self._coordinator = coord
 
     def start(self) -> None:
         if self._task is None:
@@ -214,6 +219,14 @@ class AutopilotScheduler:
 
         Dipisah dari _loop agar bisa di-test langsung tanpa menunggu tick nyata.
         """
+        if self._coordinator is not None:
+            async with self._coordinator.advisory_lock("autopilot_scheduler") as acquired:
+                if not acquired:
+                    return 0
+                return await self._run_due_unlocked()
+        return await self._run_due_unlocked()
+
+    async def _run_due_unlocked(self) -> int:
         due = await self.store.due()
         for ap in due:
             # Tandai ran SEBELUM eksekusi → jadwalkan ulang lebih dulu agar tick yang

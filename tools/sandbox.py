@@ -481,7 +481,34 @@ class DockerSandbox:
             # SENGAJA TANPA --network none — satu-satunya invocation Docker di
             # seluruh modul ini yang network-nya terbuka, dan hanya untuk
             # `docker build`, tidak pernah untuk `docker run` eksekusi kode.
-            cmd = ["docker", "build", "-t", tag, build_dir]
+            cmd = ["docker", "build"]
+            proxy = (CONFIG.sandbox_build_proxy or "").strip()
+            if proxy:
+                if (
+                    proxy.startswith(("http://", "https://"))
+                    and "\r" not in proxy
+                    and "\n" not in proxy
+                    and " " not in proxy
+                ):
+                    cmd += [
+                        "--build-arg",
+                        f"HTTP_PROXY={proxy}",
+                        "--build-arg",
+                        f"HTTPS_PROXY={proxy}",
+                        "--build-arg",
+                        f"http_proxy={proxy}",
+                        "--build-arg",
+                        f"https_proxy={proxy}",
+                    ]
+                else:
+                    return {
+                        "ok": False,
+                        "image": None,
+                        "cached": False,
+                        "error": "OPENCLAWN_SANDBOX_BUILD_PROXY tidak valid",
+                        "log_tail": "",
+                    }
+            cmd += ["-t", tag, build_dir]
             proc = await asyncio.create_subprocess_exec(
                 *cmd,
                 stdout=asyncio.subprocess.PIPE,

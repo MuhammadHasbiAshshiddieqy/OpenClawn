@@ -1,4 +1,5 @@
 import re
+import uuid
 
 import structlog
 
@@ -89,10 +90,22 @@ def scrub_secrets(logger, method_name, event_dict: dict) -> dict:
     return event_dict
 
 
+_REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+
+
+def sanitize_request_id(raw: str | None) -> str:
+    """Accept safe client-supplied X-Request-ID or generate a fresh correlation ID."""
+    val = (raw or "").strip()
+    if val and _REQUEST_ID_RE.match(val):
+        return val
+    return f"req-{uuid.uuid4().hex[:16]}"
+
+
 def setup_logging() -> None:
     """Setup structlog JSON renderer. Dipanggil sekali saat startup (idempoten)."""
     structlog.configure(
         processors=[
+            structlog.contextvars.merge_contextvars,
             structlog.processors.add_log_level,
             structlog.processors.TimeStamper(fmt="iso"),
             scrub_secrets,  # redact secret SEBELUM render (§1.2 defense-in-depth)

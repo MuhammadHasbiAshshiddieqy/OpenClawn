@@ -354,6 +354,30 @@ async def approve(request: Request):
     if not m._can_access_owned_resource(request, row["owner_user_id"]):
         return JSONResponse({"ok": False, "error": "forbidden"}, status_code=403)
 
+    pg_coord = getattr(m, "pg_coordinator", None)
+    if pg_coord is not None and getattr(pg_coord, "_started", False):
+        await pg_coord.publish(
+            "approval_resolved",
+            {"approval_id": approval_id, "approved": decision == "approve"},
+        )
+        for _ in range(10):
+            await asyncio.sleep(0.05)
+            check = await m.db.fetchone(
+                "SELECT decision FROM approval_log WHERE approval_id=? "
+                "AND (tenant_id=? OR (?='default' AND tenant_id IS NULL))",
+                (approval_id, tid, tid),
+            )
+            if check is not None and check.get("decision") != "pending":
+                return _done(
+                    {
+                        "ok": True,
+                        "approval_id": approval_id,
+                        "decision": decision,
+                        "relayed": True,
+                    },
+                    "executed" if decision == "approve" else "dismissed",
+                )
+
     if decision == "reject":
         finalized = await m.approval_gate.finalize_orphan(approval_id, "rejected")
         return _done(

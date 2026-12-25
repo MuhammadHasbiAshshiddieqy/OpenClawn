@@ -45,7 +45,8 @@ def test_chat_composer_attach_jump_slash_and_onboarding() -> None:
         assert token in index_html, f"index.html missing {token}"
 
     chat_js = (ROOT / "web" / "static" / "chat.js").read_text(encoding="utf-8")
-    assert "insertTextFile" in chat_js
+    attach_js = (ROOT / "web" / "static" / "chat-attachments.js").read_text(encoding="utf-8")
+    assert "insertTextFile" in attach_js
     assert "updateSlashMenu" in chat_js
     assert "provider-setup-banner" in chat_js
     assert "sidebar-toggle" not in chat_js
@@ -69,9 +70,12 @@ async def test_approvals_pretty_json_and_live_ops_polling() -> None:
         ),
     )
 
-    orig_db, orig_cfg = wm.db, wm.CONFIG
+    orig_db, orig_cfg, orig_gate = wm.db, wm.CONFIG, wm.approval_gate
     wm.db = db
     wm.CONFIG = AppConfig(db_path=":memory:")
+    from security.approval import ApprovalGate
+
+    wm.approval_gate = ApprovalGate(db, wm.CONFIG)
     try:
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=wm.app), base_url="http://localhost"
@@ -85,6 +89,7 @@ async def test_approvals_pretty_json_and_live_ops_polling() -> None:
     finally:
         wm.db = orig_db
         wm.CONFIG = orig_cfg
+        wm.approval_gate = orig_gate
         await db.close()
 
     activity_html = (ROOT / "web" / "templates" / "activity.html").read_text(encoding="utf-8")

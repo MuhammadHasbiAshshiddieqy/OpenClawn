@@ -6,18 +6,13 @@ secara dinamis lewat `web.runtime.get_main()`) agar kompatibel penuh dengan
 """
 
 import asyncio
-import base64
-import gzip
-import hashlib
 import hmac
-import json
 import os
-import time
 from contextlib import asynccontextmanager
-from pathlib import Path
 from typing import AsyncGenerator, AsyncIterator
-from urllib.parse import quote, urlparse
+from urllib.parse import quote
 
+import structlog
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
@@ -26,10 +21,12 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from core.agent_loop import AgentConfig, AgentLoop
 from core.autopilot import AutopilotScheduler, AutopilotStore
+from core.background_runner import BackgroundTaskRunner
 from core.conversation import (  # noqa: F401 — ConversationOrchestrator diakses/di-patch lewat web.main
     ConversationControl,
     ConversationOrchestrator,
 )
+from core.event_bus import RUNTIME_EVENTS
 from core.llm_client import check_ollama_reachable, close_shared_http_client
 from core.custom_tool_registry import CustomToolRegistry
 from core.mcp_registry import MCPRegistry
@@ -39,7 +36,8 @@ from core.sandbox_reaper import SandboxReaper
 from infra.config import CONFIG
 from infra.database import create_database_manager
 from infra.i18n import translator
-from infra.logging import log, setup_logging
+from infra.logging import log, sanitize_request_id, setup_logging
+from infra.pg_coordinator import PostgresCoordinator
 from infra.settings import SettingsStore
 from infra.tenant import CURRENT_TENANT_ID, current_tenant_id
 from infra.users import UserStore, role_at_least
@@ -60,8 +58,30 @@ from security.auth import (
     token_issued_at,
     verify_session_token,
 )
+from security.process_hardening import harden_process
 from security.question import QuestionGate
 from security.rate_limit import RateLimiter
+from web.security_helpers import (  # noqa: F401 — re-exported helpers
+    _COMPRESSIBLE_PREFIXES,
+    _CSS_BUNDLE_FILES,
+    _FLASH_MAX_AGE_SEC,
+    _LARGE_BODY_PATHS,
+    _LOCAL_HOSTS,
+    _MAX_DEFAULT_BODY_BYTES,
+    _MAX_LARGE_BODY_BYTES,
+    _SAFE_METHODS,
+    BodySizeLimitMiddleware as _BodySizeLimitMiddleware,
+    PayloadTooLarge as _PayloadTooLarge,
+    SseSafeGZipMiddleware as _SseSafeGZipMiddleware,
+    build_css_bundle as _build_css_bundle,
+    contains_payload_too_large as _contains_payload_too_large,
+    is_cross_origin as _is_cross_origin,
+    is_secure_request as _is_secure_request,
+    request_host as _request_host,
+    safe_next as _safe_next,
+    sign_flash_message as _sign_flash_message_raw,
+    verify_flash_message as _verify_flash_message_raw,
+)
 from web.routers import (
     a2a,
     approvals,
@@ -84,10 +104,6 @@ from web.routers import (
 CSRF_COOKIE = "openclawn_csrf"
 FLASH_COOKIE = "openclawn_flash"
 FLASH_INFO_COOKIE = "openclawn_flash_info"
-_FLASH_MAX_AGE_SEC = 30
-_LARGE_BODY_PATHS = frozenset({"/chat/stream", "/v1/chat/completions"})
-_MAX_LARGE_BODY_BYTES = 20 * 1024 * 1024  # 20 MB (4x4MB vision attachments + text)
-_MAX_DEFAULT_BODY_BYTES = 2 * 1024 * 1024  # 2 MB default cap
 _CSRF_EXEMPT_PATHS = {
     "/chat/stream",
     "/converse/stream",
@@ -115,6 +131,45 @@ _login_rate_limiter = RateLimiter(max_requests=20, window_sec=60)
 db = create_database_manager(CONFIG)
 approval_gate = ApprovalGate(db, CONFIG)
 question_gate = QuestionGate(CONFIG)
+bg_runner = BackgroundTaskRunner(max_concurrency=CONFIG.max_concurrent_bg_tasks)
+pg_coordinator = PostgresCoordinator(db) if getattr(db, "is_postgres", False) else None
+if pg_coordinator is not None:
+    RUNTIME_EVENTS.set_remote_publisher(
+        lambda topic, payload, tid: pg_coordinator.publish_nowait(
+            "sse_event", {"topic": topic, "payload": payload, "tenant_id": tid}
+        )
+    )
+    pg_coordinator.register_handler(
+        "sse_event",
+        lambda p: RUNTIME_EVENTS.publish_local_nowait(
+            str(p.get("topic") or ""),
+            p.get("payload") if isinstance(p.get("payload"), dict) else {},
+            tenant_id=str(p.get("tenant_id") or "default"),
+        ),
+    )
+    approval_gate.set_coordinator(pg_coordinator)
+    pg_coordinator.register_handler(
+        "approval_resolved",
+        lambda p: approval_gate.resolve_local(
+            str(p.get("approval_id") or ""), bool(p.get("approved"))
+        ),
+    )
+    question_gate.set_coordinator(pg_coordinator)
+    pg_coordinator.register_handler(
+        "question_resolved",
+        lambda p: question_gate.resolve_local(
+            str(p.get("question_id") or ""), str(p.get("answer") or "")
+        ),
+    )
+    RUNTIME_CONTROL.set_coordinator(pg_coordinator)
+    pg_coordinator.register_handler(
+        "runtime_control", lambda p: RUNTIME_CONTROL.apply_remote_event(p, db=db)
+    )
+    if hasattr(db, "set_coordinator"):
+        db.set_coordinator(pg_coordinator)
+        pg_coordinator.register_handler(
+            "kv_cache_invalidate", lambda p: db.invalidate_kv_cache(p.get("key"))
+        )
 
 _conversations: dict[str, ConversationControl] = {}
 _conversation_owners: dict[str, str | None] = {}
@@ -161,8 +216,10 @@ async def _run_autopilot(ap: dict) -> int:
 
 
 autopilot_store = AutopilotStore(db)
-autopilot_scheduler = AutopilotScheduler(autopilot_store, runner=_run_autopilot, config=CONFIG)
-sandbox_reaper = SandboxReaper(db, config=CONFIG)
+autopilot_scheduler = AutopilotScheduler(
+    autopilot_store, runner=_run_autopilot, config=CONFIG, coordinator=pg_coordinator
+)
+sandbox_reaper = SandboxReaper(db, config=CONFIG, coordinator=pg_coordinator)
 
 _ROLE_ORDER = ["pm", "dev", "qa", "data", "security"]
 ROLES_META = {
@@ -304,7 +361,10 @@ async def _ui_ctx(page: str = "", request: Request | None = None) -> dict:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     setup_logging()
+    harden_process()
     await db.run_migration("migrations/001_initial.sql")
+    if pg_coordinator is not None:
+        await pg_coordinator.start()
     try:
         await load_revoked_tokens(db)
     except Exception as e:  # noqa: BLE001 — fail-soft on startup
@@ -373,6 +433,9 @@ async def lifespan(app: FastAPI):
     yield
     await autopilot_scheduler.stop()
     await sandbox_reaper.stop()
+    await bg_runner.shutdown()
+    if pg_coordinator is not None:
+        await pg_coordinator.stop()
     await close_shared_http_client()
     await db.close()
 
@@ -381,61 +444,9 @@ app = FastAPI(title="OpenCLAWN", version=APP_VERSION, lifespan=lifespan)
 app.mount("/static", StaticFiles(directory="web/static"), name="static")
 templates = Jinja2Templates(directory="web/templates")
 
-_SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
-_LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
-
-
-def _request_host(request: Request) -> str:
-    raw = (request.headers.get("host") or "").strip().lower()
-    if raw.startswith("["):
-        return raw[1 : raw.find("]")] if "]" in raw else raw
-    return raw.split(":", 1)[0]
-
 
 def _allowed_hosts() -> frozenset[str]:
     return _LOCAL_HOSTS | frozenset(CONFIG.allowed_hosts)
-
-
-def _is_cross_origin(request: Request) -> bool:
-    site = request.headers.get("sec-fetch-site")
-    if site in ("cross-site", "same-site"):
-        return True
-    origin = request.headers.get("origin")
-    if origin is None:
-        return False
-    if origin == "null":
-        return True
-    return urlparse(origin).netloc.lower() != (request.headers.get("host") or "").lower()
-
-
-_CSS_BUNDLE_FILES = (
-    "base.css",
-    "layout.css",
-    "chat.css",
-    "pages.css",
-    "activity.css",
-    "autopilots.css",
-    "skills.css",
-    "conversations.css",
-    "toast.css",
-    "login.css",
-)
-_CSS_BUNDLE_CACHE: tuple[tuple[tuple[int, int], ...], str, bytes, bytes] | None = None
-_COMPRESSIBLE_PREFIXES = ("text/", "application/json", "application/javascript", "image/svg+xml")
-
-
-def _build_css_bundle() -> tuple[str, bytes, bytes]:
-    global _CSS_BUNDLE_CACHE
-    css_dir = Path("web/static/css")
-    paths = [css_dir / name for name in _CSS_BUNDLE_FILES]
-    sig = tuple((p.stat().st_mtime_ns, p.stat().st_size) for p in paths)
-    if _CSS_BUNDLE_CACHE is not None and _CSS_BUNDLE_CACHE[0] == sig:
-        return _CSS_BUNDLE_CACHE[1], _CSS_BUNDLE_CACHE[2], _CSS_BUNDLE_CACHE[3]
-    data = b"\n".join(p.read_bytes() for p in paths)
-    gz_data = gzip.compress(data, compresslevel=6)
-    etag = '"' + hashlib.sha256(data).hexdigest()[:16] + '"'
-    _CSS_BUNDLE_CACHE = (sig, etag, data, gz_data)
-    return etag, data, gz_data
 
 
 @app.get("/bundle.css")
@@ -451,185 +462,15 @@ async def css_bundle(request: Request):
     return Response(content=body, media_type="text/css; charset=utf-8", headers=headers)
 
 
-class _SseSafeGZipMiddleware:
-    """Pure ASGI GZip + static Cache-Control middleware (tanpa buffer SSE)."""
-
-    def __init__(self, asgi_app, minimum_size: int = 600):
-        self.app = asgi_app
-        self.minimum_size = minimum_size
-
-    async def __call__(self, scope, receive, send):
-        if scope["type"] != "http":
-            await self.app(scope, receive, send)
-            return
-
-        req_headers = dict(scope.get("headers") or ())
-        accept_enc = req_headers.get(b"accept-encoding", b"").decode("latin1").lower()
-        want_gzip = "gzip" in accept_enc
-        is_static = scope.get("path", "").startswith("/static/")
-
-        start_msg = None
-        body_chunks: list[bytes] = []
-        passthrough = False
-
-        async def _send(message):
-            nonlocal start_msg, passthrough
-            if message["type"] == "http.response.start":
-                raw_headers = list(message.get("headers") or [])
-                hmap = {k.lower(): v for k, v in raw_headers}
-                if is_static and b"cache-control" not in hmap:
-                    raw_headers.append((b"cache-control", b"public, max-age=3600"))
-                    message = {**message, "headers": raw_headers}
-
-                ctype = hmap.get(b"content-type", b"").decode("latin1").lower()
-                can_gzip = (
-                    want_gzip
-                    and b"content-encoding" not in hmap
-                    and not ctype.startswith("text/event-stream")
-                    and any(ctype.startswith(p) for p in _COMPRESSIBLE_PREFIXES)
-                )
-                if not can_gzip:
-                    passthrough = True
-                    await send(message)
-                    return
-                start_msg = {**message, "headers": raw_headers}
-                return
-
-            if message["type"] == "http.response.body":
-                if passthrough or start_msg is None:
-                    await send(message)
-                    return
-                chunk = message.get("body", b"")
-                if chunk:
-                    body_chunks.append(chunk)
-                if message.get("more_body", False):
-                    return
-                full_body = b"".join(body_chunks)
-                raw_headers = start_msg["headers"]
-                if len(full_body) >= self.minimum_size:
-                    comp = gzip.compress(full_body, compresslevel=5)
-                    if len(comp) < len(full_body):
-                        raw_headers = [
-                            (k, v) for k, v in raw_headers if k.lower() != b"content-length"
-                        ]
-                        raw_headers.append((b"content-encoding", b"gzip"))
-                        raw_headers.append((b"content-length", str(len(comp)).encode("ascii")))
-                        if not any(k.lower() == b"vary" for k, _ in raw_headers):
-                            raw_headers.append((b"vary", b"Accept-Encoding"))
-                        full_body = comp
-                await send({**start_msg, "headers": raw_headers})
-                await send({"type": "http.response.body", "body": full_body, "more_body": False})
-                return
-
-            await send(message)
-
-        await self.app(scope, receive, _send)
-
-
 app.add_middleware(_SseSafeGZipMiddleware)
 
 
-class _PayloadTooLarge(BaseException):
-    """Sentinel exception that cannot be swallowed by route-level `except Exception:`."""
-
-
-def _contains_payload_too_large(exc: BaseException) -> bool:
-    if isinstance(exc, _PayloadTooLarge):
-        return True
-    if isinstance(exc, BaseExceptionGroup):
-        return any(_contains_payload_too_large(e) for e in exc.exceptions)
-    return False
-
-
-class _BodySizeLimitMiddleware:
-    """ASGI middleware enforcing strict request body limits before handlers buffer RAM."""
-
-    def __init__(self, app):
-        self.app = app
-
-    async def __call__(self, scope, receive, send):
-        if scope["type"] != "http" or scope.get("method") in ("GET", "HEAD", "OPTIONS"):
-            await self.app(scope, receive, send)
-            return
-
-        path = scope.get("path", "")
-        max_bytes = _MAX_LARGE_BODY_BYTES if path in _LARGE_BODY_PATHS else _MAX_DEFAULT_BODY_BYTES
-        headers = dict(scope.get("headers") or ())
-        raw_cl = headers.get(b"content-length")
-        if raw_cl:
-            try:
-                if int(raw_cl.decode("ascii")) > max_bytes:
-                    resp = JSONResponse(
-                        {"ok": False, "error": "payload_too_large"}, status_code=413
-                    )
-                    await resp(scope, receive, send)
-                    return
-            except ValueError:
-                pass
-
-        received_bytes = 0
-        started = False
-        too_large = False
-
-        async def _limited_receive():
-            nonlocal received_bytes, too_large
-            msg = await receive()
-            if msg["type"] == "http.request":
-                received_bytes += len(msg.get("body", b""))
-                if received_bytes > max_bytes:
-                    too_large = True
-                    raise _PayloadTooLarge()
-            return msg
-
-        async def _tracking_send(message):
-            nonlocal started
-            if message["type"] == "http.response.start":
-                started = True
-            await send(message)
-
-        try:
-            await self.app(scope, _limited_receive, _tracking_send)
-        except BaseException as exc:
-            if not (too_large or _contains_payload_too_large(exc)):
-                raise
-            if not started:
-                resp = JSONResponse({"ok": False, "error": "payload_too_large"}, status_code=413)
-                await resp(scope, receive, send)
-
-
-def _flash_sign(b64_payload: str) -> str:
-    return hmac.new(
-        CONFIG.session_secret.encode("utf-8"),
-        b64_payload.encode("ascii"),
-        hashlib.sha256,
-    ).hexdigest()
-
-
 def _sign_flash_message(message: str) -> str:
-    payload = json.dumps(
-        {"m": (message or "")[:400], "exp": int(time.time()) + _FLASH_MAX_AGE_SEC},
-        separators=(",", ":"),
-        ensure_ascii=False,
-    ).encode("utf-8")
-    b64 = base64.urlsafe_b64encode(payload).decode("ascii").rstrip("=")
-    return f"{b64}.{_flash_sign(b64)}"
+    return _sign_flash_message_raw(message, CONFIG.session_secret)
 
 
 def _verify_flash_message(cookie_val: str | None) -> str:
-    if not cookie_val or "." not in cookie_val:
-        return ""
-    b64, sig = cookie_val.rsplit(".", 1)
-    expected = _flash_sign(b64)
-    if not hmac.compare_digest(sig, expected):
-        return ""
-    pad = "=" * ((4 - len(b64) % 4) % 4)
-    try:
-        data = json.loads(base64.urlsafe_b64decode((b64 + pad).encode("ascii")).decode("utf-8"))
-        if int(data.get("exp") or 0) < int(time.time()):
-            return ""
-        return str(data.get("m") or "")
-    except Exception:  # noqa: BLE001 — malformed cookie ignored
-        return ""
+    return _verify_flash_message_raw(cookie_val, CONFIG.session_secret)
 
 
 def _redirect_with_error(request: Request, url: str, message: str) -> RedirectResponse:
@@ -847,12 +688,26 @@ async def auth_and_csrf_middleware(request: Request, call_next):
         if tenant_claims is not None
         else (getattr(user_obj, "tenant_id", None) or "default")
     )
+    req_id = sanitize_request_id(request.headers.get("x-request-id"))
+    resolved_user_id = (
+        tenant_claims.user_id
+        if tenant_claims is not None
+        else (str(user_obj.id) if user_obj is not None else "default")
+    )
+    request.state.request_id = req_id
     request.state.tenant_id = resolved_tenant
     tenant_tok = CURRENT_TENANT_ID.set(resolved_tenant)
+    structlog.contextvars.bind_contextvars(
+        request_id=req_id,
+        tenant_id=resolved_tenant,
+        user_id=resolved_user_id,
+    )
     try:
         response = await call_next(request)
     finally:
+        structlog.contextvars.unbind_contextvars("request_id", "tenant_id", "user_id")
         CURRENT_TENANT_ID.reset(tenant_tok)
+    response.headers["X-Request-ID"] = req_id
 
     if refresh_session_cookie:
         response.set_cookie(
@@ -922,25 +777,6 @@ async def unhandled_exception_handler(request: Request, exc: Exception):
 
 def _oidc_configured() -> bool:
     return bool(CONFIG.oidc_issuer and CONFIG.oidc_client_id and CONFIG.oidc_client_secret)
-
-
-def _safe_next(url: str) -> str:
-    url = (url or "").strip()
-    if (
-        not url.startswith("/")
-        or url.startswith("//")
-        or "\\" in url
-        or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in url)
-    ):
-        return "/"
-    return url
-
-
-def _is_secure_request(request: Request) -> bool:
-    return (
-        request.url.scheme == "https"
-        or request.headers.get("x-forwarded-proto", "").lower() == "https"
-    )
 
 
 def _require_role(request: Request, minimum: str) -> None:

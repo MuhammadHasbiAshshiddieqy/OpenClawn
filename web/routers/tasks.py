@@ -7,6 +7,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from core.agent_loop import AgentConfig
+from core.background_runner import wants_async_request
 from core.checkpoint import RunCheckpointer
 from core.task_executor import TaskGraphExecutor
 from core.task_graph import TaskGraphError
@@ -319,6 +320,33 @@ async def resume_task_graph(request: Request, task_id: str):
         access_role=m._access_role_of(request),
         tenant_id=current_tenant_id(),
     )
+    if wants_async_request(request):
+        owner_uid = (
+            str(getattr(request.state, "user", None).id)
+            if getattr(request.state, "user", None) is not None
+            else None
+        )
+
+        async def _resume_bg():
+            return await executor.resume(task_id)
+
+        job = m.bg_runner.submit(
+            "task_resume",
+            _resume_bg,
+            tenant_id=tid,
+            owner_user_id=owner_uid,
+            meta={"task_id": task_id},
+        )
+        return JSONResponse(
+            {
+                "ok": True,
+                "accepted": True,
+                "task_id": task_id,
+                "job_id": job["job_id"],
+                "status_url": f"/jobs/{job['job_id']}",
+            },
+            status_code=202,
+        )
     try:
         result = await executor.resume(task_id)
     except TaskGraphError as exc:
@@ -405,3 +433,32 @@ async def get_task_graph_timeline(request: Request, task_id: str):
     )
     timeline.sort(key=lambda e: e["created_at"])
     return {"task_id": task_id, "timeline": timeline}
+
+
+@router.get("/jobs")
+async def list_background_jobs(request: Request, limit: int = 50):
+    m = get_main()
+    m._require_role(request, "viewer")
+    tid = current_tenant_id()
+    clamped = max(1, min(200, limit))
+    owner_filter = m._session_owner_filter(request)
+    jobs = m.bg_runner.list_jobs(
+        tenant_id=tid,
+        owner_user_id=owner_filter,
+        strict_ownership=m.CONFIG.strict_ownership,
+        limit=clamped,
+    )
+    return {"jobs": jobs}
+
+
+@router.get("/jobs/{job_id}")
+async def get_background_job(request: Request, job_id: str):
+    m = get_main()
+    m._require_role(request, "viewer")
+    tid = current_tenant_id()
+    job = m.bg_runner.get(job_id, tenant_id=tid)
+    if job is None:
+        raise StarletteHTTPException(status_code=404, detail="job not found")
+    if not m._can_access_owned_resource(request, job.get("owner_user_id")):
+        raise StarletteHTTPException(status_code=403, detail="forbidden")
+    return job

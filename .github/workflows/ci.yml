@@ -45,7 +45,10 @@ jobs:
         run: uv run python -m compileall -q core infra memory roles security tools web scripts
 
       - name: JS syntax check
-        run: node --check web/static/ui.js web/static/chat.js web/static/chat-history.js
+        run: |
+          for f in web/static/*.js; do
+            node --check "$f" || exit 1
+          done
 
       - name: Pytest
         run: uv run pytest -q
@@ -91,7 +94,40 @@ jobs:
           enable-cache: true
 
       - name: Install dependencies (locked)
+        run: uv sync --frozen --extra dev --extra postgres
+
+      - name: PostgreSQL adapter, live integration & parity tests
+        env:
+          OPENCLAWN_DATABASE_URL: postgresql://openclawn:openclawn_ci@127.0.0.1:5432/openclawn
+        run: uv run pytest tests/test_postgres_adapter.py tests/test_postgres_live_integration.py -q
+
+      - name: Live E2E verification (PostgreSQL)
+        env:
+          OPENCLAWN_DATABASE_URL: postgresql://openclawn:openclawn_ci@127.0.0.1:5432/openclawn
+        run: uv run python scripts/e2e_live_test.py
+
+  browser-e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Install dependencies (locked)
         run: uv sync --frozen --extra dev
 
-      - name: PostgreSQL adapter & parity tests
-        run: uv run pytest tests/test_postgres_adapter.py -q
+      - name: Install Playwright Chromium
+        run: |
+          uv pip install playwright
+          uv run playwright install --with-deps chromium
+
+      - name: Playwright browser E2E smoke test
+        run: uv run pytest tests/e2e/test_browser_playwright.py -q

@@ -662,3 +662,10 @@ CREATE TABLE IF NOT EXISTS notification_webhooks (
 );
 CREATE INDEX IF NOT EXISTS idx_notification_webhooks_tenant
     ON notification_webhooks(tenant_id, id DESC);
+
+-- ===================== VERSIONED FORWARD MIGRATIONS (v1.1.0) =====================
+CREATE TABLE IF NOT EXISTS schema_migrations (
+    version TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);

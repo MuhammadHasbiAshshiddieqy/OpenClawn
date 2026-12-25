@@ -56,6 +56,67 @@ class RuntimeControl:
     def __init__(self) -> None:
         self._kill_switch: bool = False
         self._runs: dict[str, ActiveRun] = {}
+        self._coordinator = None
+
+    def set_coordinator(self, coord) -> None:
+        self._coordinator = coord
+
+    def apply_remote_event(self, payload: dict, db: DatabaseManager | None = None) -> None:
+        """Apply a cross-worker control event locally without re-broadcasting."""
+        action = str(payload.get("action") or "")
+        if action == "kill_switch":
+            active = bool(payload.get("active"))
+            self._kill_switch = active
+            if db is not None:
+                cache = getattr(db, "_kv_cache", None)
+                if cache is not None:
+                    cache[KILL_SWITCH_SETTING_KEY] = "1" if active else "0"
+            if active:
+                for run in list(self._runs.values()):
+                    if run.status != "aborted":
+                        run.status = "aborted"
+                        run.abort_event.set()
+                        run.pause_event.set()
+            RUNTIME_EVENTS.publish_local_nowait(
+                "kill_switch_changed", {"active": active}, tenant_id="*"
+            )
+        elif action in ("pause", "resume", "abort"):
+            run_id = str(payload.get("run_id") or "")
+            tenant_id = payload.get("tenant_id")
+            if run_id:
+                self._apply_run_action_local(action, run_id, tenant_id=tenant_id)
+
+    def _apply_run_action_local(
+        self, action: str, run_id: str, *, tenant_id: str | None = None
+    ) -> bool:
+        run = self._runs.get(run_id)
+        if run is None:
+            return False
+        if tenant_id is not None and run.tenant_id != tenant_id:
+            return False
+        if action == "pause":
+            if run.status == "aborted":
+                return False
+            run.status = "paused"
+            run.pause_event.clear()
+            status = "paused"
+        elif action == "resume":
+            if run.status == "aborted":
+                return False
+            run.status = "running"
+            run.pause_event.set()
+            status = "running"
+        else:
+            run.status = "aborted"
+            run.abort_event.set()
+            run.pause_event.set()
+            status = "aborted"
+        RUNTIME_EVENTS.publish_local_nowait(
+            "run_changed",
+            {"run_id": run_id, "role": run.role, "status": status},
+            tenant_id=run.tenant_id,
+        )
+        return True
 
     def reset(self) -> None:
         """Reset in-memory state (used by test teardown)."""
@@ -111,6 +172,11 @@ class RuntimeControl:
             {"active": self._kill_switch},
             tenant_id="*",
         )
+        if self._coordinator is not None:
+            self._coordinator.publish_nowait(
+                "runtime_control",
+                {"action": "kill_switch", "active": self._kill_switch},
+            )
         if db is not None:
             dispatch_event_background(
                 db,
@@ -172,50 +238,28 @@ class RuntimeControl:
             run.tokens_out = tokens_out
 
     def pause_run(self, run_id: str, *, tenant_id: str | None = None) -> bool:
-        run = self._runs.get(run_id)
-        if run is None or run.status == "aborted":
-            return False
-        if tenant_id is not None and run.tenant_id != tenant_id:
-            return False
-        run.status = "paused"
-        run.pause_event.clear()
-        RUNTIME_EVENTS.publish_nowait(
-            "run_changed",
-            {"run_id": run_id, "role": run.role, "status": "paused"},
-            tenant_id=run.tenant_id,
-        )
-        return True
+        changed = self._apply_run_action_local("pause", run_id, tenant_id=tenant_id)
+        if self._coordinator is not None:
+            self._coordinator.publish_nowait(
+                "runtime_control", {"action": "pause", "run_id": run_id, "tenant_id": tenant_id}
+            )
+        return changed
 
     def resume_run(self, run_id: str, *, tenant_id: str | None = None) -> bool:
-        run = self._runs.get(run_id)
-        if run is None or run.status == "aborted":
-            return False
-        if tenant_id is not None and run.tenant_id != tenant_id:
-            return False
-        run.status = "running"
-        run.pause_event.set()
-        RUNTIME_EVENTS.publish_nowait(
-            "run_changed",
-            {"run_id": run_id, "role": run.role, "status": "running"},
-            tenant_id=run.tenant_id,
-        )
-        return True
+        changed = self._apply_run_action_local("resume", run_id, tenant_id=tenant_id)
+        if self._coordinator is not None:
+            self._coordinator.publish_nowait(
+                "runtime_control", {"action": "resume", "run_id": run_id, "tenant_id": tenant_id}
+            )
+        return changed
 
     def abort_run(self, run_id: str, *, tenant_id: str | None = None) -> bool:
-        run = self._runs.get(run_id)
-        if run is None:
-            return False
-        if tenant_id is not None and run.tenant_id != tenant_id:
-            return False
-        run.status = "aborted"
-        run.abort_event.set()
-        run.pause_event.set()
-        RUNTIME_EVENTS.publish_nowait(
-            "run_changed",
-            {"run_id": run_id, "role": run.role, "status": "aborted"},
-            tenant_id=run.tenant_id,
-        )
-        return True
+        changed = self._apply_run_action_local("abort", run_id, tenant_id=tenant_id)
+        if self._coordinator is not None:
+            self._coordinator.publish_nowait(
+                "runtime_control", {"action": "abort", "run_id": run_id, "tenant_id": tenant_id}
+            )
+        return changed
 
     def list_active_runs(
         self, tenant_id: str | None = None, *, user_id: str | None = None

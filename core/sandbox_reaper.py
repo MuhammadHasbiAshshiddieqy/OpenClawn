@@ -45,13 +45,18 @@ class SandboxReaper:
         config: AppConfig = CONFIG,
         sandbox: DockerSandbox | None = None,
         tick_sec: int | None = None,
+        coordinator=None,
     ):
         self.store = SessionSandboxContainerStore(db)
         self.config = config
         self.sandbox = sandbox or DockerSandbox()
         self.tick_sec = tick_sec if tick_sec is not None else config.sandbox_reaper_tick_sec
+        self._coordinator = coordinator
         self._task: asyncio.Task | None = None
         self._stop = asyncio.Event()
+
+    def set_coordinator(self, coord) -> None:
+        self._coordinator = coord
 
     def start(self) -> None:
         if self._task is None:
@@ -90,6 +95,14 @@ class SandboxReaper:
         `_loop` agar test bisa memicu satu evaluasi tanpa menunggu tick nyata,
         sama pola `AutopilotScheduler.run_due_once`.
         """
+        if self._coordinator is not None:
+            async with self._coordinator.advisory_lock("sandbox_reaper") as acquired:
+                if not acquired:
+                    return {"paused": [], "destroyed": []}
+                return await self._run_due_unlocked(now)
+        return await self._run_due_unlocked(now)
+
+    async def _run_due_unlocked(self, now: datetime | None = None) -> dict:
         now = now or _utcnow()
         paused: list[str] = []
         destroyed: list[str] = []

@@ -4,6 +4,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from core.background_runner import wants_async_request
 from core.trajectory_eval import (
     BUILTIN_GOLDEN_SUITE,
     TrajectoryEvaluator,
@@ -65,12 +66,14 @@ async def evals_run(request: Request):
 
     role_filter: str | None = None
     suite_yaml = ""
+    body: dict | None = None
     if "application/json" in content_type:
         try:
-            body = await request.json()
+            parsed = await request.json()
         except Exception:  # noqa: BLE001
             return JSONResponse({"ok": False, "error": "invalid json"}, status_code=400)
-        if isinstance(body, dict):
+        if isinstance(parsed, dict):
+            body = parsed
             role_filter = (body.get("role") or "").strip() or None
             suite_yaml = str(body.get("suite_yaml") or "").strip()
     else:
@@ -105,6 +108,35 @@ async def evals_run(request: Request):
             JSONResponse({"ok": False, "error": err}, status_code=400)
             if want_json
             else m._redirect_with_error(request, "/evals", err)
+        )
+
+    if wants_async_request(request, body):
+        from infra.tenant import current_tenant_id
+
+        tid = current_tenant_id()
+        user_obj = getattr(request.state, "user", None)
+        owner_uid = str(user_obj.id) if user_obj is not None else None
+
+        async def _run_eval_bg():
+            return await TrajectoryEvaluator(m.db, m.CONFIG).run_suite(
+                cases, suite_name=suite_name, role_filter=role_filter
+            )
+
+        job = m.bg_runner.submit(
+            "eval_run",
+            _run_eval_bg,
+            tenant_id=tid,
+            owner_user_id=owner_uid,
+            meta={"suite_name": suite_name, "role_filter": role_filter},
+        )
+        return JSONResponse(
+            {
+                "ok": True,
+                "accepted": True,
+                "job_id": job["job_id"],
+                "status_url": f"/jobs/{job['job_id']}",
+            },
+            status_code=202,
         )
 
     report = await TrajectoryEvaluator(m.db, m.CONFIG).run_suite(

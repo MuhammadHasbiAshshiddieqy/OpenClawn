@@ -76,6 +76,10 @@ class RuntimeEventBroker:
         self._max_queue_size = max_queue_size
         self._streams: dict[str, set[asyncio.Queue[dict]]] = {}
         self._meta: dict[asyncio.Queue[dict], tuple[str, str, bool]] = {}
+        self._remote_publisher: Callable[[str, dict, str], None] | None = None
+
+    def set_remote_publisher(self, publisher: Callable[[str, dict, str], None] | None) -> None:
+        self._remote_publisher = publisher
 
     def subscribe_stream(
         self,
@@ -109,8 +113,10 @@ class RuntimeEventBroker:
             if not bucket:
                 self._streams.pop(tid, None)
 
-    def publish_nowait(self, topic: str, payload: dict, *, tenant_id: str = "default") -> None:
-        """Broadcast non-blockingly without ever raising. `tenant_id='*'` reaches all tenants."""
+    def publish_local_nowait(
+        self, topic: str, payload: dict, *, tenant_id: str = "default"
+    ) -> None:
+        """Broadcast non-blockingly to local in-process SSE queues only (no remote echo)."""
         event = {"topic": topic, "payload": payload}
         owner_uid = payload.get("owner_user_id") if isinstance(payload, dict) else None
         if tenant_id == "*":
@@ -132,6 +138,15 @@ class RuntimeEventBroker:
                 q.put_nowait(event)
             except asyncio.QueueFull:
                 pass
+
+    def publish_nowait(self, topic: str, payload: dict, *, tenant_id: str = "default") -> None:
+        """Broadcast non-blockingly locally and relay to remote coordinator if configured."""
+        self.publish_local_nowait(topic, payload, tenant_id=tenant_id)
+        if self._remote_publisher is not None:
+            try:
+                self._remote_publisher(topic, payload, tenant_id)
+            except Exception as exc:  # noqa: BLE001 — fail-soft relay
+                log.warning("runtime_event_remote_publish_failed", topic=topic, error=str(exc))
 
 
 RUNTIME_EVENTS = RuntimeEventBroker()

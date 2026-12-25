@@ -8,6 +8,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from core.a2a import build_agent_card, extract_a2a_request, format_a2a_task
 from core.agent_loop import AgentConfig
+from core.background_runner import wants_async_request
 from infra.logging import log
 from infra.tenant import current_tenant_id
 from web.runtime import get_main
@@ -122,37 +123,60 @@ async def a2a_send_task(request: Request):
         question_gate=m.question_gate,
     )
 
-    output_parts: list[str] = []
-    error_msg: str | None = None
-    final_status = "completed"
-    try:
-        async for ev in agent.run(prompt):
-            if ev.type == "token":
-                output_parts.append(ev.text)
-            elif ev.type == "error":
-                final_status = "failed"
-                error_msg = ev.text or ev.detail or "agent error"
-            elif ev.type == "guardrail" and getattr(ev, "replacement_text", None) is not None:
-                output_parts = [ev.replacement_text or ""]
-            elif ev.type == "guardrail" and ev.text == "blocked":
-                output_parts = [f"[blocked: {ev.detail or 'guardrail'}]"]
-    except Exception as exc:  # noqa: BLE001 — fail-safe task error reporting
-        log.error("a2a_task_failed", task_id=task_id, role=role, error=str(exc))
-        final_status = "failed"
-        error_msg = str(exc)
+    async def _execute_a2a() -> dict:
+        output_parts: list[str] = []
+        error_msg: str | None = None
+        final_status = "completed"
+        try:
+            async for ev in agent.run(prompt):
+                if ev.type == "token":
+                    output_parts.append(ev.text)
+                elif ev.type == "error":
+                    final_status = "failed"
+                    error_msg = ev.text or ev.detail or "agent error"
+                elif ev.type == "guardrail" and getattr(ev, "replacement_text", None) is not None:
+                    output_parts = [ev.replacement_text or ""]
+                elif ev.type == "guardrail" and ev.text == "blocked":
+                    output_parts = [f"[blocked: {ev.detail or 'guardrail'}]"]
+        except Exception as exc:  # noqa: BLE001 — fail-safe task error reporting
+            log.error("a2a_task_failed", task_id=task_id, role=role, error=str(exc))
+            final_status = "failed"
+            error_msg = str(exc)
 
-    result_text = "".join(output_parts)
-    await m.db.execute(
-        "UPDATE task_nodes SET status=?, attempt_count=1, result_summary=?, error=?, "
-        "updated_at=CURRENT_TIMESTAMP WHERE task_id=? AND node_id='a2a'",
-        (final_status, result_text[:2000] if result_text else None, error_msg, task_id),
-    )
-    await m.db.execute(
-        "UPDATE task_graphs SET status=?, finished_at=CURRENT_TIMESTAMP WHERE id=?",
-        (final_status, task_id),
-    )
+        result_text = "".join(output_parts)
+        await m.db.execute(
+            "UPDATE task_nodes SET status=?, attempt_count=1, result_summary=?, error=?, "
+            "updated_at=CURRENT_TIMESTAMP WHERE task_id=? AND node_id='a2a'",
+            (final_status, result_text[:2000] if result_text else None, error_msg, task_id),
+        )
+        await m.db.execute(
+            "UPDATE task_graphs SET status=?, finished_at=CURRENT_TIMESTAMP WHERE id=?",
+            (final_status, task_id),
+        )
+        return format_a2a_task(task_id, final_status, role, text=result_text, error=error_msg)
 
-    task_obj = format_a2a_task(task_id, final_status, role, text=result_text, error=error_msg)
+    if wants_async_request(request, payload):
+        job = m.bg_runner.submit(
+            "a2a_task",
+            _execute_a2a,
+            tenant_id=tid,
+            owner_user_id=owner_user_id,
+            meta={"task_id": task_id, "role": role},
+        )
+        task_accepted = {
+            **format_a2a_task(task_id, "running", role),
+            "accepted": True,
+            "job_id": job["job_id"],
+            "status_url": f"/a2a/tasks/{task_id}",
+        }
+        body_out = (
+            {"jsonrpc": "2.0", "id": rpc_id, "result": task_accepted}
+            if is_jsonrpc
+            else task_accepted
+        )
+        return JSONResponse(body_out, status_code=202)
+
+    task_obj = await _execute_a2a()
     if is_jsonrpc:
         return {"jsonrpc": "2.0", "id": rpc_id, "result": task_obj}
     return task_obj

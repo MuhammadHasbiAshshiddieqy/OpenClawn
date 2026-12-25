@@ -4,6 +4,16 @@ import uuid
 from dataclasses import dataclass, field
 from typing import AsyncGenerator
 
+import structlog
+
+from core.otlp_exporter import dispatch_otlp_span_background
+from core.turn_planner import (
+    apply_budget_downgrade,  # noqa: F401 — re-exported helper
+    build_turn_evidence,
+    build_turn_otlp_span,
+    maybe_compact_history,
+)
+
 from infra.chat_sessions import ChatSessionStore
 from infra.config import AppConfig, CONFIG
 from infra.database import DatabaseManager
@@ -286,53 +296,17 @@ class AgentLoop:
         return load_soul(self.cfg.role)
 
     async def _maybe_compact(self, memory_ctx: dict, user_message: str) -> list[Turn]:
-        """Pre-pass compaction headroom (opt-in /settings). Kembalikan history untuk build().
-
-        Mode 'off' → history apa adanya (build() lalu truncation seperti biasa). Mode
-        'local'/'cloud' → ringkas turn lama via summarizer bila melebihi budget. Semua
-        jalur fail-safe ke history asli (§1.3 kegagalan anggun) — tak pernah jatuhkan turn.
-        """
-        mode = await self.settings.get_compaction_mode(self.config.compaction_default_mode)
-        if mode == "off" or len(self.history) <= self.config.compaction_keep_recent:
-            return self.history
-
-        async def _summarize(joined: str) -> str:
-            prompt = (
-                "Ringkas percakapan agent berikut menjadi catatan padat yang menyimpan "
-                "fakta, keputusan, dan konteks penting untuk melanjutkan. Jangan menambah "
-                "informasi baru. Maksimal beberapa kalimat.\n\n" + joined[:8000]
-            )
-            if mode == "local":
-                prov, mdl = self.config.compaction_local_model
-            else:  # cloud → lewat fallback chain (provider utama = item pertama chain)
-                prov, mdl = self.config.fallback_chain[-1]
-            text = ""
-            async for chunk in self.llm.stream_with_fallback(
-                prov, mdl, [{"role": "user", "content": prompt}]
-            ):
-                if chunk.type == "text":
-                    text += chunk.text
-            return text
-
-        # Sisakan ruang untuk system prompt + user message agar peringkasan dipicu
-        # sebelum truncation menendang turn (estimasi kasar, konsisten build()).
-        reserve = self.compactor.estimate_context_tokens(
-            [
-                {"role": "system", "content": self._soul["system_prompt"]["content"]},
-                {"role": "user", "content": user_message},
-            ]
+        """Pre-pass compaction headroom (opt-in /settings). Delegated to core.turn_planner."""
+        return await maybe_compact_history(
+            settings=self.settings,
+            compactor=self.compactor,
+            llm=self.llm,
+            config=self.config,
+            history=self.history,
+            system_prompt=self._soul["system_prompt"]["content"],
+            user_message=user_message,
+            session_id=self.cfg.session_id,
         )
-        try:
-            return await self.compactor.compact(
-                self.history,
-                _summarize,
-                keep_recent=self.config.compaction_keep_recent,
-                min_old_turns=self.config.compaction_min_old_turns,
-                reserve_tokens=reserve,
-            )
-        except Exception as e:  # noqa: BLE001 — compaction gagal → truncation aman
-            log.warning("compaction_failed", session=self.cfg.session_id, error=str(e))
-            return self.history
 
     async def run(
         self, user_message: str, *, images: list[dict] | None = None
@@ -395,6 +369,7 @@ class AgentLoop:
         checkpoint_enabled = bool(
             self.cfg.persist_history or self.cfg.run_id or self.cfg.resume_from_run_id
         )
+        structlog.contextvars.bind_contextvars(run_id=run_id)
         try:
             if checkpoint_enabled:
                 await self.checkpointer.start_run(
@@ -415,6 +390,7 @@ class AgentLoop:
             ):
                 yield ev
         finally:
+            structlog.contextvars.unbind_contextvars("run_id")
             RUNTIME_CONTROL.unregister_run(run_id)
 
     async def _run_inner(
@@ -700,17 +676,21 @@ class AgentLoop:
         # jalan async di post_turn (bukan sinkron per-turn, hanya saat ≥3 tool call
         # & kondisi tertentu), jadi menyertakan confidence palsu/kosong di sini akan
         # menyesatkan. Query lewat GET /evidence/{event_id}.
-        evidence = {
-            "policy": {
-                "provider": route.provider,
-                "model": route.model,
-                "complexity": route.complexity.value,
-                "reason": route.reason,
-            },
-            "memory": [s.get("skill_name", "") for s in active_skills if s.get("skill_name")],
-            "guardrail": {"status": guardrail_status, "detail": guardrail_detail},
-        }
+        evidence = build_turn_evidence(route, active_skills, guardrail_status, guardrail_detail)
         await self.auditor.finalize(event_id, turn, evidence=evidence)
+        ctx_vars = structlog.contextvars.get_contextvars()
+        dispatch_otlp_span_background(
+            build_turn_otlp_span(
+                run_id=run_id,
+                session_id=self.cfg.session_id,
+                role=self.cfg.role,
+                tenant_id=current_tenant_id(self.cfg.tenant_id),
+                route=route,
+                turn=turn,
+                request_id=str(ctx_vars.get("request_id") or ""),
+            ),
+            config=self.config,
+        )
 
         # Ringkasan biaya turn → UI (conversation mengagregasi lintas-giliran).
         # context_tokens + max → meter budget token-first (§1.4); peringatan saat

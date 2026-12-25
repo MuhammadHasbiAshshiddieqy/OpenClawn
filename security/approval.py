@@ -60,11 +60,15 @@ class ApprovalGate:
         self.db = db
         self.config = config
         self._pending: dict[str, PendingApproval] = {}
+        self._coordinator = None
         # Tamper-evident audit trail (§ Prioritas 9.1). Checkpoint manusia adalah
         # bukti audit paling penting di produk ini — "apakah manusia benar-benar
         # menyetujui aksi destruktif ini, atau dilewati?" harus bisa dibuktikan,
         # bukan cuma dipercaya dari baris DB yang bisa diubah belakangan.
         self.chain = AuditChain(db)
+
+    def set_coordinator(self, coord) -> None:
+        self._coordinator = coord
 
     async def request(
         self,
@@ -392,6 +396,19 @@ class ApprovalGate:
         except Exception as e:  # noqa: BLE001 — antrian proposal bukan jalur kritis
             log.error("proposal_queue_failed", session=session_id, tool=tool_name, error=str(e))
 
+    def resolve_local(self, approval_id: str, approved: bool) -> bool:
+        """Resolve an in-process pending approval future without broadcasting remotely."""
+        pending = self._pending.get(approval_id)
+        if pending and not pending.future.done():
+            pending.future.set_result(approved)
+            RUNTIME_EVENTS.publish_local_nowait(
+                "approval_changed",
+                {"action": "resolved", "approval_id": approval_id, "approved": approved},
+                tenant_id=pending.tenant_id,
+            )
+            return True
+        return False
+
     def resolve(self, approval_id: str, approved: bool) -> bool:
         """
         Dipanggil dari Web UI saat user klik approve/reject.
@@ -402,16 +419,28 @@ class ApprovalGate:
         pola dengan `_require_role` yang digerbangi di lapisan endpoint,
         bukan di service layer. `resolve()` tetap mekanisme murni.
         """
-        pending = self._pending.get(approval_id)
-        if pending and not pending.future.done():
-            pending.future.set_result(approved)
-            RUNTIME_EVENTS.publish_nowait(
-                "approval_changed",
-                {"action": "resolved", "approval_id": approval_id, "approved": approved},
-                tenant_id=pending.tenant_id,
+        resolved = self.resolve_local(approval_id, approved)
+        if self._coordinator is not None:
+            if resolved:
+                pending = self._pending.get(approval_id)
+                tid = pending.tenant_id if pending is not None else current_tenant_id()
+                self._coordinator.publish_nowait(
+                    "sse_event",
+                    {
+                        "topic": "approval_changed",
+                        "payload": {
+                            "action": "resolved",
+                            "approval_id": approval_id,
+                            "approved": bool(approved),
+                        },
+                        "tenant_id": tid,
+                    },
+                )
+            self._coordinator.publish_nowait(
+                "approval_resolved",
+                {"approval_id": approval_id, "approved": bool(approved)},
             )
-            return True
-        return False
+        return resolved
 
     def find_pending(self, approval_id: str) -> PendingApproval | None:
         """Cari satu pending approval by ID — dipakai web/main.py untuk cek

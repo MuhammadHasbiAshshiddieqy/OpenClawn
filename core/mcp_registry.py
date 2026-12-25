@@ -76,8 +76,13 @@ class MCPRegistry:
             return {"error": "name wajib & transport harus stdio|http"}
         if "__" in name or "@" in name or not re.match(r"^[a-z0-9][a-z0-9_-]{0,47}$", name):
             return {"error": "name server MCP harus lowercase [a-z0-9_-] tanpa '__' atau '@'"}
-        if transport == "stdio" and not command:
-            return {"error": "transport stdio butuh command"}
+        if transport == "stdio":
+            from infra.config import CONFIG
+
+            if not CONFIG.mcp_stdio_allowed:
+                return {"error": "transport stdio dinonaktifkan oleh kebijakan server"}
+            if not command:
+                return {"error": "transport stdio butuh command"}
         if transport == "http" and not url.strip():
             return {"error": "transport http butuh url"}
         if transport == "http" and not url.strip().startswith(("http://", "https://")):

@@ -9,6 +9,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
 from core.agent_loop import AgentConfig
+from core.background_runner import wants_async_request
 from core.notifications import (
     VALID_CHANNEL_TYPES,
     VALID_EVENT_TYPES,
@@ -31,6 +32,7 @@ from tools.web import vault_key_allowed
 from web.runtime import get_main
 
 router = APIRouter()
+_INFLIGHT_DELIVERIES: set[tuple[int, str]] = set()
 
 
 def _mask_url(url: str) -> str:
@@ -289,6 +291,8 @@ async def receive_webhook(request: Request, slug: str):
             return JSONResponse({"ok": False, "error": sig_reason}, status_code=401)
 
         if explicit_delivery_id:
+            if (trigger["id"], explicit_delivery_id) in _INFLIGHT_DELIVERIES:
+                return JSONResponse({"ok": True, "duplicate": True}, status_code=200)
             dup = await m.db.fetchone(
                 "SELECT id FROM webhook_events "
                 "WHERE trigger_id=? AND delivery_id=? AND status!='rejected' LIMIT 1",
@@ -317,6 +321,95 @@ async def receive_webhook(request: Request, slug: str):
             return JSONResponse({"ok": False, "error": shield_err or "blocked"}, status_code=400)
 
         session_id = f"hook-{slug}-{delivery_id[:8]}"
+        if wants_async_request(request, default=m.CONFIG.webhook_async):
+            inflight_key = (trigger["id"], explicit_delivery_id) if explicit_delivery_id else None
+            if inflight_key is not None:
+                _INFLIGHT_DELIVERIES.add(inflight_key)
+
+            async def _run_hook_bg():
+                try:
+                    before_row_bg = await m.db.fetchone(
+                        "SELECT COUNT(*) AS n FROM approval_log WHERE session_id=? AND decision='proposal:pending' "
+                        "AND (tenant_id=? OR (?='default' AND tenant_id IS NULL))",
+                        (session_id, tenant_id, tenant_id),
+                    )
+                    before_bg = (before_row_bg or {}).get("n", 0)
+                    agent_bg = m.AgentLoop(
+                        AgentConfig(
+                            role=trigger["role"],
+                            session_id=session_id,
+                            autopilot=True,
+                            persist_history=False,
+                            workdir_roots=(),
+                            tenant_id=tenant_id,
+                        ),
+                        db=m.db,
+                        approval=m.approval_gate,
+                        question_gate=m.question_gate,
+                    )
+                    try:
+                        async for _ev in agent_bg.run(prompt):
+                            pass
+                    except Exception as exc:  # noqa: BLE001
+                        await store.record_event(
+                            trigger_id=trigger["id"],
+                            tenant_id=tenant_id,
+                            delivery_id=delivery_id,
+                            event_type=event_type,
+                            status="error",
+                            session_id=session_id,
+                            error=str(exc),
+                        )
+                        raise
+                    after_row_bg = await m.db.fetchone(
+                        "SELECT COUNT(*) AS n FROM approval_log WHERE session_id=? AND decision='proposal:pending' "
+                        "AND (tenant_id=? OR (?='default' AND tenant_id IS NULL))",
+                        (session_id, tenant_id, tenant_id),
+                    )
+                    proposals_bg = max(0, (after_row_bg or {}).get("n", 0) - before_bg)
+                    await store.record_event(
+                        trigger_id=trigger["id"],
+                        tenant_id=tenant_id,
+                        delivery_id=delivery_id,
+                        event_type=event_type,
+                        status="ok",
+                        session_id=session_id,
+                        proposals=proposals_bg,
+                    )
+                    return {
+                        "delivery_id": delivery_id,
+                        "session_id": session_id,
+                        "proposals": proposals_bg,
+                        "status": "ok",
+                    }
+                finally:
+                    if inflight_key is not None:
+                        _INFLIGHT_DELIVERIES.discard(inflight_key)
+
+            try:
+                job = m.bg_runner.submit(
+                    "webhook",
+                    _run_hook_bg,
+                    tenant_id=tenant_id,
+                    meta={"slug": slug, "delivery_id": delivery_id, "session_id": session_id},
+                )
+            except Exception:
+                if inflight_key is not None:
+                    _INFLIGHT_DELIVERIES.discard(inflight_key)
+                raise
+            return JSONResponse(
+                {
+                    "ok": True,
+                    "accepted": True,
+                    "job_id": job["job_id"],
+                    "status_url": f"/jobs/{job['job_id']}",
+                    "delivery_id": delivery_id,
+                    "session_id": session_id,
+                    "status": "queued",
+                },
+                status_code=202,
+            )
+
         before_row = await m.db.fetchone(
             "SELECT COUNT(*) AS n FROM approval_log WHERE session_id=? AND decision='proposal:pending' "
             "AND (tenant_id=? OR (?='default' AND tenant_id IS NULL))",

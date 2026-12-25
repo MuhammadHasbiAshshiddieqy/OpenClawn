@@ -39,6 +39,10 @@ class QuestionGate:
     def __init__(self, config: AppConfig):
         self.config = config
         self._pending: dict[str, PendingQuestion] = {}
+        self._coordinator = None
+
+    def set_coordinator(self, coord) -> None:
+        self._coordinator = coord
 
     async def ask(
         self,
@@ -72,13 +76,23 @@ class QuestionGate:
             self._pending.pop(question_id, None)
         return answer
 
-    def resolve(self, question_id: str, answer: str) -> bool:
-        """Dipanggil dari Web UI saat user submit jawaban. Return True bila valid."""
+    def resolve_local(self, question_id: str, answer: str) -> bool:
+        """Resolve a local pending question future without remote broadcast."""
         pending = self._pending.get(question_id)
         if pending and not pending.future.done():
             pending.future.set_result(answer)
             return True
         return False
+
+    def resolve(self, question_id: str, answer: str) -> bool:
+        """Dipanggil dari Web UI saat user submit jawaban. Return True bila valid."""
+        resolved = self.resolve_local(question_id, answer)
+        if self._coordinator is not None:
+            self._coordinator.publish_nowait(
+                "question_resolved",
+                {"question_id": question_id, "answer": answer},
+            )
+        return resolved
 
     def resolve_by_session(
         self,

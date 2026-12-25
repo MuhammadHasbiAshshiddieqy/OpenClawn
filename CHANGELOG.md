@@ -7,6 +7,37 @@ pre-release (`-alpha`) menjadi rilis stabil pertama.
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-25
+
+### Summary — Multi-Worker Scaling, Forward Migrations, Async Jobs, Observability, Modularization & Enterprise Hardening (Wave 10)
+- **Versioned Forward Migrations (`infra/migrations.py`):**
+  - Added `schema_migrations` tracking table to both `migrations/001_initial.sql` and `migrations/postgres/001_initial.sql` (42/42 exact table parity).
+  - Added `MigrationRunner` with comment-only doc skipping, idempotent execution, `migrations/postgres/002_wave9_isolation.sql`, and `003_schema_migrations_bootstrap.sql` wired into both `DatabaseManager.run_migration()` and `PostgresDatabaseManager.run_migration()`.
+- **Multi-Worker PostgreSQL Coordination (`infra/pg_coordinator.py`):**
+  - Added `LISTEN/NOTIFY` coordination across `RUNTIME_EVENTS`, `ApprovalGate`, `QuestionGate`, `RUNTIME_CONTROL`, and `PostgresDatabaseManager._kv_cache` invalidation with self-echo suppression.
+  - Added PostgreSQL advisory locks around `AutopilotScheduler.run_due_once()` and `SandboxReaper.run_due_once()`.
+  - Unlocked `--workers > 1` in `core/cli.py` when `OPENCLAWN_DATABASE_URL` uses PostgreSQL while retaining the fail-loud guard for SQLite.
+- **Async Background Execution (`core/background_runner.py`):**
+  - Added bounded `asyncio.Semaphore` background runner (`OPENCLAWN_MAX_CONCURRENT_BG_TASKS`) with `GET /jobs` and tenant/owner-scoped `GET /jobs/{job_id}`.
+  - Added opt-in `202 Accepted` async mode (`?async=1`, `Prefer: respond-async`, `async: true`, or `OPENCLAWN_WEBHOOK_ASYNC=1`) for `/hooks/{slug}`, `/a2a/tasks/send`, `/tasks/{task_id}/resume`, and `/evals/run`.
+- **Correlation & Zero-SDK OTLP/HTTP JSON Exporter (`core/otlp_exporter.py`):**
+  - Enabled `structlog.contextvars.merge_contextvars`, sanitized `X-Request-ID` header echo/binding, and `run_id` binding across HTTP middleware and `AgentLoop._run()`.
+  - Added optional fail-soft OTLP/HTTP JSON GenAI span push (`OPENCLAWN_OTLP_ENDPOINT`, `OPENCLAWN_OTLP_HEADERS`) using existing `httpx`.
+- **Enterprise Runtime Hardening:**
+  - Added Linux `PR_SET_DUMPABLE=0` hardening (`security/process_hardening.py`).
+  - Added `OPENCLAWN_MCP_STDIO_ALLOWED` policy block and optional read-only Docker wrapper (`OPENCLAWN_MCP_STDIO_DOCKER_IMAGE`) for MCP stdio servers.
+  - Added `OPENCLAWN_SANDBOX_BUILD_PROXY` (`--build-arg HTTP_PROXY/HTTPS_PROXY`) and `OPENCLAWN_SANDBOX_BUILD_ALLOWLIST` PEP-503 package allowlist for `build_sandbox_image`.
+- **Monolith Modularization (100% Backward-Compatible Re-Exports):**
+  - Split `infra/i18n.py` → `infra/i18n_en.py` + `infra/i18n_id.py` + slim `infra/i18n.py`.
+  - Split `web/static/chat.js` (1,595 → 981 LOC) → `chat-markdown.js`, `chat-approvals.js`, `chat-attachments.js`.
+  - Split `core/llm_client.py` → `core/llm_parsers.py` with full re-exports.
+  - Split `core/agent_loop.py` → `core/turn_planner.py` with full re-exports.
+  - Split `web/main.py` → `web/security_helpers.py` with full re-exports.
+- **CI, Live PostgreSQL & Browser Playwright E2E:**
+  - Added `tests/test_postgres_live_integration.py` (enabled in CI with `--extra postgres` and live `e2e_live_test.py`).
+  - Added `tests/e2e/test_browser_playwright.py` and dedicated `browser-e2e` CI job.
+  - Upgraded JS CI check to lint every `web/static/*.js` file.
+
 ## [1.0.2] - 2026-12-25
 
 ### Summary — Per-Agent Isolation & Deep Security Hardening (Wave 9)

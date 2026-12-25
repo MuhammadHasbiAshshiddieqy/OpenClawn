@@ -73,7 +73,18 @@ def _requirement_line_ok(line: str) -> bool:
     return bool(_REQ_NAME_SPEC.match(spec.strip()))
 
 
-def _validate_requirements(content: str) -> str | None:
+def _extract_package_name(line: str) -> str:
+    body = line.split(" #", 1)[0].strip()
+    body = _HASH_OPT.sub("", " " + body).strip()
+    spec, _, _ = body.partition(";")
+    spec = spec.strip()
+    m = re.match(r"^([A-Za-z0-9][A-Za-z0-9._-]*)", spec)
+    if not m:
+        return ""
+    return re.sub(r"[-_.]+", "-", m.group(1)).lower()
+
+
+def _validate_requirements(content: str, *, allowlist: tuple[str, ...] | None = None) -> str | None:
     """Validasi ringan `requirements.txt` SEBELUM dipakai membangun image
     dengan network terbuka (§ residual risk, lihat docstring
     `DockerSandbox.build_project_image`). Return pesan error atau `None` bila lolos.
@@ -92,6 +103,11 @@ def _validate_requirements(content: str) -> str | None:
     lines = content.splitlines()
     if len(lines) > MAX_REQUIREMENTS_LINES:
         return f"requirements.txt melebihi {MAX_REQUIREMENTS_LINES} baris"
+    eff_allowlist = {
+        re.sub(r"[-_.]+", "-", p.strip()).lower()
+        for p in (allowlist if allowlist is not None else CONFIG.sandbox_build_allowlist)
+        if p.strip()
+    }
     for line in lines:
         stripped = line.strip()
         if not stripped or stripped.startswith("#"):
@@ -103,6 +119,10 @@ def _validate_requirements(content: str) -> str | None:
                 f"baris ditolak: '{stripped}' — hanya paket index by nama/versi "
                 "(tanpa URL, VCS, path lokal, atau opsi pip selain --hash)"
             )
+        if eff_allowlist:
+            pkg = _extract_package_name(stripped)
+            if pkg not in eff_allowlist:
+                return f"paket '{pkg}' tidak ada dalam OPENCLAWN_SANDBOX_BUILD_ALLOWLIST"
     return None
 
 
