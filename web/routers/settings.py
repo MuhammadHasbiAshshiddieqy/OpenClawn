@@ -49,6 +49,12 @@ async def router_page(request: Request, saved: bool = False):
                 "is_default": (model == default_model and provider == default_provider),
             }
         )
+    if not ui_ctx["is_admin"]:
+        vault_keys = []
+        custom_models = [
+            {**cm, "base_url": "•••" if cm.get("base_url") else "", "api_key_vault": ""}
+            for cm in custom_models
+        ]
     return m.templates.TemplateResponse(
         request,
         "router.html",
@@ -180,6 +186,8 @@ async def settings_page(request: Request, saved: bool = False):
         {"name": name, "stage": cls.stage.value} for name, cls in BUILTIN_RAILS.items()
     ]
     sandbox_info = sandbox_profile_info(m.CONFIG)
+    if not ui_ctx["is_admin"]:
+        vault_keys = []
     return m.templates.TemplateResponse(
         request,
         "settings.html",

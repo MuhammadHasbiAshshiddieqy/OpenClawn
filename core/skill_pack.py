@@ -266,8 +266,8 @@ class SkillPack:
             if not role or not content:
                 skipped.append({"name": name, "reason": "role/konten kosong"})
                 continue
-            # Lapis 2: Shield scan konten (pola prompt-injection).
-            safe, reason = Shield.scan_input(content)
+            # Lapis 2: Shield scan nama + konten (pola prompt-injection).
+            safe, reason = Shield.scan_input(f"{name}\n{content}")
             if not safe:
                 skipped.append({"name": name, "reason": f"ditolak shield: {reason}"})
                 log.warning("skill_import_blocked", skill=name, reason=reason)

@@ -19,7 +19,26 @@ AGENT_TOKEN_PREFIX = "agt_"
 MIN_TTL_SEC = 30
 MAX_TTL_SEC = 3600
 
-_REVOKED_JTIS: set[str] = set()
+# In-memory revocation cache: (tenant_id, jti) -> expires_at epoch seconds.
+_REVOKED_JTIS: dict[tuple[str, str], int] = {}
+_PRUNE_THRESHOLD = 1024
+
+
+def _prune_revoked_cache(now: int | None = None) -> None:
+    ts = int(time.time()) if now is None else now
+    expired = [k for k, exp in _REVOKED_JTIS.items() if exp < ts]
+    for k in expired:
+        _REVOKED_JTIS.pop(k, None)
+
+
+def _is_cached_revoked(tenant_id: str, jti: str, now: int) -> bool:
+    for key in ((tenant_id, jti), ("*", jti)):
+        exp = _REVOKED_JTIS.get(key)
+        if exp is not None:
+            if exp >= now:
+                return True
+            _REVOKED_JTIS.pop(key, None)
+    return False
 
 
 @dataclass(frozen=True)
@@ -83,14 +102,8 @@ def issue_agent_token(
     return f"{AGENT_TOKEN_PREFIX}{b64}.{sig}", claims
 
 
-def verify_agent_token(
-    token: str | None,
-    secret: str,
-    *,
-    required_role: str | None = None,
-    required_tool: str | None = None,
-) -> AgentTokenClaims | None:
-    """Verify signature, expiry, revocation, and optional role/tool scope."""
+def verify_agent_token_signature(token: str | None, secret: str) -> AgentTokenClaims | None:
+    """Verify HMAC signature and parse claims without rejecting expired or revoked tokens."""
     if not token or not secret or not token.startswith(AGENT_TOKEN_PREFIX):
         return None
     raw = token[len(AGENT_TOKEN_PREFIX) :]
@@ -108,26 +121,41 @@ def verify_agent_token(
     if not isinstance(data, dict):
         return None
     jti = str(data.get("jti") or "")
-    if not jti or jti in _REVOKED_JTIS:
+    if not jti:
         return None
     try:
         iat = int(data.get("iat") or 0)
         exp = int(data.get("exp") or 0)
     except (TypeError, ValueError):
         return None
-    now = int(time.time())
-    if exp <= now or iat > now + 60:
-        return None
-    claims = AgentTokenClaims(
+    return AgentTokenClaims(
         jti=jti,
         user_id=str(data.get("user_id") or "default"),
-        tenant_id=str(data.get("tenant_id") or "default"),
+        tenant_id=str(data.get("tenant_id") or "default").strip() or "default",
         role=str(data.get("role") or ""),
         agent_identity=str(data.get("agent_identity") or ""),
         allowed_tools=tuple(str(t) for t in (data.get("allowed_tools") or [])),
         iat=iat,
         exp=exp,
     )
+
+
+def verify_agent_token(
+    token: str | None,
+    secret: str,
+    *,
+    required_role: str | None = None,
+    required_tool: str | None = None,
+) -> AgentTokenClaims | None:
+    """Verify signature, expiry, revocation, and optional role/tool scope."""
+    claims = verify_agent_token_signature(token, secret)
+    if claims is None:
+        return None
+    now = int(time.time())
+    if _is_cached_revoked(claims.tenant_id, claims.jti, now):
+        return None
+    if claims.exp <= now or claims.iat > now + 60:
+        return None
     if required_role and claims.role != required_role:
         return None
     if required_tool and claims.allowed_tools and required_tool not in claims.allowed_tools:
@@ -135,9 +163,14 @@ def verify_agent_token(
     return claims
 
 
-def revoke_agent_token(jti: str) -> None:
+def revoke_agent_token(jti: str, *, tenant_id: str = "*", expires_at: int | None = None) -> None:
     if jti:
-        _REVOKED_JTIS.add(jti)
+        now = int(time.time())
+        if len(_REVOKED_JTIS) >= _PRUNE_THRESHOLD:
+            _prune_revoked_cache(now)
+        exp = int(expires_at) if expires_at is not None else now + MAX_TTL_SEC
+        tid = (tenant_id or "*").strip() or "*"
+        _REVOKED_JTIS[(tid, jti)] = exp
 
 
 def clear_revoked_tokens() -> None:
@@ -191,28 +224,42 @@ async def revoke_agent_token_db(
     clean_jti = (jti or "").strip()
     if not _JTI_RE.match(clean_jti):
         return False
-    _REVOKED_JTIS.add(clean_jti)
+    now = int(time.time())
+    tid = (tenant_id or "default").strip() or "default"
+    effective_exp = (
+        min(int(expires_at), now + MAX_TTL_SEC) if expires_at is not None else now + MAX_TTL_SEC
+    )
+    if len(_REVOKED_JTIS) >= _PRUNE_THRESHOLD:
+        _prune_revoked_cache(now)
+    _REVOKED_JTIS[(tid, clean_jti)] = effective_exp
     await db.execute(
         """INSERT OR IGNORE INTO revoked_agent_tokens
            (jti, tenant_id, role, revoked_by, expires_at)
            VALUES (?, ?, ?, ?, ?)""",
-        (clean_jti, (tenant_id or "default").strip() or "default", role, revoked_by, expires_at),
+        (clean_jti, tid, role, revoked_by, effective_exp),
     )
     return True
 
 
-async def is_agent_token_revoked_db(db, jti: str) -> bool:
-    """Check in-memory revocation cache first, then fall back to persistent DB."""
+async def is_agent_token_revoked_db(db, jti: str, *, tenant_id: str = "default") -> bool:
+    """Check in-memory tenant-scoped revocation cache first, then persistent DB (fail-closed)."""
     if not jti:
         return True
-    if jti in _REVOKED_JTIS:
+    now = int(time.time())
+    tid = (tenant_id or "default").strip() or "default"
+    if _is_cached_revoked(tid, jti, now):
         return True
     try:
-        row = await db.fetchone("SELECT 1 AS revoked FROM revoked_agent_tokens WHERE jti=?", (jti,))
-    except Exception:  # noqa: BLE001 — fail-soft if table missing on unmigrated DB
-        return False
+        row = await db.fetchone(
+            "SELECT expires_at FROM revoked_agent_tokens WHERE jti=? AND tenant_id=?",
+            (jti, tid),
+        )
+    except Exception as exc:  # noqa: BLE001 — fail-closed except unmigrated table
+        return "no such table" not in str(exc).lower()
     if row:
-        _REVOKED_JTIS.add(jti)
+        raw_exp = row.get("expires_at")
+        exp = int(raw_exp) if raw_exp is not None else now + MAX_TTL_SEC
+        _REVOKED_JTIS[(tid, jti)] = exp
         return True
     return False
 
@@ -225,13 +272,16 @@ async def load_revoked_tokens(db) -> int:
             "DELETE FROM revoked_agent_tokens WHERE expires_at IS NOT NULL AND expires_at < ?",
             (now,),
         )
-        rows = await db.fetchall("SELECT jti FROM revoked_agent_tokens")
+        rows = await db.fetchall("SELECT tenant_id, jti, expires_at FROM revoked_agent_tokens")
     except Exception:  # noqa: BLE001 — fail-soft on unmigrated DB
         return 0
     for r in rows:
         jti = str(r.get("jti") or "").strip()
         if jti:
-            _REVOKED_JTIS.add(jti)
+            tid = str(r.get("tenant_id") or "default").strip() or "default"
+            raw_exp = r.get("expires_at")
+            exp = int(raw_exp) if raw_exp is not None else now + MAX_TTL_SEC
+            _REVOKED_JTIS[(tid, jti)] = exp
     return len(rows)
 
 

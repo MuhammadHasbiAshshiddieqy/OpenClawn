@@ -111,103 +111,103 @@ class ApprovalGate:
             tenant_id=tid,
         )
         self._pending[approval_id] = pending
-
-        # Catat permintaan dengan status pending — auditor & Web UI butuh ini.
-        # approval_id di kolom SENDIRI (bukan encode di 'decision') agar tetap
-        # query-able setelah keputusan final ditulis (§ Human Approval Pipeline,
-        # TODO.md Prioritas 2) — GET /approval/{approval_id} bisa melacak satu
-        # approval lintas status pending→approved/rejected/timeout.
-        cursor = await self.db.execute(
-            """INSERT INTO approval_log
-               (session_id, tool_name, tool_input, decision, approval_id, tenant_id,
-                owner_user_id, agent_identity, task_id, node_id)
-               VALUES (?,?,?,?,?,?,?,?,?,?)""",
-            (
-                session_id,
-                tool_name,
-                json.dumps(tool_input),
-                "pending",
-                approval_id,
-                tid,
-                owner_user_id,
-                agent_identity,
-                task_id,
-                node_id,
-            ),
-        )
-        await self.chain.append(
-            ENTRY_APPROVAL_REQUESTED,
-            {
-                "approval_id": approval_id,
-                "session_id": session_id,
-                "tool_name": tool_name,
-                "agent_identity": agent_identity,
-                "owner_user_id": owner_user_id,
-            },
-            ref_table="approval_log",
-            ref_id=cursor.lastrowid,
-        )
-        dispatch_event_background(
-            self.db,
-            "approval_pending",
-            f"Approval required: {tool_name}",
-            f"session={session_id}",
-            {"approval_id": approval_id, "tool_name": tool_name, "session_id": session_id},
-            tenant_id=tid,
-        )
-        RUNTIME_EVENTS.publish_nowait(
-            "approval_changed",
-            {"action": "pending", "approval_id": approval_id, "tool_name": tool_name},
-            tenant_id=tid,
-        )
-
+        decision = "cancelled"
+        approved = False
         try:
-            approved = await asyncio.wait_for(
-                pending.future, timeout=self.config.approval_timeout_sec
+            cursor = await self.db.execute(
+                """INSERT INTO approval_log
+                   (session_id, tool_name, tool_input, decision, approval_id, tenant_id,
+                    owner_user_id, agent_identity, task_id, node_id)
+                   VALUES (?,?,?,?,?,?,?,?,?,?)""",
+                (
+                    session_id,
+                    tool_name,
+                    json.dumps(tool_input),
+                    "pending",
+                    approval_id,
+                    tid,
+                    owner_user_id,
+                    agent_identity,
+                    task_id,
+                    node_id,
+                ),
             )
-            decision = "approved" if approved else "rejected"
-        except asyncio.TimeoutError:
-            # Fail-safe: tidak ada respons → tolak. code_run tidak boleh jalan diam-diam.
-            approved = False
-            decision = "timeout"
-            log.warning(
-                "approval_timeout", session=session_id, tool=tool_name, approval_id=approval_id
+            await self.chain.append(
+                ENTRY_APPROVAL_REQUESTED,
+                {
+                    "approval_id": approval_id,
+                    "session_id": session_id,
+                    "tool_name": tool_name,
+                    "agent_identity": agent_identity,
+                    "owner_user_id": owner_user_id,
+                    "tenant_id": tid,
+                },
+                ref_table="approval_log",
+                ref_id=cursor.lastrowid,
             )
+            dispatch_event_background(
+                self.db,
+                "approval_pending",
+                f"Approval required: {tool_name}",
+                f"session={session_id}",
+                {"approval_id": approval_id, "tool_name": tool_name, "session_id": session_id},
+                tenant_id=tid,
+            )
+            RUNTIME_EVENTS.publish_nowait(
+                "approval_changed",
+                {"action": "pending", "approval_id": approval_id, "tool_name": tool_name},
+                tenant_id=tid,
+            )
+            try:
+                approved = await asyncio.wait_for(
+                    pending.future, timeout=self.config.approval_timeout_sec
+                )
+                decision = "approved" if approved else "rejected"
+            except asyncio.TimeoutError:
+                # Fail-safe: tidak ada respons → tolak. code_run tidak boleh jalan diam-diam.
+                approved = False
+                decision = "timeout"
+                log.warning(
+                    "approval_timeout", session=session_id, tool=tool_name, approval_id=approval_id
+                )
+            except asyncio.CancelledError:
+                decision = "cancelled"
+                try:
+                    await asyncio.shield(
+                        self._record_decision(approval_id, "cancelled", tenant_id=tid)
+                    )
+                except Exception:  # noqa: BLE001 — loop shutdown
+                    pass
+                raise
         finally:
             self._pending.pop(approval_id, None)
 
-        await self._record_decision(approval_id, decision)
+        await self._record_decision(approval_id, decision, tenant_id=tid)
         return approved
 
-    async def _record_decision(self, approval_id: str, decision: str) -> bool:
-        """Update baris pending menjadi keputusan final, dicari via kolom approval_id
-        (bukan lagi via 'decision=pending:{id}' yang rapuh — lihat request())."""
+    async def _record_decision(
+        self, approval_id: str, decision: str, tenant_id: str | None = None
+    ) -> bool:
+        """Update baris pending menjadi keputusan final, dicari via kolom approval_id."""
+        tid = current_tenant_id(tenant_id)
         cursor = await self.db.execute(
-            "UPDATE approval_log SET decision=? WHERE approval_id=? AND decision='pending'",
-            (decision, approval_id),
+            "UPDATE approval_log SET decision=? "
+            "WHERE approval_id=? AND decision='pending' "
+            "AND (tenant_id=? OR (?='default' AND tenant_id IS NULL))",
+            (decision, approval_id, tid, tid),
         )
-        # rowcount==0: baris sudah diputuskan lebih dulu (mis. dua caller balapan
-        # menyelesaikan approval yatim yang sama — § durable execution, Prioritas
-        # 8.1) atau approval_id tak ada. Jangan tulis entry chain untuk keputusan
-        # yang TAK BENAR-BENAR terjadi — sama pola `set_human_feedback`.
         if cursor.rowcount <= 0:
             return False
-        # Entry BARU, bukan mengubah entry 'requested' — pasangan
-        # requested→decided inilah bukti bahwa checkpoint manusia benar-benar
-        # dilalui (dan berapa lama), bukan diklaim setelah fakta.
-        # ref_id None: ini UPDATE, tak ada lastrowid baru. Penghubung ke baris
-        # approval_log adalah `approval_id` di payload (kolom query-able di sana),
-        # bukan rowid — sama kunci yang dipakai GET /approval/{approval_id}.
         await self.chain.append(
             ENTRY_APPROVAL_DECIDED,
-            {"approval_id": approval_id, "decision": decision},
+            {"approval_id": approval_id, "decision": decision, "tenant_id": tid},
             ref_table="approval_log",
             ref_id=None,
         )
         RUNTIME_EVENTS.publish_nowait(
             "approval_changed",
             {"action": "decided", "approval_id": approval_id, "decision": decision},
-            tenant_id=current_tenant_id(),
+            tenant_id=tid,
         )
         return True
 
@@ -238,19 +238,16 @@ class ApprovalGate:
         session_id: str | None = None,
         owner_user_id: str | None = None,
         tenant_id: str | None = None,
+        strict_ownership: bool = False,
     ) -> list[dict]:
-        """`pending_list()` (in-memory, live) DIGABUNG baris `approval_log` yang
-        masih `decision='pending'` tapi TAK PUNYA Future in-memory lagi — yaitu
-        approval yang dibuat sebelum restart server terakhir ("yatim", § Durable
-        execution TODO.md Prioritas 8.1). Tanpa ini, `GET /approvals` cuma baca
-        `self._pending` yang SELALU kosong tepat setelah proses baru mulai —
-        approval yatim jadi tak terlihat & tak bisa di-resolve lagi selamanya,
-        walau barisnya tetap ada di DB. Field `orphan: True` membedakan di UI
-        (approve/reject approval ini lewat `POST /approve` tetap sama, endpoint
-        yang menentukan jalur mana yang dipakai — lihat `web/main.py`).
-        """
+        """`pending_list()` (in-memory, live) DIGABUNG baris `approval_log` yatim."""
         tid = current_tenant_id(tenant_id)
-        live = self.pending_list(session_id, owner_user_id, tenant_id=tid)
+        live = self.pending_list(
+            session_id,
+            owner_user_id,
+            tenant_id=tid,
+            strict_ownership=strict_ownership,
+        )
         live_ids = {p["approval_id"] for p in live}
         query = (
             "SELECT approval_id, session_id, tool_name, tool_input, owner_user_id "
@@ -268,8 +265,11 @@ class ApprovalGate:
             if not approval_id or approval_id in live_ids:
                 continue
             row_owner = row["owner_user_id"]
-            if owner_user_id is not None and row_owner is not None and row_owner != owner_user_id:
-                continue
+            if owner_user_id is not None:
+                if strict_ownership and row_owner != owner_user_id:
+                    continue
+                if not strict_ownership and row_owner is not None and row_owner != owner_user_id:
+                    continue
             orphans.append(
                 {
                     "approval_id": approval_id,
@@ -420,14 +420,9 @@ class ApprovalGate:
         session_id: str | None = None,
         owner_user_id: str | None = None,
         tenant_id: str | None = None,
+        strict_ownership: bool = False,
     ) -> list[dict]:
-        """Daftar approval yang masih menunggu — untuk ditampilkan di Web UI.
-
-        `owner_user_id` (audit produksi 2026-07-29): bila diisi, hanya
-        kembalikan approval milik user ini ATAU approval tanpa owner tercatat
-        (`None` — dibuat saat auth nonaktif, tetap terlihat semua secara
-        graceful). None (default, dipakai admin/auth nonaktif) = tanpa filter
-        kepemilikan sama sekali."""
+        """Daftar approval yang masih menunggu — untuk ditampilkan di Web UI."""
         tid = current_tenant_id(tenant_id)
         return [
             {
@@ -440,6 +435,8 @@ class ApprovalGate:
             if p.tenant_id == tid
             and (session_id is None or p.session_id == session_id)
             and (
-                owner_user_id is None or p.owner_user_id is None or p.owner_user_id == owner_user_id
+                owner_user_id is None
+                or p.owner_user_id == owner_user_id
+                or (not strict_ownership and p.owner_user_id is None)
             )
         ]

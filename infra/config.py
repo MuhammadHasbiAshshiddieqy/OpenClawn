@@ -407,17 +407,23 @@ class AppConfig:
                 "OPENCLAWN_OIDC_REDIRECT_BASE", "http://localhost:8000"
             ),
             connector_url=os.environ.get("OPENCLAWN_CONNECTOR_URL", ""),
-            idle_timeout_sec=(
-                int(os.environ["OPENCLAWN_IDLE_TIMEOUT_SEC"])
-                if os.environ.get("OPENCLAWN_IDLE_TIMEOUT_SEC")
-                else None
-            ),
+            idle_timeout_sec=_parse_positive_int(os.environ.get("OPENCLAWN_IDLE_TIMEOUT_SEC")),
         )
         if auth_token:
             kwargs["session_secret"] = auth_token
         elif explicit_session_secret:
             kwargs["session_secret"] = explicit_session_secret
         return cls(**kwargs)
+
+
+def _parse_positive_int(raw: str | None) -> int | None:
+    if not raw or not raw.strip():
+        return None
+    try:
+        val = int(raw.strip())
+    except ValueError:
+        return None
+    return val if val > 0 else None
 
 
 def _parse_positive_float(raw: str | None) -> float | None:

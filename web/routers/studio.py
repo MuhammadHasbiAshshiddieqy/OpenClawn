@@ -341,12 +341,31 @@ async def studio_revoke_agent_token(request: Request):
             body = await request.json()
         except Exception:  # noqa: BLE001
             return JSONResponse({"ok": False, "error": "invalid json"}, status_code=400)
-        raw_val = str((body or {}).get("token") or (body or {}).get("jti") or "").strip()
+        if not isinstance(body, dict):
+            return JSONResponse({"ok": False, "error": "JSON object required"}, status_code=400)
+        raw_val = str(body.get("token") or body.get("jti") or "").strip()
     else:
         form = await request.form()
         raw_val = str(form.get("token") or form.get("jti") or "").strip()
 
-    jti, expires_at, role = extract_jti(raw_val)
+    tid = current_tenant_id()
+    if raw_val.startswith("agt_"):
+        from security.agent_token import verify_agent_token_signature
+
+        sig_claims = verify_agent_token_signature(raw_val, m.CONFIG.session_secret)
+        if sig_claims is None:
+            if want_json:
+                return JSONResponse(
+                    {"ok": False, "error": "invalid token signature"}, status_code=400
+                )
+            return m._redirect_with_error(request, "/studio", "invalid_jti")
+        if sig_claims.tenant_id != tid:
+            if want_json:
+                return JSONResponse({"ok": False, "error": "forbidden"}, status_code=403)
+            return m._redirect_with_error(request, "/studio", "forbidden")
+        jti, expires_at, role = sig_claims.jti, sig_claims.exp, sig_claims.role
+    else:
+        jti, expires_at, role = extract_jti(raw_val)
     if not jti:
         if want_json:
             return JSONResponse({"ok": False, "error": "invalid jti or token"}, status_code=400)
@@ -357,7 +376,7 @@ async def studio_revoke_agent_token(request: Request):
     await revoke_agent_token_db(
         m.db,
         jti,
-        tenant_id=current_tenant_id(),
+        tenant_id=tid,
         role=role,
         revoked_by=revoked_by,
         expires_at=expires_at,

@@ -86,12 +86,11 @@ async def _query_history(m, request: Request, limit: int = 30) -> list[dict]:
 
 async def _collect_pending(m, request: Request, session_id: str | None = None) -> list[dict]:
     owner_filter = m._session_owner_filter(request)
-    pending = await m.approval_gate.pending_list_with_orphans(
-        session_id, owner_user_id=owner_filter
+    return await m.approval_gate.pending_list_with_orphans(
+        session_id,
+        owner_user_id=owner_filter,
+        strict_ownership=m.CONFIG.strict_ownership,
     )
-    if m.CONFIG.strict_ownership and owner_filter is not None:
-        pending = [p for p in pending if p.get("owner_user_id") == owner_filter]
-    return pending
 
 
 @router.get("/approvals")
@@ -233,12 +232,18 @@ async def resolve_proposal(request: Request):
 
     # Approve & execute fail-closed via execute_orphan_approval bila sesi sumber valid.
     approval_id = row["approval_id"] or uuid.uuid4().hex
-    await m.db.execute(
+    claim_cur = await m.db.execute(
         "UPDATE approval_log SET approval_id=?, decision='pending' "
         "WHERE id=? AND decision='proposal:pending' "
         "AND (tenant_id=? OR (?='default' AND tenant_id IS NULL))",
         (approval_id, proposal_id, tid, tid),
     )
+    if claim_cur.rowcount <= 0:
+        return (
+            JSONResponse({"ok": False, "error": "proposal already resolved"}, status_code=409)
+            if want_json
+            else RedirectResponse(url="/approvals/center", status_code=303)
+        )
     outcome = await execute_orphan_approval(
         m.db,
         m.CONFIG,

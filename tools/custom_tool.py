@@ -129,6 +129,7 @@ class CustomHTTPTool(Tool):
             return {"error": ssrf_err}
 
         resolved_headers: dict[str, str] = {}
+        sensitive_headers: set[str] = set()
         for k, v in rendered["headers"].items():
             if isinstance(v, str) and v.startswith("vault:"):
                 vault_key = v[6:].strip()
@@ -136,6 +137,7 @@ class CustomHTTPTool(Tool):
                     return {"error": f"Credential '{vault_key}' tidak diizinkan untuk custom tool"}
                 try:
                     resolved_headers[k] = await vault.get(vault_key)
+                    sensitive_headers.add(str(k))
                 except ValueError as exc:
                     return {"error": str(exc)}
             else:
@@ -152,7 +154,12 @@ class CustomHTTPTool(Tool):
         try:
             async with _outbound_client() as client:
                 status_code, body, truncated = await _stream_capped(
-                    client, method, url, CONFIG.tool_max_output, **kwargs
+                    client,
+                    method,
+                    url,
+                    CONFIG.tool_max_output,
+                    sensitive_headers=sensitive_headers,
+                    **kwargs,
                 )
         except Exception as exc:  # noqa: BLE001 — gagal eksternal kembali rapi ke LLM
             return {"error": f"Custom tool '{self.spec.name}' gagal: {exc}"}

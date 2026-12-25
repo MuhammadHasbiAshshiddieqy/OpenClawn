@@ -9,11 +9,31 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
 from core.bot_builder import TOOL_GROUPS
 from core.custom_tool_registry import CustomToolRegistry
+from infra.users import role_at_least
 from security.vault import Vault, VaultStore
 from tools import TOOL_REGISTRY
 from web.runtime import get_main
 
 router = APIRouter()
+
+
+def _is_admin_req(m, request: Request) -> bool:
+    if not m.CONFIG.auth_active:
+        return True
+    user = getattr(request.state, "user", None)
+    return user is not None and role_at_least(user.access_role, "admin")
+
+
+def _redact_tool_for_viewer(tool: dict) -> dict:
+    url = str(tool.get("url_template") or "")
+    if "?" in url:
+        url = url.split("?", 1)[0] + "?•••"
+    redacted = dict(tool)
+    redacted["url_template"] = url
+    redacted["headers"] = {}
+    redacted["headers_json"] = "{}"
+    redacted["body_template"] = ""
+    return redacted
 
 
 def _builtin_tools_catalog() -> list[dict]:
@@ -45,9 +65,12 @@ def _builtin_tools_catalog() -> list[dict]:
 @router.get("/tools", response_class=HTMLResponse)
 async def tools_page(request: Request):
     m = get_main()
+    is_admin = _is_admin_req(m, request)
     custom_tools = await CustomToolRegistry(m.db).list_tools()
+    if not is_admin:
+        custom_tools = [_redact_tool_for_viewer(t) for t in custom_tools]
     builtin_tools = _builtin_tools_catalog()
-    vault_keys = await VaultStore(m.db).list_keys()
+    vault_keys = await VaultStore(m.db).list_keys() if is_admin else []
     return m.templates.TemplateResponse(
         request,
         "tools.html",
@@ -69,9 +92,12 @@ async def tools_page(request: Request):
 
 
 @router.get("/tools/list")
-async def tools_list():
+async def tools_list(request: Request):
     m = get_main()
+    is_admin = _is_admin_req(m, request)
     custom_tools = await CustomToolRegistry(m.db).list_tools()
+    if not is_admin:
+        custom_tools = [_redact_tool_for_viewer(t) for t in custom_tools]
     builtin_tools = _builtin_tools_catalog()
     return JSONResponse({"ok": True, "custom_tools": custom_tools, "builtin_tools": builtin_tools})
 

@@ -136,6 +136,13 @@ class WebhookTriggerStore:
             return {"ok": False, "error": f"Invalid source_type: {clean_source}"}
         if not SECRET_KEY_RE.match(clean_key):
             return {"ok": False, "error": "Vault key must match ^[A-Z][A-Z0-9_]{1,63}$"}
+        from tools.web import vault_key_allowed
+
+        if not vault_key_allowed(clean_key):
+            return {
+                "ok": False,
+                "error": f"Vault key '{clean_key}' is not allowed for webhook triggers",
+            }
         if not clean_name or not clean_prompt:
             return {"ok": False, "error": "Name and prompt template are required"}
         try:

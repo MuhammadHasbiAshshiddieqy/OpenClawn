@@ -202,7 +202,14 @@ async def chat_completions(request: Request):
                 code="session_forbidden",
             )
         existing_owner = await session_store.get_owner(explicit_session_id)
-        if not m._can_access_owned_resource(request, existing_owner):
+        if getattr(request.state, "a2a_authenticated", False):
+            if claims is not None:
+                allowed_owner = existing_owner is None or existing_owner == claims.user_id
+            else:
+                allowed_owner = True
+        else:
+            allowed_owner = m._can_access_owned_resource(request, existing_owner)
+        if not allowed_owner:
             return _openai_error(
                 "Session forbidden",
                 403,

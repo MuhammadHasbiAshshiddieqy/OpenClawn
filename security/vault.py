@@ -15,6 +15,9 @@ PROVIDER_ENV_KEYS: tuple[tuple[str, str], ...] = (
     ("OPENAI_API_KEY", "OpenAI"),
     ("TAVILY_API_KEY", "Tavily Web Search"),
 )
+_PROVIDER_KEY_NAMES = frozenset(k for k, _ in PROVIDER_ENV_KEYS)
+_BLOCKED_ENV_PREFIXES = ("OPENCLAWN_", "AWS_", "PG", "POSTGRES_")
+_BLOCKED_ENV_KEYS = frozenset({"DATABASE_URL", "GOOGLE_APPLICATION_CREDENTIALS"})
 
 
 def is_encryption_configured() -> bool:
@@ -60,6 +63,13 @@ class Vault:
                         return value
                 except (InvalidToken, ValueError):
                     pass
+        if key in _BLOCKED_ENV_KEYS or any(key.startswith(p) for p in _BLOCKED_ENV_PREFIXES):
+            raise ValueError(f"Credential '{key}' tidak diizinkan diakses dari environment")
+        if tid != "default" and key not in _PROVIDER_KEY_NAMES:
+            raise ValueError(
+                f"Credential '{key}' tidak ditemukan di vault tenant '{tid}' "
+                "(fallback environment host dinonaktifkan untuk tenant non-default)"
+            )
         value = os.environ.get(key)
         if not value:
             raise ValueError(f"Credential '{key}' tidak ditemukan di vault maupun environment")

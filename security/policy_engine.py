@@ -21,8 +21,10 @@ dicek kondisi tapi tidak ada di tool_input, atau operator tak dikenal
 yang salah tidak boleh menjatuhkan tool loop.
 """
 
+import posixpath
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import urlparse
 
 
 @dataclass
@@ -31,16 +33,52 @@ class PolicyDecision:
     reason: str = ""
 
 
+_PATH_FIELDS = frozenset({"path", "file_path", "source", "destination"})
+
+
+def _is_number(val: Any) -> bool:
+    return isinstance(val, (int, float)) and not isinstance(val, bool)
+
+
+def _norm_url_prefix_match(actual: str, expected: str) -> bool:
+    """Case-insensitive scheme+host prefix check with host-boundary safety."""
+    try:
+        pa = urlparse(actual)
+        pe = urlparse(expected)
+    except ValueError:
+        return actual.startswith(expected)
+    if not pe.scheme or not pe.hostname:
+        return actual.startswith(expected)
+    if pa.scheme.lower() != pe.scheme.lower():
+        return False
+    if (pa.hostname or "").lower() != pe.hostname.lower():
+        return False
+    if pe.port is not None and pa.port != pe.port:
+        return False
+    exp_path = pe.path or ""
+    act_path = pa.path or ""
+    if not exp_path or exp_path == "/":
+        return True
+    return act_path == exp_path or act_path.startswith(
+        exp_path if exp_path.endswith("/") else exp_path + "/"
+    )
+
+
+def _norm_path(raw: str) -> str:
+    norm = posixpath.normpath(raw.replace("\\", "/"))
+    if norm.startswith("//"):
+        return "/" + norm.lstrip("/")
+    return norm
+
+
 def _match(condition: dict, tool_input: dict) -> bool:
-    """Evaluasi SATU kondisi terhadap tool_input. Return False (tidak match)
-    untuk field hilang atau operator tak dikenal — fail-safe, tidak crash."""
+    """Evaluasi SATU kondisi terhadap tool_input. Fail-safe terhadap input/config cacat."""
+    if not isinstance(condition, dict) or not isinstance(tool_input, dict):
+        return False
     field = condition.get("field")
     op = condition.get("op")
     expected = condition.get("value")
 
-    # "always" tidak butuh field di tool_input sama sekali — dipakai manifest
-    # clawn.yaml untuk override tanpa syarat (§ infra/manifest.py), mis.
-    # "approval: shell_run: required" tanpa kondisi spesifik.
     if op == "always":
         return True
 
@@ -49,33 +87,52 @@ def _match(condition: dict, tool_input: dict) -> bool:
     actual: Any = tool_input[field]
 
     try:
-        if op == "prefix":
-            return str(actual).startswith(str(expected))
-        if op == "not_prefix":
-            return not str(actual).startswith(str(expected))
+        if op in ("prefix", "not_prefix"):
+            act_s = str(actual)
+            exp_s = str(expected)
+            if exp_s.lower().startswith(("http://", "https://")):
+                matched = _norm_url_prefix_match(act_s, exp_s)
+            elif field in _PATH_FIELDS or exp_s.startswith("/"):
+                matched = _norm_path(act_s).startswith(_norm_path(exp_s))
+            else:
+                matched = act_s.startswith(exp_s)
+            return matched if op == "prefix" else not matched
         if op == "contains":
             return str(expected) in str(actual)
         if op == "eq":
+            if field == "method" and isinstance(actual, str) and isinstance(expected, str):
+                return actual.upper() == expected.upper()
             return actual == expected
-        if op == "gt":
-            return actual > expected
-        if op == "gte":
-            return actual >= expected
-        if op == "lt":
-            return actual < expected
-        if op == "lte":
-            return actual <= expected
+        if op in ("gt", "gte", "lt", "lte"):
+            if _is_number(expected) and isinstance(actual, str) and actual.strip():
+                try:
+                    actual_num = float(actual.strip())
+                except ValueError:
+                    return True  # fail-closed on unparseable numeric string
+                exp_num = float(expected)
+            elif _is_number(actual) and _is_number(expected):
+                actual_num, exp_num = float(actual), float(expected)
+            else:
+                actual_num, exp_num = actual, expected
+            if op == "gt":
+                return actual_num > exp_num
+            if op == "gte":
+                return actual_num >= exp_num
+            if op == "lt":
+                return actual_num < exp_num
+            return actual_num <= exp_num
     except TypeError:
-        # Tipe tidak sebanding (mis. bandingkan angka dengan string di config
-        # yang salah tulis) — fail-safe: kondisi dianggap tidak match.
         return False
     return False  # operator tak dikenal
 
 
 def _any_match(conditions: list[dict], tool_input: dict) -> tuple[bool, str]:
-    """OR semantics: kondisi PERTAMA yang match menentukan hasil (aman-dulu —
-    satu kondisi terpenuhi sudah cukup memicu deny/approval)."""
+    """OR semantics: kondisi PERTAMA yang match menentukan hasil."""
+    if not isinstance(conditions, list):
+        return False, ""
     for cond in conditions:
+        if not isinstance(cond, dict):
+            continue
         if _match(cond, tool_input):
             field = cond.get("field", "?")
             op = cond.get("op", "?")
@@ -99,8 +156,10 @@ class PolicyEngine:
         self.policy_cfg = policy_cfg or {}
 
     def evaluate(self, tool_name: str, tool_input: dict) -> PolicyDecision:
+        if not isinstance(self.policy_cfg, dict) or not isinstance(tool_input, dict):
+            return PolicyDecision(action="allow")
         rules = self.policy_cfg.get(tool_name)
-        if not rules:
+        if not isinstance(rules, dict) or not rules:
             return PolicyDecision(action="allow")
 
         deny_conditions = rules.get("deny_if", [])
@@ -154,7 +213,7 @@ def evaluate_tool_policy(
     try:
         with soul_path.open("rb") as f:
             soul = tomllib.load(f)
-    except OSError as exc:
+    except (OSError, tomllib.TOMLDecodeError) as exc:
         return {
             "ok": False,
             "role": role,

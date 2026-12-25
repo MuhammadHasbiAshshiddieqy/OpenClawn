@@ -7,6 +7,7 @@ OpenRouter / Groq).
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import re
 from urllib.parse import urlparse
@@ -23,13 +24,33 @@ _MODEL_NAME_RE = re.compile(r"^[A-Za-z0-9._:/@-]{1,120}$")
 _VAULT_KEY_RE = re.compile(r"^[A-Z][A-Z0-9_]{1,63}$")
 
 
+_BLOCKED_METADATA_HOSTS = frozenset(
+    {"169.254.169.254", "169.254.170.2", "metadata.google.internal", "fd00:ec2::254"}
+)
+_NAT64_WELL_KNOWN = ipaddress.ip_network("64:ff9b::/96")
+
+
 def _normalize_base_url(raw: str) -> str:
     url = (raw or "").strip().rstrip("/")
     if not url:
         return ""
-    parsed = urlparse(url)
+    try:
+        parsed = urlparse(url)
+        _ = parsed.port
+    except ValueError as exc:
+        raise ValueError("base_url atau port tidak valid") from exc
     if parsed.scheme not in ("http", "https") or not parsed.hostname:
         raise ValueError("base_url harus diawali http:// atau https:// dan punya host valid")
+    host = parsed.hostname.lower()
+    if host in _BLOCKED_METADATA_HOSTS:
+        raise ValueError("base_url tidak boleh menunjuk ke endpoint metadata cloud")
+    try:
+        ip = ipaddress.ip_address(host)
+        if ip.is_link_local or (isinstance(ip, ipaddress.IPv6Address) and ip in _NAT64_WELL_KNOWN):
+            raise ValueError("base_url tidak boleh menunjuk ke alamat link-local/metadata/NAT64")
+    except ValueError as exc:
+        if "base_url" in str(exc):
+            raise
     return url
 
 
@@ -114,6 +135,11 @@ class ModelRegistry:
         vault_key = (api_key_vault or "").strip().upper()
         if vault_key and not _VAULT_KEY_RE.match(vault_key):
             raise ValueError("api_key_vault harus nama key HURUF_BESAR_UNDERSCORE")
+        if vault_key:
+            from tools.web import vault_key_allowed
+
+            if not vault_key_allowed(vault_key):
+                raise ValueError(f"api_key_vault '{vault_key}' tidak diizinkan")
         clean_label = (label or "").strip()[:80] or f"{mdl} ({prov})"
 
         items = await self.list_custom()

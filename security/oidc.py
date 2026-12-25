@@ -26,8 +26,11 @@ Discovery document & JWKS provider di-cache in-process (TTL) — dipanggil di
 JALUR LOGIN (jarang dibanding tiap request), bukan di middleware tiap request.
 """
 
-import time
+import base64
+import hashlib
+import hmac
 import secrets
+import time
 from dataclasses import dataclass
 
 import httpx
@@ -66,6 +69,17 @@ def generate_nonce() -> str:
     return secrets.token_urlsafe(32)
 
 
+def generate_code_verifier() -> str:
+    """PKCE code_verifier (RFC 7636) — 43+ char URL-safe random string."""
+    return secrets.token_urlsafe(48)
+
+
+def code_challenge_s256(verifier: str) -> str:
+    """PKCE S256 code_challenge derived from code_verifier."""
+    digest = hashlib.sha256(verifier.encode("ascii")).digest()
+    return base64.urlsafe_b64encode(digest).decode("ascii").rstrip("=")
+
+
 async def _get_discovery(issuer: str) -> dict:
     """Ambil `.well-known/openid-configuration`, cache in-process (TTL 1 jam).
 
@@ -82,82 +96,95 @@ async def _get_discovery(issuer: str) -> dict:
             resp = await client.get(url)
             resp.raise_for_status()
             doc = resp.json()
-    except httpx.HTTPError as e:
+    except (httpx.HTTPError, ValueError) as e:
         raise OIDCError(f"gagal ambil discovery document dari {url}: {e}") from e
+    if not isinstance(doc, dict):
+        raise OIDCError(f"discovery document dari {url} bukan JSON object")
     _discovery_cache[issuer] = (now, doc)
     return doc
 
 
-async def _get_jwks(jwks_uri: str) -> KeySet:
+async def _get_jwks(jwks_uri: str, *, force_refresh: bool = False) -> KeySet:
     """Ambil JWKS provider (public key untuk verifikasi signature ID token), cache TTL 1 jam."""
     now = time.monotonic()
     cached = _jwks_cache.get(jwks_uri)
-    if cached and now - cached[0] < DISCOVERY_CACHE_TTL_SEC:
+    if not force_refresh and cached and now - cached[0] < DISCOVERY_CACHE_TTL_SEC:
         return cached[1]
     try:
         async with httpx.AsyncClient(timeout=5) as client:
             resp = await client.get(jwks_uri)
             resp.raise_for_status()
             jwks_dict = resp.json()
-    except httpx.HTTPError as e:
-        raise OIDCError(f"gagal ambil JWKS dari {jwks_uri}: {e}") from e
-    keyset = KeySet.import_key_set(jwks_dict)
+        keyset = KeySet.import_key_set(jwks_dict)
+    except Exception as e:  # noqa: BLE001 — invalid JSON/JWKS must fail closed as OIDCError
+        raise OIDCError(f"gagal ambil/parse JWKS dari {jwks_uri}: {e}") from e
     _jwks_cache[jwks_uri] = (now, keyset)
     return keyset
 
 
 async def build_authorize_url(
-    issuer: str, client_id: str, redirect_uri: str, state: str, nonce: str
+    issuer: str,
+    client_id: str,
+    redirect_uri: str,
+    state: str,
+    nonce: str,
+    *,
+    code_challenge: str | None = None,
 ) -> str:
     """Bangun URL redirect ke provider (authorization_endpoint dari discovery doc)."""
     doc = await _get_discovery(issuer)
     endpoint = doc.get("authorization_endpoint")
     if not endpoint:
         raise OIDCError(f"discovery document {issuer} tak punya authorization_endpoint")
-    params = httpx.QueryParams(
-        {
-            "response_type": "code",
-            "client_id": client_id,
-            "redirect_uri": redirect_uri,
-            "scope": "openid email profile",
-            "state": state,
-            "nonce": nonce,
-        }
-    )
+    q = {
+        "response_type": "code",
+        "client_id": client_id,
+        "redirect_uri": redirect_uri,
+        "scope": "openid email profile",
+        "state": state,
+        "nonce": nonce,
+    }
+    if code_challenge:
+        q["code_challenge"] = code_challenge
+        q["code_challenge_method"] = "S256"
+    params = httpx.QueryParams(q)
     return f"{endpoint}?{params}"
 
 
 async def exchange_code(
-    issuer: str, client_id: str, client_secret: str, redirect_uri: str, code: str
+    issuer: str,
+    client_id: str,
+    client_secret: str,
+    redirect_uri: str,
+    code: str,
+    *,
+    code_verifier: str | None = None,
 ) -> str:
-    """Tukar authorization code → id_token mentah (belum diverifikasi) via token_endpoint.
-
-    Return id_token string (JWT compact form). Caller HARUS memanggil
-    `verify_id_token()` sebelum mempercayai isinya — token mentah dari network
-    tidak boleh dipercaya tanpa verifikasi signature.
-    """
+    """Tukar authorization code → id_token mentah (belum diverifikasi) via token_endpoint."""
     doc = await _get_discovery(issuer)
     endpoint = doc.get("token_endpoint")
     if not endpoint:
         raise OIDCError(f"discovery document {issuer} tak punya token_endpoint")
+    form_data = {
+        "grant_type": "authorization_code",
+        "code": code,
+        "redirect_uri": redirect_uri,
+        "client_id": client_id,
+        "client_secret": client_secret,
+    }
+    if code_verifier:
+        form_data["code_verifier"] = code_verifier
     try:
         async with httpx.AsyncClient(timeout=10) as client:
-            resp = await client.post(
-                endpoint,
-                data={
-                    "grant_type": "authorization_code",
-                    "code": code,
-                    "redirect_uri": redirect_uri,
-                    "client_id": client_id,
-                    "client_secret": client_secret,
-                },
-            )
+            resp = await client.post(endpoint, data=form_data)
             resp.raise_for_status()
             token_response = resp.json()
-    except httpx.HTTPError as e:
+    except (httpx.HTTPError, ValueError) as e:
         raise OIDCError(f"gagal tukar authorization code: {e}") from e
+    if not isinstance(token_response, dict):
+        raise OIDCError("response token_endpoint bukan JSON object")
     id_token = token_response.get("id_token")
-    if not id_token:
+    if not id_token or not isinstance(id_token, str):
         raise OIDCError("response token_endpoint tak menyertakan id_token")
     return id_token
 
@@ -165,45 +192,59 @@ async def exchange_code(
 async def verify_id_token(
     issuer: str, client_id: str, id_token: str, expected_nonce: str
 ) -> OIDCClaims:
-    """Verifikasi signature (JWKS provider) + klaim standar (iss/aud/exp/nonce).
-
-    Gagal di titik manapun → `OIDCError`, login ditolak. TIDAK fail-open — beda
-    dari `auth_token` kosong yang sengaja membolehkan akses tanpa login (§ desain
-    lama, opt-in). OIDC yang SUDAH dikonfigurasi harus verifikasi ketat.
-    """
+    """Verifikasi signature (JWKS provider) + klaim standar (iss/aud/azp/exp/nbf/nonce)."""
+    if not expected_nonce:
+        raise OIDCError("expected_nonce kosong — verifikasi ditolak")
     doc = await _get_discovery(issuer)
     jwks_uri = doc.get("jwks_uri")
     if not jwks_uri:
         raise OIDCError(f"discovery document {issuer} tak punya jwks_uri")
+    was_cached = jwks_uri in _jwks_cache
     keyset = await _get_jwks(jwks_uri)
 
     try:
         token = jwt.decode(id_token, keyset, algorithms=["RS256", "ES256"])
-    except Exception as e:  # noqa: BLE001 — signature/format invalid, tolak apa pun errornya
-        raise OIDCError(f"verifikasi signature ID token gagal: {e}") from e
+    except Exception as e:  # noqa: BLE001 — retry once on cache miss/key rotation
+        if was_cached:
+            keyset = await _get_jwks(jwks_uri, force_refresh=True)
+            try:
+                token = jwt.decode(id_token, keyset, algorithms=["RS256", "ES256"])
+            except Exception as e2:  # noqa: BLE001
+                raise OIDCError(f"verifikasi signature ID token gagal: {e2}") from e2
+        else:
+            raise OIDCError(f"verifikasi signature ID token gagal: {e}") from e
 
     claims = token.claims
-    if claims.get("iss", "").rstrip("/") != issuer.rstrip("/"):
+    iss = claims.get("iss")
+    if not isinstance(iss, str) or iss.rstrip("/") != issuer.rstrip("/"):
         raise OIDCError("klaim 'iss' tak cocok dengan issuer terkonfigurasi")
     aud = claims.get("aud")
     aud_list = aud if isinstance(aud, list) else [aud]
     if client_id not in aud_list:
         raise OIDCError("klaim 'aud' tak menyertakan client_id kita")
+    if isinstance(aud, list) and len(aud) > 1 and claims.get("azp") != client_id:
+        raise OIDCError("klaim 'azp' wajib cocok client_id saat aud lebih dari satu")
+    now = time.time()
     exp = claims.get("exp")
-    if not exp or time.time() > exp:
+    if isinstance(exp, bool) or not isinstance(exp, (int, float)) or now > exp:
         raise OIDCError("ID token kedaluwarsa")
-    if claims.get("nonce") != expected_nonce:
+    nbf = claims.get("nbf")
+    if nbf is not None and (
+        isinstance(nbf, bool) or not isinstance(nbf, (int, float)) or now + 60 < nbf
+    ):
+        raise OIDCError("ID token belum aktif (nbf)")
+    raw_nonce = claims.get("nonce")
+    if not isinstance(raw_nonce, str) or not hmac.compare_digest(raw_nonce, expected_nonce):
         raise OIDCError("klaim 'nonce' tak cocok — kemungkinan replay attack")
 
     subject = claims.get("sub")
-    if not subject:
+    if not isinstance(subject, str) or not subject:
         raise OIDCError("ID token tak punya klaim 'sub'")
     verified = claims.get("email_verified")
     return OIDCClaims(
         subject=subject,
         email=claims.get("email"),
         name=claims.get("name"),
-        # Sebagian provider mengirim string "true" alih-alih boolean JSON.
         email_verified=verified is True or str(verified).lower() == "true",
     )
 
@@ -211,13 +252,7 @@ async def verify_id_token(
 def is_login_allowed(
     claims: OIDCClaims, allowed_emails: tuple, allowed_domains: tuple
 ) -> tuple[bool, str]:
-    """Apakah akun OIDC ini boleh masuk ke deployment ini.
-
-    Audit 2026-09-25 (#12): SEBELUMNYA akun APA PUN yang lolos di IdP otomatis
-    jadi member (dan akun pertama jadi admin) — dengan IdP publik (Google) itu
-    berarti siapa saja di internet. Allowlist kosong → tetap izinkan semua
-    (kompatibilitas mundur; web/main.py me-log peringatan saat startup).
-    Allowlist diisi → email WAJIB terverifikasi dan cocok email/domain."""
+    """Apakah akun OIDC ini boleh masuk ke deployment ini."""
     if not allowed_emails and not allowed_domains:
         return True, ""
     email = (claims.email or "").strip().lower()
@@ -225,6 +260,6 @@ def is_login_allowed(
         return False, "email tidak ada atau belum terverifikasi oleh provider"
     if email in allowed_emails:
         return True, ""
-    if email.rsplit("@", 1)[-1] in allowed_domains:
+    if "@" in email and email.rsplit("@", 1)[-1] in allowed_domains:
         return True, ""
     return False, "email di luar allowlist"

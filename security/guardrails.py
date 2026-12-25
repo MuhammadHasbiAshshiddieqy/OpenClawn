@@ -147,8 +147,12 @@ class PromptLeakRail(Rail):
     stage = RailStage.OUTPUT
 
     def check(self, text: str) -> RailResult:
+        import unicodedata
+
+        normalized = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode()
+        normalized = re.sub(r"\s+", " ", normalized)
         for pat in _LEAK_PATTERNS:
-            if re.search(pat, text, re.IGNORECASE):
+            if re.search(pat, normalized, re.IGNORECASE | re.DOTALL):
                 return RailResult(
                     self.name,
                     RailAction.BLOCK,

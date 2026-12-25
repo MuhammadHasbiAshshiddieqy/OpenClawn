@@ -517,6 +517,14 @@ class _PayloadTooLarge(BaseException):
     """Sentinel exception that cannot be swallowed by route-level `except Exception:`."""
 
 
+def _contains_payload_too_large(exc: BaseException) -> bool:
+    if isinstance(exc, _PayloadTooLarge):
+        return True
+    if isinstance(exc, BaseExceptionGroup):
+        return any(_contains_payload_too_large(e) for e in exc.exceptions)
+    return False
+
+
 class _BodySizeLimitMiddleware:
     """ASGI middleware enforcing strict request body limits before handlers buffer RAM."""
 
@@ -545,13 +553,15 @@ class _BodySizeLimitMiddleware:
 
         received_bytes = 0
         started = False
+        too_large = False
 
         async def _limited_receive():
-            nonlocal received_bytes
+            nonlocal received_bytes, too_large
             msg = await receive()
             if msg["type"] == "http.request":
                 received_bytes += len(msg.get("body", b""))
                 if received_bytes > max_bytes:
+                    too_large = True
                     raise _PayloadTooLarge()
             return msg
 
@@ -563,13 +573,12 @@ class _BodySizeLimitMiddleware:
 
         try:
             await self.app(scope, _limited_receive, _tracking_send)
-        except _PayloadTooLarge:
+        except BaseException as exc:
+            if not (too_large or _contains_payload_too_large(exc)):
+                raise
             if not started:
                 resp = JSONResponse({"ok": False, "error": "payload_too_large"}, status_code=413)
                 await resp(scope, receive, send)
-
-
-app.add_middleware(_BodySizeLimitMiddleware)
 
 
 def _flash_sign(b64_payload: str) -> str:
@@ -668,7 +677,9 @@ async def auth_and_csrf_middleware(request: Request, call_next):
         supplied = request.headers.get("authorization", "")
         if supplied.startswith("Bearer agt_"):
             claims = verify_agent_token(supplied[7:].strip(), CONFIG.session_secret)
-            if claims is not None and not await is_agent_token_revoked_db(db, claims.jti):
+            if claims is not None and not await is_agent_token_revoked_db(
+                db, claims.jti, tenant_id=claims.tenant_id
+            ):
                 request.state.a2a_authenticated = True
                 request.state.agent_token_claims = claims
         elif CONFIG.a2a_token:
@@ -690,6 +701,23 @@ async def auth_and_csrf_middleware(request: Request, call_next):
     if request.method not in _SAFE_METHODS and not is_hook_path and _is_cross_origin(request):
         log.warning("cross_origin_request_blocked", path=path)
         return JSONResponse({"ok": False, "error": "cross_origin_blocked"}, status_code=403)
+
+    if (
+        CONFIG.auth_active
+        and path in ("/metrics/otel", "/metrics/prometheus")
+        and not request.state.a2a_authenticated
+    ):
+        m_valid, m_uid = verify_session_token(
+            request.cookies.get(SESSION_COOKIE),
+            CONFIG.session_secret,
+            max_age_sec=(
+                min(CONFIG.idle_timeout_sec, SESSION_MAX_AGE_SEC)
+                if CONFIG.idle_timeout_sec
+                else SESSION_MAX_AGE_SEC
+            ),
+        )
+        if m_valid and m_uid is not None:
+            request.state.user = await UserStore(db).get_by_id_any_tenant(m_uid)
 
     if CONFIG.auth_active and not is_public_path(path) and not request.state.a2a_authenticated:
         effective_max_age = (
@@ -721,8 +749,28 @@ async def auth_and_csrf_middleware(request: Request, call_next):
 
         if session_user_id is not None:
             request.state.user = await UserStore(db).get_by_id_any_tenant(session_user_id)
+            if request.state.user is None:
+                if is_v1_path:
+                    resp = JSONResponse(
+                        {
+                            "error": {
+                                "message": "Authentication required",
+                                "type": "authentication_error",
+                                "code": "unauthorized",
+                            }
+                        },
+                        status_code=401,
+                    )
+                elif request.method == "GET":
+                    nxt = quote(str(request.url.path))
+                    resp = RedirectResponse(url=f"/login?next={nxt}", status_code=303)
+                else:
+                    resp = JSONResponse({"ok": False, "error": "unauthorized"}, status_code=401)
+                resp.delete_cookie(SESSION_COOKIE, samesite="lax")
+                resp.delete_cookie(CSRF_COOKIE, samesite="lax")
+                return resp
 
-        refresh_session_cookie = CONFIG.idle_timeout_sec is not None
+        refresh_session_cookie = CONFIG.idle_timeout_sec is not None and path != "/logout"
 
         if request.method not in _SAFE_METHODS and path not in _CSRF_EXEMPT_PATHS:
             cookie_csrf = request.cookies.get(CSRF_COOKIE)
@@ -734,11 +782,13 @@ async def auth_and_csrf_middleware(request: Request, call_next):
                     # lebih dulu sebelum request.form().
                     await request.body()
                     form = await request.form()
-                    supplied_csrf = form.get("csrf_token")
+                    raw_csrf = form.get("csrf_token")
+                    supplied_csrf = raw_csrf if isinstance(raw_csrf, str) else None
                 except Exception:  # noqa: BLE001 — body bukan form (mis. JSON) → tolak
                     pass
             if (
                 not cookie_csrf
+                or not isinstance(supplied_csrf, str)
                 or not supplied_csrf
                 or not hmac.compare_digest(supplied_csrf, cookie_csrf)
             ):
@@ -812,6 +862,10 @@ async def auth_and_csrf_middleware(request: Request, call_next):
     response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
 
     return response
+
+
+# Register AFTER auth_and_csrf_middleware so LIFO ordering makes body limits outermost.
+app.add_middleware(_BodySizeLimitMiddleware)
 
 
 @app.exception_handler(StarletteHTTPException)

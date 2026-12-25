@@ -138,6 +138,43 @@ class UserStore:
         )
         return cursor.rowcount > 0
 
+    async def get_by_subject_any_tenant(self, subject: str) -> User | None:
+        """Look up an existing user across tenants by OIDC subject."""
+        row = await self.db.fetchone(
+            "SELECT id, tenant_id, subject, email, name, access_role FROM users "
+            "WHERE subject=? ORDER BY id LIMIT 1",
+            (subject,),
+        )
+        return User(**row) if row else None
+
+    async def upsert_on_login_if_allowed(
+        self,
+        subject: str,
+        email: str | None = None,
+        name: str | None = None,
+        *,
+        allow_new_after_first: bool = True,
+    ) -> User | None:
+        """Atomically enforce closed-signup (`allow_new_after_first=False`) in SQL."""
+        existing = await self.get_by_subject(subject)
+        if existing:
+            await self.db.execute(
+                "UPDATE users SET email=?, name=?, last_login_at=CURRENT_TIMESTAMP WHERE id=?",
+                (email, name, existing.id),
+            )
+            return await self.get_by_id(existing.id)
+        if allow_new_after_first:
+            return await self.upsert_on_login(subject, email=email, name=name)
+        cursor = await self.db.execute(
+            """INSERT INTO users (tenant_id, subject, email, name, access_role, last_login_at)
+               SELECT ?, ?, ?, ?, 'admin', CURRENT_TIMESTAMP
+               WHERE (SELECT COUNT(*) FROM users WHERE tenant_id=?) = 0""",
+            (self.tenant_id, subject, email, name, self.tenant_id),
+        )
+        if cursor.rowcount <= 0:
+            return None
+        return await self.get_by_subject(subject)
+
     async def list_users(self) -> list[User]:
         rows = await self.db.fetchall(
             "SELECT id, tenant_id, subject, email, name, access_role FROM users "

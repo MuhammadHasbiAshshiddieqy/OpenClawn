@@ -94,7 +94,26 @@ _PATTERNS: list[tuple[str, str, int]] = [
 _COMPILED = [(label, re.compile(pat, re.IGNORECASE), sev) for label, pat, sev in _PATTERNS]
 
 # Blok kode dalam skill Markdown: ```...``` (peliharanya fokus AST hanya ke kode).
-_CODE_FENCE_RE = re.compile(r"```(?:python|py)?\s*(.*?)```", re.DOTALL)
+_CODE_FENCE_RE = re.compile(r"(?:```|~~~)[^\n]*\n(.*?)(?:```|~~~)", re.DOTALL)
+_ZERO_WIDTH_RE = re.compile(r"[\u200b-\u200f\u202a-\u202e\u2060\ufeff]")
+_DANGEROUS_ATTR_NAMES = frozenset(
+    {
+        "system",
+        "popen",
+        "run",
+        "Popen",
+        "call",
+        "check_output",
+        "check_call",
+        "unlink",
+        "rmtree",
+        "exec",
+        "eval",
+        "__import__",
+        "compile",
+        "import_module",
+    }
+)
 
 
 @dataclass
@@ -129,17 +148,56 @@ def _scan_ast(code: str) -> list[tuple[str, int]]:
     except (SyntaxError, ValueError):
         return []  # bukan Python valid → bukan urusan AST scan
     out: list[tuple[str, int]] = []
+    aliases: dict[str, str] = {}
+    from_aliases: dict[str, tuple[str, str]] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                local = alias.asname or alias.name.split(".")[0]
+                aliases[local] = alias.name
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            for alias in node.names:
+                local = alias.asname or alias.name
+                from_aliases[local] = (node.module, alias.name)
+                if alias.name == "import_module" and node.module == "importlib":
+                    out.append(("import:importlib.import_module", _SEV_HIGH))
+
     for node in ast.walk(tree):
         if isinstance(node, ast.Call):
             func = node.func
-            # Panggilan nama langsung: exec(...), eval(...), __import__(...)
-            if isinstance(func, ast.Name) and func.id in _DANGEROUS_CALLS:
-                out.append((f"call:{func.id}", _DANGEROUS_CALLS[func.id]))
-            # Panggilan ber-attribute: os.system(...), subprocess.run(...)
+            # Panggilan nama langsung: exec(...), eval(...), __import__(...), atau `from os import system`
+            if isinstance(func, ast.Name):
+                if func.id in _DANGEROUS_CALLS:
+                    out.append((f"call:{func.id}", _DANGEROUS_CALLS[func.id]))
+                elif func.id in from_aliases:
+                    mod_attr = from_aliases[func.id]
+                    if mod_attr in _DANGEROUS_ATTR_CALLS:
+                        out.append(
+                            (f"call:{mod_attr[0]}.{mod_attr[1]}", _DANGEROUS_ATTR_CALLS[mod_attr])
+                        )
+                    elif (
+                        mod_attr[0] in ("builtins", "__builtin__")
+                        and mod_attr[1] in _DANGEROUS_CALLS
+                    ):
+                        out.append((f"call:{mod_attr[1]}", _DANGEROUS_CALLS[mod_attr[1]]))
+                    elif mod_attr == ("importlib", "import_module"):
+                        out.append(("call:importlib.import_module", _SEV_HIGH))
+                # getattr(obj, "exec" | "system" | ...)
+                if func.id == "getattr" and len(node.args) >= 2:
+                    attr_arg = node.args[1]
+                    if isinstance(attr_arg, ast.Constant) and isinstance(attr_arg.value, str):
+                        if attr_arg.value in _DANGEROUS_ATTR_NAMES:
+                            out.append((f"call:getattr({attr_arg.value})", _SEV_HIGH))
+            # Panggilan ber-attribute: os.system(...), o.system(...) (aliased), builtins.exec(...)
             elif isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name):
-                key = (func.value.id, func.attr)
+                resolved_mod = aliases.get(func.value.id, func.value.id)
+                key = (resolved_mod, func.attr)
                 if key in _DANGEROUS_ATTR_CALLS:
                     out.append((f"call:{key[0]}.{key[1]}", _DANGEROUS_ATTR_CALLS[key]))
+                elif resolved_mod in ("builtins", "__builtin__") and func.attr in _DANGEROUS_CALLS:
+                    out.append((f"call:{func.attr}", _DANGEROUS_CALLS[func.attr]))
+                elif key == ("importlib", "import_module"):
+                    out.append(("call:importlib.import_module", _SEV_HIGH))
         # open(path, 'w'/'a') → tulis file (sinyal sedang). Cek POSISIONAL
         # (open(path, "w")) DAN keyword (open(path, mode="w")) — audit
         # 2026-08-27: bentuk keyword sebelumnya lolos tanpa terdeteksi sama
@@ -167,14 +225,15 @@ def scan_skill(name: str, content: str) -> ScanResult:
     Tak pernah raise: input eksternal, kegagalan analisis = fail-safe ke temuan
     yang sudah terkumpul (tidak diam-diam meloloskan). Skor diakumulasi & di-clamp 100.
     """
-    normalized = unicodedata.normalize("NFKD", content)
+    combined = f"{name}\n{content}"
+    normalized = unicodedata.normalize("NFKD", combined)
+    stripped_collapsed = re.sub(r"\\\s*\n", " ", _ZERO_WIDTH_RE.sub("", normalized))
+    stripped_collapsed = re.sub(r"\s+", " ", stripped_collapsed)
     findings: list[str] = []
     score = 0
 
-    # Lapis 1: AST pada tiap blok kode berpagar.
+    # Lapis 1: AST pada tiap blok kode berpagar (backtick maupun tilde).
     code_blocks = _CODE_FENCE_RE.findall(normalized)
-    # Bila tak ada pagar tapi konten tampak seperti kode (banyak skill polos), coba
-    # parse seluruh konten sebagai usaha terakhir — gratis bila gagal parse.
     if not code_blocks:
         code_blocks = [normalized]
     seen: set[str] = set()
@@ -185,9 +244,9 @@ def scan_skill(name: str, content: str) -> ScanResult:
                 findings.append(f"ast {label}")
                 score += sev
 
-    # Lapis 2: pola leksikal pada seluruh konten ter-normalisasi.
+    # Lapis 2: pola leksikal pada teks mentah NFKD maupun teks bebas zero-width/newline-split.
     for label, rx, sev in _COMPILED:
-        if rx.search(normalized):
+        if rx.search(normalized) or rx.search(stripped_collapsed):
             if label not in seen:
                 seen.add(label)
                 findings.append(f"pattern {label}")

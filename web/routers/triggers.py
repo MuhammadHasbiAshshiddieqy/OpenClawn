@@ -21,12 +21,33 @@ from core.webhook_triggers import (
     render_trigger_prompt,
     verify_webhook_signature,
 )
+from urllib.parse import urlparse
+
 from infra.logging import log
 from infra.tenant import CURRENT_TENANT_ID
+from infra.users import role_at_least
 from security.vault import Vault
+from tools.web import vault_key_allowed
 from web.runtime import get_main
 
 router = APIRouter()
+
+
+def _mask_url(url: str) -> str:
+    try:
+        p = urlparse(url or "")
+        if p.scheme and p.hostname:
+            return f"{p.scheme}://{p.hostname}/•••"
+    except ValueError:
+        pass
+    return "•••"
+
+
+def _is_admin_req(m, request: Request) -> bool:
+    if not m.CONFIG.auth_active:
+        return True
+    user = getattr(request.state, "user", None)
+    return user is not None and role_at_least(user.access_role, "admin")
 
 
 @router.get("/triggers", response_class=HTMLResponse)
@@ -36,6 +57,17 @@ async def triggers_page(request: Request):
     triggers = await store.list_all()
     events = await store.recent_events(limit=30)
     notifications = await NotificationWebhookStore(m.db).list_all()
+    ui_ctx = await m._ui_ctx("triggers", request)
+    if not ui_ctx["is_admin"]:
+        triggers = [{**t, "secret_vault_key": "•••"} for t in triggers]
+        notifications = [
+            {
+                **n,
+                "url": _mask_url(n.get("url") or ""),
+                "secret_vault_key": "•••" if n.get("secret_vault_key") else "",
+            }
+            for n in notifications
+        ]
     return m.templates.TemplateResponse(
         request,
         "triggers.html",
@@ -54,7 +86,7 @@ async def triggers_page(request: Request):
                 else ""
             ),
             "error": m._read_flash_error(request),
-            **await m._ui_ctx("triggers", request),
+            **ui_ctx,
         },
     )
 
@@ -166,11 +198,12 @@ async def triggers_dry_run_test(request: Request, trigger_id: int):
 
     secret = ""
     secret_configured = False
-    try:
-        secret = await Vault(db=m.db).get(trigger["secret_vault_key"])
-        secret_configured = True
-    except ValueError:
-        secret_configured = False
+    if vault_key_allowed(trigger["secret_vault_key"]):
+        try:
+            secret = await Vault(db=m.db).get(trigger["secret_vault_key"])
+            secret_configured = True
+        except ValueError:
+            secret_configured = False
 
     if secret_configured:
         raw_body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -223,6 +256,8 @@ async def receive_webhook(request: Request, slug: str):
     tenant_id = trigger.get("tenant_id") or "default"
     tok = CURRENT_TENANT_ID.set(tenant_id)
     try:
+        if not vault_key_allowed(trigger["secret_vault_key"]):
+            raise ValueError("disallowed_vault_key")
         try:
             secret = await Vault(db=m.db).get(trigger["secret_vault_key"])
         except ValueError:
@@ -335,6 +370,15 @@ async def notifications_list(request: Request):
     m = get_main()
     m._require_role(request, "viewer")
     items = await NotificationWebhookStore(m.db).list_all()
+    if not _is_admin_req(m, request):
+        items = [
+            {
+                **n,
+                "url": _mask_url(n.get("url") or ""),
+                "secret_vault_key": "•••" if n.get("secret_vault_key") else "",
+            }
+            for n in items
+        ]
     return {"notifications": items}
 
 

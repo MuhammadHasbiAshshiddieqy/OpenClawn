@@ -18,35 +18,31 @@ ALLOWED_SCHEMES = ("http://", "https://")
 def _ssrf_guard(url: str) -> str | None:
     """Tolak URL yang menunjuk ke host internal/privat (anti-SSRF, §1 keamanan).
 
-    Model agent bisa diminta/dimanipulasi memfetch service internal yang tak boleh
-    diakses dari luar: Ollama (`localhost:11434`), endpoint metadata cloud
-    (`169.254.169.254`), atau jaringan privat RFC1918. Karena `web_fetch` tidak
-    butuh approval, guard ini adalah satu-satunya penghalang.
-
     Mengembalikan pesan error bila diblokir, atau None bila aman. Resolusi DNS
     dilakukan di sini agar nama domain yang mengarah ke IP internal (DNS rebinding)
     ikut tertangkap — bukan hanya literal IP.
     """
-    parsed = urlparse(url)
-    host = parsed.hostname
+    try:
+        parsed = urlparse(url)
+        host = parsed.hostname
+        port = parsed.port or None
+    except ValueError:
+        return "URL atau port tidak valid"
     if not host:
         return "URL tidak memiliki host yang valid"
 
-    # Resolusi SEMUA alamat host; bila salah satu internal → tolak (konservatif).
+    # Resolusi SEMUA alamat host; bila salah satu internal/kosong/invalid → tolak (fail-closed).
     try:
-        infos = socket.getaddrinfo(host, parsed.port or None, proto=socket.IPPROTO_TCP)
-    except socket.gaierror:
+        infos = socket.getaddrinfo(host, port, proto=socket.IPPROTO_TCP)
+    except (socket.gaierror, ValueError):
+        return f"Host '{host}' tidak dapat di-resolve"
+
+    if not infos:
         return f"Host '{host}' tidak dapat di-resolve"
 
     for info in infos:
         addr = info[4][0]
-        try:
-            ip = ipaddress.ip_address(addr)
-        except ValueError:
-            continue
-        # is_global False menangkup loopback, private (RFC1918), link-local
-        # (termasuk 169.254.169.254 metadata cloud), reserved, dan multicast.
-        if not ip.is_global:
+        if not _is_public_ip(addr):
             return (
                 f"Akses ke host internal/privat ditolak (SSRF guard): {host} → {addr}. "
                 "web_fetch hanya boleh menjangkau alamat publik."
@@ -55,14 +51,34 @@ def _ssrf_guard(url: str) -> str | None:
 
 
 MAX_REDIRECTS = 5
+_NAT64_WELL_KNOWN = ipaddress.ip_network("64:ff9b::/96")
+_NAT64_LOCAL = ipaddress.ip_network("64:ff9b:1::/48")
 
 
 def _is_public_ip(addr: str) -> bool:
-    ip = ipaddress.ip_address(addr)
-    # IPv4-mapped IPv6 (::ffff:127.0.0.1) dinilai sebagai IPv4 aslinya.
-    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
-        ip = ip.ipv4_mapped
-    return ip.is_global
+    try:
+        ip = ipaddress.ip_address(addr)
+    except ValueError:
+        return False
+    if isinstance(ip, ipaddress.IPv6Address):
+        if ip in _NAT64_WELL_KNOWN or ip in _NAT64_LOCAL:
+            return False
+        if ip.ipv4_mapped is not None:
+            ip = ip.ipv4_mapped
+        elif ip.sixtofour is not None:
+            ip = ip.sixtofour
+        elif ip.teredo is not None:
+            client_ip, server_ip = ip.teredo
+            return _is_public_ip(str(client_ip)) and _is_public_ip(str(server_ip))
+    return bool(
+        ip.is_global
+        and not ip.is_private
+        and not ip.is_loopback
+        and not ip.is_link_local
+        and not ip.is_multicast
+        and not ip.is_reserved
+        and not ip.is_unspecified
+    )
 
 
 class _PublicOnlyBackend(httpcore.AsyncNetworkBackend):
@@ -127,12 +143,26 @@ def _outbound_client() -> httpx.AsyncClient:
 # bisa di-resolve (termasuk OPENCLAWN_ENCRYPTION_KEY / OPENCLAWN_AUTH_TOKEN /
 # API key LLM), jadi satu approval (atau NOL approval di trust mode) cukup untuk
 # mengirimnya ke server penyerang. Semua `OPENCLAWN_*` ikut ditolak.
-_APP_SECRET_KEYS = frozenset({"ANTHROPIC_API_KEY", "GOOGLE_API_KEY", "TAVILY_API_KEY"})
+_APP_SECRET_KEYS = frozenset(
+    {
+        "ANTHROPIC_API_KEY",
+        "GOOGLE_API_KEY",
+        "OPENAI_API_KEY",
+        "TAVILY_API_KEY",
+        "DATABASE_URL",
+        "PGPASSWORD",
+        "POSTGRES_PASSWORD",
+        "AWS_SECRET_ACCESS_KEY",
+        "AWS_SESSION_TOKEN",
+        "GOOGLE_APPLICATION_CREDENTIALS",
+    }
+)
+_BLOCKED_VAULT_PREFIXES = ("OPENCLAWN_", "AWS_", "PG", "POSTGRES_")
 
 
 def vault_key_allowed(key: str) -> bool:
     """True bila `key` boleh di-resolve dari Vault untuk http_request."""
-    if key.startswith("OPENCLAWN_") or key in _APP_SECRET_KEYS:
+    if any(key.startswith(p) for p in _BLOCKED_VAULT_PREFIXES) or key in _APP_SECRET_KEYS:
         return False
     if CONFIG.http_vault_allowed_keys:
         return key in CONFIG.http_vault_allowed_keys
@@ -152,32 +182,43 @@ class SSRFBlockedRedirect(Exception):
     """Redirect chain mengarah ke host internal/privat — diblokir SEBELUM diikuti."""
 
 
+def _url_origin(url: str) -> tuple[str, str, int | None]:
+    try:
+        p = urlparse(url)
+        scheme = p.scheme.lower()
+        host = (p.hostname or "").lower()
+        port = p.port or (443 if scheme == "https" else (80 if scheme == "http" else None))
+        return (scheme, host, port)
+    except ValueError:
+        return ("", "", None)
+
+
 async def _stream_capped(
-    client: httpx.AsyncClient, method: str, url: str, max_chars: int, **kwargs
+    client: httpx.AsyncClient,
+    method: str,
+    url: str,
+    max_chars: int,
+    *,
+    sensitive_headers: set[str] | None = None,
+    **kwargs,
 ) -> tuple[int, str, bool]:
-    """Stream response, berhenti begitu `max_chars` tercapai — TIDAK menunggu
-    seluruh body masuk memori dulu.
+    """Stream response, berhenti begitu `max_chars` tercapai.
 
-    Audit produksi 2026-07-30: sebelumnya `resp.text[:MAX_BODY]` memotong
-    SETELAH seluruh body sudah dibaca via `client.get()`/`client.request()` —
-    host yang mengirim body multi-GB (termasuk yang attacker-controlled,
-    web_fetch tidak butuh approval) tetap membebani memori proses penuh
-    sebelum dipotong. Berhenti membaca lebih awal via `client.stream()` +
-    `aiter_text()` menutup ini tanpa dependency baru.
-
-    Audit produksi 2026-09-15: `client` HARUS dibuat dengan `follow_redirects`
-    default (`False`) — redirect diikuti MANUAL di sini, tiap hop `Location`
-    di-re-validasi lewat `_ssrf_guard` SEBELUM diikuti. Sebelumnya
-    `follow_redirects=True` membuat guard hanya berlaku untuk URL AWAL: server
-    publik (atau yang disusupi) yang membalas 3xx ke host internal
-    (169.254.169.254, `localhost`, dst) lolos sepenuhnya karena httpx
-    mengikutinya sendiri tanpa validasi ulang — persis celah yang guard ini
-    ada untuk mencegah. Dibatasi `MAX_REDIRECTS` agar rantai redirect panjang/
-    melingkar tak menggantung permintaan.
+    Mengikuti redirect secara manual sambil re-validasi SSRF guard tiap hop,
+    menghapus kredensial/header sensitif saat lintas origin, dan mengubah
+    301/302/303 non-GET/HEAD ke GET tanpa body.
     """
     current_url = url
+    current_method = method
+    req_kwargs = dict(kwargs)
+    if "headers" in req_kwargs and isinstance(req_kwargs["headers"], dict):
+        req_kwargs["headers"] = dict(req_kwargs["headers"])
+    strip_names = {"authorization", "proxy-authorization", "cookie"}
+    if sensitive_headers:
+        strip_names |= {h.lower() for h in sensitive_headers}
+
     for _ in range(MAX_REDIRECTS + 1):
-        async with client.stream(method, current_url, **kwargs) as resp:
+        async with client.stream(current_method, current_url, **req_kwargs) as resp:
             if resp.is_redirect and resp.headers.get("location"):
                 next_url = str(httpx.URL(current_url).join(resp.headers["location"]))
                 blocked = await asyncio.to_thread(_ssrf_guard, next_url)
@@ -185,6 +226,26 @@ async def _stream_capped(
                     raise SSRFBlockedRedirect(
                         f"Redirect ke host internal/privat diblokir (SSRF guard): {blocked}"
                     )
+                if _url_origin(next_url) != _url_origin(current_url):
+                    if isinstance(req_kwargs.get("headers"), dict):
+                        req_kwargs["headers"] = {
+                            k: v
+                            for k, v in req_kwargs["headers"].items()
+                            if k.lower() not in strip_names
+                        }
+                if resp.status_code in (301, 302, 303) and current_method.upper() not in (
+                    "GET",
+                    "HEAD",
+                ):
+                    current_method = "GET"
+                    for body_key in ("json", "content", "data"):
+                        req_kwargs.pop(body_key, None)
+                    if isinstance(req_kwargs.get("headers"), dict):
+                        req_kwargs["headers"] = {
+                            k: v
+                            for k, v in req_kwargs["headers"].items()
+                            if k.lower() not in ("content-length", "content-type")
+                        }
                 current_url = next_url
                 continue
             parts: list[str] = []
@@ -274,8 +335,10 @@ class WebSearchTool(Tool):
                 )
                 resp.raise_for_status()
                 data = resp.json()
-        except httpx.HTTPError as e:
+        except (httpx.HTTPError, ValueError) as e:
             return {"error": f"Pencarian gagal: {e}"}
+        if not isinstance(data, dict):
+            return {"error": "Pencarian gagal: respons upstream bukan JSON object"}
 
         results = [
             {
@@ -335,6 +398,7 @@ class HttpRequestTool(Tool):
         # Konvensi: nilai header berbentuk "vault:NAMA_KEY" akan di-resolve di sini.
         try:
             resolved_headers = {}
+            sensitive_headers: set[str] = set()
             for k, v in headers.items():
                 if isinstance(v, str) and v.startswith("vault:"):
                     key = v[len("vault:") :]
@@ -347,6 +411,7 @@ class HttpRequestTool(Tool):
                             )
                         }
                     resolved_headers[k] = await vault.get(key)
+                    sensitive_headers.add(str(k))
                 else:
                     resolved_headers[k] = v
         except ValueError as e:
@@ -361,7 +426,12 @@ class HttpRequestTool(Tool):
                     else:
                         kwargs["content"] = str(body)
                 status, text, truncated = await _stream_capped(
-                    client, method, url, MAX_BODY, **kwargs
+                    client,
+                    method,
+                    url,
+                    MAX_BODY,
+                    sensitive_headers=sensitive_headers,
+                    **kwargs,
                 )
             return {"status": status, "body": text, "truncated": truncated}
         except SSRFBlockedRedirect as e:
