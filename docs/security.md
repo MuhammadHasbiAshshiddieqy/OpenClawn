@@ -711,3 +711,6 @@ Dievaluasi di **DUA titik** (defense-in-depth, pola sama `_TRUST_MODE_EXEMPT`):
 | `infra/users.py` (`_require_role`) | User non-admin mengubah config sistem | `/settings`, `/skills/import\|apply-merge\|revert-merge\|set-visibility`, `/mcp/*`, `/router`, `/autopilots/delete`, `/admin/users*` |
 | `security/rate_limit.py` | Biaya LLM tak terkendali / DoS sederhana | `/chat/stream`, `/converse/stream` |
 | `DockerSandbox` | Kode berbahaya akses host/network | **Pertahanan utama** |
+| `VaultStore` (`vault_secrets`) | Credential UI disimpan plaintext | Fernet-encrypted at-rest (`/vault/set` fail-loud tanpa `OPENCLAWN_ENCRYPTION_KEY`; nilai tak pernah dikembalikan ke UI) |
+| `CustomHTTPTool` | SSRF, DNS rebinding, eksfiltrasi secret via custom tool | `_ssrf_guard` + `_outbound_client` + `custom_vault_key_allowed` (blokir `OPENCLAWN_*` & API key LLM) + taint guard |
+| `SpawnSubagentTool` | Rekursi tak terbatas / eskalasi privilese subagent | `MAX_SUBAGENT_DEPTH = 2`, `autopilot=True`, `trust_mode=False`, `read_only=True` default (dipaksa untuk parent `security`) |

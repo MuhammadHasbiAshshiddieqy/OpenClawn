@@ -1,0 +1,280 @@
+{% extends "_base.html" %}
+{% block title %}OpenCLAWN · Tools Hub{% endblock %}
+
+{% block topbar_title %}
+    <h1>{{ t('tools.title') }}</h1>
+    <div class="sub">{{ t('tools.subtitle') }}</div>
+{% endblock %}
+
+{% block content %}
+<div class="page page-wide">
+    {% if msg %}
+    <div class="banner banner-safe saved-banner">{{ t('tools.msg_' ~ msg) }}</div>
+    {% endif %}
+    {% if error %}
+    <div class="audit-result is-bad" style="margin-bottom:14px;">{{ error }}</div>
+    {% endif %}
+
+    <div class="tabs-bar" role="tablist">
+        <button type="button" class="tab-btn active" role="tab" data-tab="custom" aria-selected="true">
+            {{ t('tools.tab_custom') }} ({{ custom_tools|length }})
+        </button>
+        <button type="button" class="tab-btn" role="tab" data-tab="builtin" aria-selected="false">
+            {{ t('tools.tab_builtin') }} ({{ builtin_tools|length }})
+        </button>
+    </div>
+
+    <div class="tab-panel" data-tab-panel="custom">
+        <div class="banner banner-safe" style="justify-content:space-between; flex-wrap:wrap;">
+            <span>{{ t('tools.mcp_link_note') }}</span>
+            <a href="/mcp" class="btn-ghost btn-sm">{{ t('tools.open_mcp') }}</a>
+        </div>
+
+        {% if is_admin %}
+        <section class="page-section" id="custom-tool-form-section">
+            <div class="section-head-row">
+                <h2 id="tool-form-heading">{{ t('tools.create_title') }}</h2>
+                <button type="button" id="btn-reset-tool-form" class="btn-ghost btn-sm" hidden>{{ t('common.cancel') }}</button>
+            </div>
+            <div class="card">
+                <form method="post" action="/tools/create" id="custom-tool-form" class="field-stack">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                    <div class="sim-grid">
+                        <div class="field">
+                            <label for="tool-name">{{ t('tools.field_name') }}</label>
+                            <input type="text" id="tool-name" name="name" pattern="[a-z0-9][a-z0-9_-]{1,31}" placeholder="github_repo_info" required>
+                        </div>
+                        <div class="field">
+                            <label for="tool-method">{{ t('tools.field_method') }}</label>
+                            <select id="tool-method" name="method">
+                                <option value="GET">GET</option>
+                                <option value="POST">POST</option>
+                                <option value="PUT">PUT</option>
+                                <option value="PATCH">PATCH</option>
+                                <option value="DELETE">DELETE</option>
+                            </select>
+                        </div>
+                        <div class="field">
+                            <label for="tool-timeout">{{ t('tools.field_timeout') }}</label>
+                            <input type="number" id="tool-timeout" name="timeout_sec" min="3" max="60" value="20">
+                        </div>
+                    </div>
+                    <div class="field">
+                        <label for="tool-url">{{ t('tools.field_url') }}</label>
+                        <input type="url" id="tool-url" name="url_template" placeholder="https://api.github.com/repos/{owner}/{repo}" required>
+                    </div>
+                    <div class="field">
+                        <label for="tool-desc">{{ t('tools.field_desc') }}</label>
+                        <input type="text" id="tool-desc" name="description" maxlength="300" placeholder="Fetch public GitHub repository metadata" required>
+                    </div>
+                    <div class="sim-grid">
+                        <div class="field">
+                            <label for="tool-headers">{{ t('tools.field_headers') }}</label>
+                            <textarea id="tool-headers" name="headers_json" rows="3" class="policy-yaml-box">{"Accept": "application/json"}</textarea>
+                            {% if vault_keys %}
+                            <div class="muted" style="font-size:.74rem;">
+                                Vault keys: {% for vk in vault_keys %}<code>vault:{{ vk.key_name }}</code> {% endfor %}
+                            </div>
+                            {% endif %}
+                        </div>
+                        <div class="field">
+                            <label for="tool-params">{{ t('tools.field_params') }}</label>
+                            <textarea id="tool-params" name="params_schema_json" rows="3" class="policy-yaml-box">{"type":"object","properties":{"owner":{"type":"string"},"repo":{"type":"string"}},"required":["owner","repo"]}</textarea>
+                        </div>
+                    </div>
+                    <div class="field">
+                        <label for="tool-body">{{ t('tools.field_body') }}</label>
+                        <textarea id="tool-body" name="body_template" rows="2" class="policy-yaml-box" placeholder='{"query": "{query}"}'></textarea>
+                    </div>
+                    <div class="sim-grid">
+                        <div class="field">
+                            <label>{{ t('tools.field_roles') }}</label>
+                            <div class="action-group-inline">
+                                {% for r in roles %}
+                                <label class="tool-check">
+                                    <input type="checkbox" name="allowed_roles" value="{{ r }}" {{ 'checked' if r == 'dev' else '' }}>
+                                    <code>{{ r }}</code>
+                                </label>
+                                {% endfor %}
+                            </div>
+                        </div>
+                        <div class="field" style="justify-content:center;">
+                            <label class="inline-check">
+                                <input type="checkbox" id="tool-approval" name="requires_approval" value="1" checked>
+                                <span>{{ t('tools.field_approval') }}</span>
+                            </label>
+                        </div>
+                    </div>
+                    <div class="form-actions">
+                        <button type="submit" id="btn-save-tool" class="btn-primary">{{ t('tools.save_btn') }}</button>
+                    </div>
+                </form>
+            </div>
+        </section>
+        {% endif %}
+
+        <section class="page-section">
+            <h2>{{ t('tools.installed_title') }}</h2>
+            {% if not custom_tools %}
+            <div class="empty-state muted">{{ t('tools.no_custom') }}</div>
+            {% else %}
+            <div class="autopilot-list">
+                {% for ct in custom_tools %}
+                <div class="autopilot-row {{ 'on' if ct.enabled else 'off' }}">
+                    <div class="ap-main">
+                        <div class="ap-head">
+                            <code>{{ ct.registry_name }}</code>
+                            <span class="tag">{{ ct.method }}</span>
+                            <span class="tag {{ 'status-draft' if ct.requires_approval else 'status-active' }}">
+                                {{ t('tools.approval_badge') if ct.requires_approval else t('tools.auto_badge') }}
+                            </span>
+                            {% if ct.uses_vault %}<span class="tag">{{ t('tools.vault_badge') }}</span>{% endif %}
+                            <span class="status-pill {{ 'is-on' if ct.enabled else 'is-off' }}">
+                                {{ t('common.active') if ct.enabled else t('tools.pause_btn') }}
+                            </span>
+                        </div>
+                        <div class="ap-prompt">{{ ct.description }}</div>
+                        <div class="ap-meta muted mono-text">{{ ct.url_template }} · roles: {{ ct.allowed_roles|join(', ') }}</div>
+                        <div class="audit-result" id="tool-test-out-{{ ct.id }}" hidden></div>
+                    </div>
+                    {% if is_admin %}
+                    <div class="ap-actions action-group-inline">
+                        <button type="button" class="btn-ghost btn-sm btn-test-tool" data-tool-id="{{ ct.id }}">{{ t('tools.test_btn') }}</button>
+                        <button type="button" class="btn-ghost btn-sm btn-edit-tool" data-tool='{{ ct|tojson }}'>{{ t('tools.edit_btn') }}</button>
+                        <form method="post" action="/tools/{{ ct.id }}/toggle" class="inline-form">
+                            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                            <input type="hidden" name="enabled" value="{{ '0' if ct.enabled else '1' }}">
+                            <button type="submit" class="btn-ghost btn-sm">{{ t('tools.pause_btn') if ct.enabled else t('tools.enable_btn') }}</button>
+                        </form>
+                        <form method="post" action="/tools/{{ ct.id }}/delete" class="inline-form" data-confirm="{{ t('tools.delete_confirm') }}">
+                            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                            <button type="submit" class="btn-ghost btn-sm danger">{{ t('tools.delete_btn') }}</button>
+                        </form>
+                    </div>
+                    {% endif %}
+                </div>
+                {% endfor %}
+            </div>
+            {% endif %}
+        </section>
+    </div>
+
+    <div class="tab-panel" data-tab-panel="builtin" hidden>
+        <div class="section-head-row" style="margin-bottom:14px;">
+            <h2>{{ t('tools.tab_builtin') }} ({{ builtin_tools|length }})</h2>
+            <input type="text" id="builtin-tool-search" class="bot-search-input" placeholder="{{ t('tools.filter_placeholder') }}">
+        </div>
+        <div class="table-wrap">
+            <table id="builtin-tools-table">
+                <thead>
+                    <tr>
+                        <th>Tool</th>
+                        <th>Group</th>
+                        <th>Gate</th>
+                        <th>Description</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for bt in builtin_tools %}
+                    <tr data-search="{{ (bt.name ~ ' ' ~ bt.group ~ ' ' ~ bt.description)|lower }}">
+                        <td><code>{{ bt.name }}</code></td>
+                        <td><span class="tag">{{ bt.group }}</span></td>
+                        <td>
+                            <span class="tag {{ 'status-draft' if bt.requires_approval else 'status-active' }}">
+                                {{ t('tools.approval_badge') if bt.requires_approval else t('tools.auto_badge') }}
+                            </span>
+                        </td>
+                        <td class="muted">{{ bt.description[:180] }}</td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+    'use strict';
+    const search = document.getElementById('builtin-tool-search');
+    if (search) {
+        search.addEventListener('input', function () {
+            const q = search.value.trim().toLowerCase();
+            document.querySelectorAll('#builtin-tools-table tbody tr').forEach(function (tr) {
+                tr.hidden = !!q && (tr.dataset.search || '').indexOf(q) === -1;
+            });
+        });
+    }
+
+    const form = document.getElementById('custom-tool-form');
+    const heading = document.getElementById('tool-form-heading');
+    const saveBtn = document.getElementById('btn-save-tool');
+    const resetBtn = document.getElementById('btn-reset-tool-form');
+    function resetForm() {
+        if (!form) return;
+        form.action = '/tools/create';
+        form.reset();
+        if (heading) heading.textContent = {{ t('tools.create_title')|tojson }};
+        if (saveBtn) saveBtn.textContent = {{ t('tools.save_btn')|tojson }};
+        if (resetBtn) resetBtn.hidden = true;
+    }
+    if (resetBtn) resetBtn.addEventListener('click', resetForm);
+
+    document.querySelectorAll('.btn-edit-tool').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+            if (!form) return;
+            const ct = JSON.parse(btn.dataset.tool || '{}');
+            form.action = '/tools/' + ct.id + '/update';
+            document.getElementById('tool-name').value = ct.name || '';
+            document.getElementById('tool-method').value = ct.method || 'GET';
+            document.getElementById('tool-timeout').value = ct.timeout_sec || 20;
+            document.getElementById('tool-url').value = ct.url_template || '';
+            document.getElementById('tool-desc').value = ct.description || '';
+            document.getElementById('tool-headers').value = ct.headers_json || '{}';
+            document.getElementById('tool-params').value = ct.params_schema_json || '{"type":"object","properties":{}}';
+            document.getElementById('tool-body').value = ct.body_template || '';
+            document.getElementById('tool-approval').checked = !!ct.requires_approval;
+            const roles = new Set(ct.allowed_roles || []);
+            form.querySelectorAll('input[name="allowed_roles"]').forEach(function (cb) {
+                cb.checked = roles.has(cb.value);
+            });
+            if (heading) heading.textContent = {{ t('tools.edit_title')|tojson }} + ': ' + (ct.name || '');
+            if (saveBtn) saveBtn.textContent = {{ t('tools.update_btn')|tojson }};
+            if (resetBtn) resetBtn.hidden = false;
+            document.getElementById('custom-tool-form-section').scrollIntoView({ behavior: 'smooth' });
+        });
+    });
+
+    document.querySelectorAll('.btn-test-tool').forEach(function (btn) {
+        btn.addEventListener('click', async function () {
+            const id = btn.dataset.toolId;
+            const out = document.getElementById('tool-test-out-' + id);
+            if (!out) return;
+            out.hidden = false;
+            out.className = 'audit-result';
+            out.textContent = 'Running dry-run…';
+            try {
+                const resp = await fetch('/tools/' + encodeURIComponent(id) + '/test', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'X-CSRF-Token': {{ csrf_token|tojson }},
+                    },
+                    body: JSON.stringify({ sample_input: {}, execute: false }),
+                });
+                const data = await resp.json();
+                out.className = 'audit-result ' + (data.ok ? 'is-ok' : 'is-bad');
+                out.textContent = data.ok
+                    ? ('Dry-run OK: ' + data.rendered.method + ' ' + data.rendered.url)
+                    : ('Blocked/Error: ' + (data.error || ('HTTP ' + resp.status)));
+            } catch (err) {
+                out.className = 'audit-result is-bad';
+                out.textContent = err.message;
+            }
+        });
+    });
+})();
+</script>
+{% endblock %}

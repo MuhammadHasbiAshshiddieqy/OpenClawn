@@ -447,6 +447,8 @@ async function runSingle(message) {
                 showStatus('<span class="status-tag think">' + T.statusGen + '</span> ' + T.statusWriting);
             } else if (evType === 'status') {
                 try { handleStatus(JSON.parse(data), wrapEl); } catch (_) {}
+            } else if (evType === 'subagent') {
+                try { handleSubagentEvent(JSON.parse(data), wrapEl); } catch (_) {}
             } else if (evType === 'usage') {
                 try {
                     const u = JSON.parse(data);
@@ -543,6 +545,8 @@ async function runConversation(message, pattern) {
                 scheduleMarkdownRender(currentBody, currentRaw);
             } else if (evType === 'status') {
                 handleStatus(d, currentWrap);
+            } else if (evType === 'subagent') {
+                handleSubagentEvent(d, currentWrap);
             } else if (evType === 'conversation_end') {
                 const map = {
                     stopped:       ['stop',  T.convoStopped],
@@ -1020,13 +1024,84 @@ function toast(msg, kind) {
     }, 2800);
 }
 
-// ── Keyboard shortcuts ───────────────────────────────────────────────────
-document.addEventListener('keydown', function (e) {
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
-        e.preventDefault();
-        textarea.focus();
+// ── Collapsible subagent trace cards ─────────────────────────────────────
+function handleSubagentEvent(ev, wrapEl) {
+    if (!wrapEl) return;
+    const bodyEl = wrapEl.querySelector('.msg-body');
+    const insertBefore = bodyEl || null;
+    if (ev.text === 'start') {
+        const card = document.createElement('details');
+        card.className = 'subagent-card is-running';
+        card.open = true;
+        card.dataset.subLabel = ev.detail || 'subagent';
+        card.innerHTML =
+            '<summary class="subagent-head">' +
+            '<span class="subagent-dot"></span>' +
+            '<strong>' + escapeHtml(ev.detail || 'subagent') + '</strong>' +
+            '<span class="subagent-state">' + escapeHtml(T.subagentRunning || 'Running subagent…') + '</span>' +
+            '</summary>' +
+            '<div class="subagent-body muted"><pre>' + escapeHtml(ev.preview || '') + '</pre></div>';
+        wrapEl.insertBefore(card, insertBefore);
+        smartScroll();
         return;
     }
+    if (ev.text === 'done') {
+        const running = wrapEl.querySelectorAll('.subagent-card.is-running');
+        const targetCard = running.length ? running[running.length - 1] : null;
+        const data = ev.data || {};
+        const items = Array.isArray(data.subagents) ? data.subagents : [];
+        const hasErr = Boolean(data.error) || items.some(function (s) { return s.status !== 'done'; });
+        const stateText = hasErr ? (T.subagentError || 'Failed') : (T.subagentDone || 'Completed');
+        const card = targetCard || document.createElement('details');
+        card.className = 'subagent-card ' + (hasErr ? 'is-error' : 'is-done');
+        card.open = false;
+
+        let metaChips = '';
+        if (items.length) {
+            const totalMs = items.reduce(function (a, s) { return a + (s.latency_ms || 0); }, 0);
+            const totalTools = items.reduce(function (a, s) { return a + (s.tool_calls || 0); }, 0);
+            metaChips =
+                '<span class="subagent-chip">' + items.length + '×</span>' +
+                '<span class="subagent-chip">' + totalTools + ' ' + escapeHtml(T.subagentTools || 'tools') + '</span>' +
+                '<span class="subagent-chip">' + totalMs + 'ms</span>';
+        }
+        card.innerHTML =
+            '<summary class="subagent-head">' +
+            '<span class="subagent-dot"></span>' +
+            '<strong>' + escapeHtml(ev.detail || 'subagent') + '</strong>' +
+            '<span class="subagent-state">' + escapeHtml(stateText) + '</span>' +
+            metaChips +
+            '</summary>' +
+            '<div class="subagent-body"></div>';
+        const body = card.querySelector('.subagent-body');
+        if (items.length) {
+            items.forEach(function (s) {
+                const row = document.createElement('div');
+                row.className = 'subagent-item';
+                const tokens = (s.tokens_in || 0) + (s.tokens_out || 0);
+                row.innerHTML =
+                    '<div class="subagent-item-head">' +
+                    '<span class="role-dot role-' + escapeHtml(s.role || '') + '"></span>' +
+                    '<strong>' + escapeHtml((s.role || '').toUpperCase()) + '</strong>' +
+                    '<span class="muted">' + escapeHtml(s.label || '') + '</span>' +
+                    '<span class="subagent-chip">' + escapeHtml(s.status || '') + '</span>' +
+                    '<span class="subagent-chip">' + escapeHtml(s.model || '—') + '</span>' +
+                    '<span class="subagent-chip">' + tokens + ' tok</span>' +
+                    '<span class="subagent-chip">' + (s.latency_ms || 0) + 'ms</span>' +
+                    '</div>' +
+                    '<div class="subagent-item-summary">' + escapeHtml(s.summary || s.error || '') + '</div>';
+                body.appendChild(row);
+            });
+        } else {
+            body.textContent = data.error || data.summary || '';
+        }
+        if (!targetCard) wrapEl.insertBefore(card, insertBefore);
+        smartScroll();
+    }
+}
+
+// ── Keyboard shortcuts (⌘K owned globally by ui.js Command Palette) ──────
+document.addEventListener('keydown', function (e) {
     if (e.key === 'Escape' && document.activeElement === textarea) {
         textarea.blur();
     }

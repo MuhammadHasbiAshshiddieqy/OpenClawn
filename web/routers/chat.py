@@ -145,6 +145,16 @@ async def chat_stream(request: Request):
                 elif event.type == "guardrail":
                     payload = json.dumps({"text": event.text, "detail": event.detail})
                     yield f"event: guardrail\ndata: {payload}\n\n"
+                elif event.type == "subagent":
+                    payload = json.dumps(
+                        {
+                            "text": event.text,
+                            "detail": event.detail,
+                            "preview": event.preview,
+                            "data": event.usage,
+                        }
+                    )
+                    yield f"event: subagent\ndata: {payload}\n\n"
                 elif event.type == "file_created":
                     yield f"event: file_created\ndata: {json.dumps(event.text)}\n\n"
         except Exception as exc:  # noqa: BLE001 — laporkan ke UI, jangan diam saat macet

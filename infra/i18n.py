@@ -49,12 +49,12 @@ STRINGS: dict[str, dict[str, str]] = {
     # ── Chat (index.html) ────────────────────────────────────────────────────
     "index.hello": {"en": "Hi, I'm", "id": "Halo, saya"},
     "index.intro": {
-        "en": "A nimble yet sharp AI agent — with 40 tools to explore code, "
-        "inspect git, search the web, write documents (docx/pdf), and execute "
-        "tasks safely.",
-        "id": "Agent AI yang lincah sekaligus tajam — punya 40 tool untuk "
+        "en": "A nimble yet sharp AI agent — with 41 tools to explore code, "
+        "inspect git, search the web, write documents (docx/pdf), spawn subagents, "
+        "and execute tasks safely.",
+        "id": "Agent AI yang lincah sekaligus tajam — punya 41 tool untuk "
         "menjelajah kode, inspeksi git, mencari di web, menulis dokumen "
-        "(docx/pdf), dan mengeksekusi tugas dengan aman.",
+        "(docx/pdf), menjalankan subagent, dan mengeksekusi tugas dengan aman.",
     },
     "index.suggest_explore": {"en": "Explore folder", "id": "Jelajahi folder"},
     "index.suggest_search": {"en": "Search code", "id": "Cari di kode"},
@@ -1035,6 +1035,236 @@ STRINGS: dict[str, dict[str, str]] = {
     "bots.search_placeholder": {
         "en": "Filter bots by name, slug, or description…",
         "id": "Cari bot berdasarkan nama, slug, atau deskripsi…",
+    },
+    # ── Navigation & Command Palette (⌘K) ────────────────────────────────────
+    "nav.tools": {"en": "Tools", "id": "Tools"},
+    "cmd.trigger": {"en": "Search…", "id": "Cari…"},
+    "cmd.placeholder": {
+        "en": "Type a command, page, role, or action…",
+        "id": "Ketik perintah, halaman, peran, atau aksi…",
+    },
+    "cmd.empty": {"en": "No matching commands.", "id": "Tidak ada perintah yang cocok."},
+    "cmd.group_pages": {"en": "Pages", "id": "Halaman"},
+    "cmd.group_roles": {"en": "Agents & Bots", "id": "Agent & Bot"},
+    "cmd.group_actions": {"en": "Quick Actions", "id": "Aksi Cepat"},
+    "cmd.act_theme": {"en": "Toggle Dark / Light theme", "id": "Ganti tema Gelap / Terang"},
+    "cmd.act_new_bot": {"en": "Create a new Bot", "id": "Buat Bot baru"},
+    "cmd.act_new_tool": {"en": "Create a Custom HTTP Tool", "id": "Buat Custom HTTP Tool"},
+    "cmd.act_new_skill": {"en": "Create a new Skill", "id": "Buat Skill baru"},
+    "cmd.act_vault": {"en": "Open Vault & Secrets", "id": "Buka Vault & Secrets"},
+    "cmd.act_policy": {"en": "Simulate Tool Policy", "id": "Simulasi Kebijakan Tool"},
+    "cmd.confirm_cancel": {"en": "Cancel", "id": "Batal"},
+    "cmd.confirm_ok": {"en": "Confirm", "id": "Konfirmasi"},
+    # ── Subagent trace card in chat ──────────────────────────────────────────
+    "index.subagent_running": {"en": "Running subagent…", "id": "Menjalankan subagent…"},
+    "index.subagent_done": {"en": "Completed", "id": "Selesai"},
+    "index.subagent_error": {"en": "Failed", "id": "Gagal"},
+    "index.subagent_tools": {"en": "tools", "id": "tool"},
+    # ── Tools Hub (/tools) ───────────────────────────────────────────────────
+    "tools.title": {"en": "Tools Hub", "id": "Pusat Tools"},
+    "tools.subtitle": {
+        "en": "Create SSRF-guarded custom HTTP tools and inspect the 41 built-in tools.",
+        "id": "Buat custom HTTP tool aman (anti-SSRF) dan tinjau 41 tool bawaan.",
+    },
+    "tools.tab_custom": {"en": "Custom HTTP Tools", "id": "Custom HTTP Tools"},
+    "tools.tab_builtin": {"en": "Built-in Catalog", "id": "Katalog Bawaan"},
+    "tools.mcp_link_note": {
+        "en": "Need external stdio or remote MCP tool servers?",
+        "id": "Butuh server MCP stdio atau remote eksternal?",
+    },
+    "tools.open_mcp": {"en": "Open MCP Registry", "id": "Buka MCP Registry"},
+    "tools.create_title": {"en": "Create Custom HTTP Tool", "id": "Buat Custom HTTP Tool"},
+    "tools.edit_title": {"en": "Edit Custom HTTP Tool", "id": "Edit Custom HTTP Tool"},
+    "tools.field_name": {"en": "Slug name", "id": "Nama slug"},
+    "tools.field_method": {"en": "HTTP method", "id": "Method HTTP"},
+    "tools.field_timeout": {"en": "Timeout (sec)", "id": "Timeout (detik)"},
+    "tools.field_url": {"en": "URL template", "id": "Template URL"},
+    "tools.field_desc": {"en": "Description (shown to LLM)", "id": "Deskripsi (tampil ke LLM)"},
+    "tools.field_headers": {
+        "en": "Headers JSON (use vault:KEY for secrets)",
+        "id": "Headers JSON (pakai vault:KEY untuk rahasia)",
+    },
+    "tools.field_params": {"en": "Input JSON Schema", "id": "JSON Schema Input"},
+    "tools.field_body": {
+        "en": "Body template (POST/PUT/PATCH, supports {param})",
+        "id": "Template body (POST/PUT/PATCH, dukung {param})",
+    },
+    "tools.field_roles": {"en": "Allowed roles", "id": "Role diizinkan"},
+    "tools.field_approval": {
+        "en": "Require human approval (HITL)",
+        "id": "Wajib persetujuan manusia (HITL)",
+    },
+    "tools.save_btn": {"en": "Save tool", "id": "Simpan tool"},
+    "tools.update_btn": {"en": "Update tool", "id": "Perbarui tool"},
+    "tools.installed_title": {"en": "Registered Custom Tools", "id": "Custom Tool Terdaftar"},
+    "tools.no_custom": {
+        "en": "No custom HTTP tools yet. Create one above to extend all agents without code.",
+        "id": "Belum ada custom HTTP tool. Buat di atas untuk menambah kemampuan agent tanpa kode.",
+    },
+    "tools.test_btn": {"en": "Dry-run test", "id": "Uji dry-run"},
+    "tools.edit_btn": {"en": "Edit", "id": "Edit"},
+    "tools.pause_btn": {"en": "Pause", "id": "Jeda"},
+    "tools.enable_btn": {"en": "Enable", "id": "Aktifkan"},
+    "tools.delete_btn": {"en": "Delete", "id": "Hapus"},
+    "tools.delete_confirm": {
+        "en": "Delete this custom HTTP tool?",
+        "id": "Hapus custom HTTP tool ini?",
+    },
+    "tools.approval_badge": {"en": "HITL", "id": "HITL"},
+    "tools.auto_badge": {"en": "Auto", "id": "Otomatis"},
+    "tools.vault_badge": {"en": "Vault", "id": "Vault"},
+    "tools.filter_placeholder": {
+        "en": "Search built-in tools by name or description…",
+        "id": "Cari tool bawaan berdasarkan nama atau deskripsi…",
+    },
+    "tools.msg_created": {
+        "en": "Custom tool created and registered.",
+        "id": "Custom tool dibuat dan terdaftar.",
+    },
+    "tools.msg_updated": {"en": "Custom tool updated.", "id": "Custom tool diperbarui."},
+    "tools.msg_toggled": {
+        "en": "Custom tool status updated.",
+        "id": "Status custom tool diperbarui.",
+    },
+    "tools.msg_deleted": {"en": "Custom tool deleted.", "id": "Custom tool dihapus."},
+    # ── Skill CRUD (/skills) ─────────────────────────────────────────────────
+    "skills.crud_title": {"en": "Create or Edit Skill", "id": "Buat atau Edit Skill"},
+    "skills.crud_edit_title": {"en": "Edit Skill", "id": "Edit Skill"},
+    "skills.crud_name": {"en": "Skill name", "id": "Nama skill"},
+    "skills.crud_trigger": {
+        "en": "Trigger keywords (optional)",
+        "id": "Kata kunci pemicu (opsional)",
+    },
+    "skills.crud_status": {"en": "Status", "id": "Status"},
+    "skills.crud_visibility": {"en": "Visibility", "id": "Visibilitas"},
+    "skills.crud_content": {
+        "en": "Skill instructions (Markdown)",
+        "id": "Instruksi skill (Markdown)",
+    },
+    "skills.crud_create_btn": {"en": "Save skill", "id": "Simpan skill"},
+    "skills.crud_update_btn": {"en": "Update skill", "id": "Perbarui skill"},
+    "skills.crud_cancel_btn": {"en": "Cancel edit", "id": "Batal edit"},
+    "skills.crud_promote_btn": {"en": "Activate", "id": "Aktifkan"},
+    "skills.crud_archive_btn": {"en": "Archive", "id": "Arsipkan"},
+    "skills.crud_delete_btn": {"en": "Delete", "id": "Hapus"},
+    "skills.crud_delete_confirm": {
+        "en": "Delete this skill permanently?",
+        "id": "Hapus skill ini permanen?",
+    },
+    "skills.msg_created": {
+        "en": "Skill created (security scan passed).",
+        "id": "Skill berhasil dibuat (lolos scan keamanan).",
+    },
+    "skills.msg_updated": {
+        "en": "Skill updated (version bumped).",
+        "id": "Skill diperbarui (versi naik).",
+    },
+    "skills.msg_status": {"en": "Skill status updated.", "id": "Status skill diperbarui."},
+    "skills.msg_deleted": {"en": "Skill deleted.", "id": "Skill dihapus."},
+    "skills.col_actions": {"en": "Actions", "id": "Aksi"},
+    # ── Settings tabs, Guardrails, Budget & Vault (/settings) ────────────────
+    "settings.tab_general": {"en": "General", "id": "Umum"},
+    "settings.tab_guardrails": {"en": "Guardrails & Budget", "id": "Guardrails & Budget"},
+    "settings.tab_vault": {"en": "Vault & Secrets", "id": "Vault & Secrets"},
+    "guardrails.title": {"en": "NeMo-style Guardrails", "id": "Guardrails (NeMo-style)"},
+    "guardrails.subtitle": {
+        "en": "Toggle input/output safety rails live without restarting the server.",
+        "id": "Atur rail keamanan input/output secara langsung tanpa restart server.",
+    },
+    "guardrails.save_btn": {"en": "Save guardrails", "id": "Simpan guardrails"},
+    "guardrails.reset_btn": {"en": "Enable all (default)", "id": "Aktifkan semua (default)"},
+    "guardrails.msg_saved": {
+        "en": "Guardrails settings saved.",
+        "id": "Pengaturan guardrails tersimpan.",
+    },
+    "guardrails.msg_reset": {
+        "en": "All guardrails re-enabled.",
+        "id": "Semua guardrails diaktifkan ulang.",
+    },
+    "budget.title": {"en": "Daily Cost Budget Guard", "id": "Penjaga Budget Biaya Harian"},
+    "budget.subtitle": {
+        "en": "Warn early or auto-downgrade to local Ollama when estimated daily spend hits limit.",
+        "id": "Beri peringatan dini atau turun otomatis ke Ollama lokal saat estimasi biaya harian tercapai.",
+    },
+    "budget.spend_today": {"en": "Estimated spend today", "id": "Estimasi biaya hari ini"},
+    "budget.limit_label": {
+        "en": "Daily limit (USD, blank = unlimited)",
+        "id": "Batas harian (USD, kosong = tak terbatas)",
+    },
+    "budget.warn_label": {"en": "Soft warning threshold (%)", "id": "Ambang peringatan dini (%)"},
+    "budget.hard_stop_label": {
+        "en": "Auto-downgrade cloud calls to local Ollama at 100%",
+        "id": "Turun otomatis ke Ollama lokal saat mencapai 100%",
+    },
+    "budget.save_btn": {"en": "Save budget", "id": "Simpan budget"},
+    "budget.msg_saved": {"en": "Budget guardrail saved.", "id": "Budget guardrail tersimpan."},
+    "budget.msg_reset": {
+        "en": "Budget reset to env defaults.",
+        "id": "Budget dikembalikan ke default env.",
+    },
+    "vault.title": {"en": "Encrypted Vault & API Keys", "id": "Vault Terenkripsi & API Key"},
+    "vault.subtitle": {
+        "en": "Secrets are Fernet-encrypted at rest and never returned to the UI or LLM prompts.",
+        "id": "Rahasia dienkripsi Fernet saat disimpan dan tidak pernah dikembalikan ke UI atau prompt LLM.",
+    },
+    "vault.enc_missing": {
+        "en": "OPENCLAWN_ENCRYPTION_KEY is not set in .env. Set it before saving secrets to the database vault.",
+        "id": "OPENCLAWN_ENCRYPTION_KEY belum diset di .env. Atur terlebih dahulu sebelum menyimpan secret ke vault DB.",
+    },
+    "vault.enc_ready": {
+        "en": "Encryption-at-rest active (Fernet / SHA-256 derived key).",
+        "id": "Enkripsi at-rest aktif (Fernet / key turunan SHA-256).",
+    },
+    "vault.key_label": {"en": "Secret key name", "id": "Nama key secret"},
+    "vault.value_label": {"en": "Secret value", "id": "Nilai secret"},
+    "vault.desc_label": {"en": "Description (optional)", "id": "Deskripsi (opsional)"},
+    "vault.save_btn": {"en": "Encrypt & save secret", "id": "Enkripsi & simpan secret"},
+    "vault.delete_confirm": {
+        "en": "Remove this secret from the vault?",
+        "id": "Hapus secret ini dari vault?",
+    },
+    "vault.provider_title": {"en": "Provider API Key Status", "id": "Status API Key Provider"},
+    "vault.stored_title": {"en": "Stored Vault Secrets", "id": "Daftar Secret Tersimpan"},
+    "vault.no_secrets": {
+        "en": "No secrets stored in database vault yet.",
+        "id": "Belum ada secret di vault database.",
+    },
+    "vault.msg_saved": {
+        "en": "Secret encrypted and stored.",
+        "id": "Secret dienkripsi dan disimpan.",
+    },
+    "vault.msg_deleted": {"en": "Secret removed from vault.", "id": "Secret dihapus dari vault."},
+    "vault.configured": {"en": "Configured", "id": "Tersedia"},
+    "vault.missing": {"en": "Missing", "id": "Belum ada"},
+    # ── Model Registry (/router) ─────────────────────────────────────────────
+    "models.title": {"en": "Model & Provider Registry", "id": "Registri Model & Provider"},
+    "models.subtitle": {
+        "en": "Sync pulled Ollama models or register OpenAI-compatible endpoints (LM Studio, vLLM, Groq, OpenRouter).",
+        "id": "Sinkronkan model Ollama lokal atau daftarkan endpoint OpenAI-compatible (LM Studio, vLLM, Groq, OpenRouter).",
+    },
+    "models.sync_ollama_btn": {"en": "Sync Ollama models", "id": "Sinkronkan model Ollama"},
+    "models.field_provider": {"en": "Provider", "id": "Provider"},
+    "models.field_model": {"en": "Model ID", "id": "ID Model"},
+    "models.field_label": {"en": "Display label", "id": "Label tampilan"},
+    "models.field_base_url": {
+        "en": "Base URL (required for openai_compat)",
+        "id": "Base URL (wajib untuk openai_compat)",
+    },
+    "models.field_api_key_vault": {
+        "en": "Vault key name (optional, e.g. OPENAI_API_KEY)",
+        "id": "Nama key Vault (opsional, mis. OPENAI_API_KEY)",
+    },
+    "models.add_btn": {"en": "Register model", "id": "Daftarkan model"},
+    "models.no_custom": {
+        "en": "No custom models registered yet.",
+        "id": "Belum ada model kustom terdaftar.",
+    },
+    "models.delete_confirm": {"en": "Remove this custom model?", "id": "Hapus model kustom ini?"},
+    "models.msg_added": {"en": "Custom model registered.", "id": "Model kustom terdaftar."},
+    "models.msg_deleted": {"en": "Custom model removed.", "id": "Model kustom dihapus."},
+    "models.msg_synced": {
+        "en": "Ollama models synced.",
+        "id": "Model Ollama berhasil disinkronkan.",
     },
 }
 

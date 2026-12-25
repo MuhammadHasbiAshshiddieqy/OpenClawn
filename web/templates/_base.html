@@ -40,6 +40,12 @@
             </div>
             <div class="topbar-right">
                 {% block topbar_actions %}{% endblock %}
+                <button type="button" class="cmd-trigger-btn" id="cmd-trigger-btn"
+                        title="{{ t('cmd.trigger') }} (⌘K)" aria-label="{{ t('cmd.trigger') }}">
+                    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5l3 3"/></svg>
+                    <span class="cmd-trigger-label">{{ t('cmd.trigger') }}</span>
+                    <kbd>⌘K</kbd>
+                </button>
                 <button type="button" class="theme-toggle-btn" id="theme-toggle-btn"
                         title="{{ t('nav.theme_toggle') }}" aria-label="{{ t('nav.theme_toggle') }}">
                     <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
@@ -54,6 +60,44 @@
     </main>
 </div>
 
+<div class="cmd-overlay" id="cmd-palette" hidden role="dialog" aria-modal="true" aria-label="Command palette">
+    <div class="cmd-box">
+        <div class="cmd-input-row">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5l3 3"/></svg>
+            <input type="text" id="cmd-input" placeholder="{{ t('cmd.placeholder') }}" autocomplete="off">
+            <kbd>Esc</kbd>
+        </div>
+        <div class="cmd-list" id="cmd-list" role="listbox"></div>
+        <div class="cmd-empty muted" id="cmd-empty" hidden>{{ t('cmd.empty') }}</div>
+    </div>
+</div>
+
+<div class="confirm-overlay" id="confirm-modal" hidden role="dialog" aria-modal="true" aria-labelledby="confirm-modal-msg">
+    <div class="confirm-box">
+        <p id="confirm-modal-msg"></p>
+        <div class="confirm-actions">
+            <button type="button" class="btn-ghost btn-sm" id="confirm-modal-cancel">{{ t('cmd.confirm_cancel') }}</button>
+            <button type="button" class="btn-primary btn-sm" id="confirm-modal-ok">{{ t('cmd.confirm_ok') }}</button>
+        </div>
+    </div>
+</div>
+
+<script>
+    window.OPENCLAWN_CMD = {
+        roles: {{ (cmd_roles or [])|tojson }},
+        labels: {
+            pages: {{ t('cmd.group_pages')|tojson }},
+            roles: {{ t('cmd.group_roles')|tojson }},
+            actions: {{ t('cmd.group_actions')|tojson }},
+            actTheme: {{ t('cmd.act_theme')|tojson }},
+            actNewBot: {{ t('cmd.act_new_bot')|tojson }},
+            actNewTool: {{ t('cmd.act_new_tool')|tojson }},
+            actNewSkill: {{ t('cmd.act_new_skill')|tojson }},
+            actVault: {{ t('cmd.act_vault')|tojson }},
+            actPolicy: {{ t('cmd.act_policy')|tojson }},
+        }
+    };
+</script>
 <script src="/static/ui.js?v={{ asset_v or '1' }}"></script>
 {% block scripts %}{% endblock %}
 </body>

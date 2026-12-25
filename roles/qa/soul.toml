@@ -47,7 +47,7 @@ mistake — they asked for a spreadsheet/PDF, not a text file describing one.
 """
 
 [tools]
-allowed = ["glob", "grep", "list_dir", "dir_tree", "file_info", "set_workdir", "file_read", "read_many", "file_write", "pdf_read", "doc_read", "doc_write", "pdf_write", "git_status", "git_diff", "git_log", "shell_run", "code_run", "build_sandbox_image", "sandbox_persist_enable", "db_query", "csv_query", "memory_search", "memory_write", "json_query", "calc", "diff_text", "datetime_now", "ask_user", "todo_write", "task_graph_submit", "report_blocker", "mcp__connector__*"]
+allowed = ["glob", "grep", "list_dir", "dir_tree", "file_info", "set_workdir", "file_read", "read_many", "file_write", "pdf_read", "doc_read", "doc_write", "pdf_write", "git_status", "git_diff", "git_log", "shell_run", "code_run", "build_sandbox_image", "sandbox_persist_enable", "db_query", "csv_query", "memory_search", "memory_write", "json_query", "calc", "diff_text", "datetime_now", "ask_user", "todo_write", "task_graph_submit", "spawn_subagent", "report_blocker", "mcp__connector__*"]
 
 [routing]
 prefer_local = false

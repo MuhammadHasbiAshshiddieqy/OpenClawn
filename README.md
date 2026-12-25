@@ -14,7 +14,7 @@
     <img src="https://img.shields.io/badge/python-3.12+-blue" alt="Python 3.12+">
     <img src="https://img.shields.io/badge/license-MIT-green" alt="MIT License">
     <img src="https://img.shields.io/badge/LLM-Ollama%20%2B%20Gemini%20%2B%20Claude-purple" alt="Hybrid LLM">
-    <img src="https://img.shields.io/badge/tools-40-orange" alt="40 Tools">
+    <img src="https://img.shields.io/badge/tools-41%20%2B%20custom%20%2B%20MCP-orange" alt="41+ Tools">
     <img src="https://img.shields.io/badge/tests-1340%2B%20passing-brightgreen" alt="Tests">
   </p>
 </div>
@@ -375,7 +375,7 @@ flowchart TD
 
 ### Tools & Security
 
-All 40 tools are **workspace-bounded** — every file path is resolved with `Path.resolve()`
+All 41 built-in tools are **workspace-bounded** — every file path is resolved with `Path.resolve()`
 and rejected if it escapes the workspace root (defeats `../` and symlink escape). Tools that
 mutate state or run code require explicit approval.
 
@@ -574,9 +574,9 @@ openclawn/
 ├── memory/         # layers (L1–L4) · skill_decay · curator (merge) · skill_feedback
 │                   # user_model · search (FTS5)
 ├── roles/          # pm/qa/dev/data/security soul.toml · contracts (Pydantic) · registry
-├── tools/          # 40 tools: file_ops (incl. file_delete · file_move · file_info) · read_many · search · shell (incl. dir_tree) · code · sandbox_image · web · git
-│                   # document (pdf_read · doc_read · doc_write · pdf_write) · data (db_query · csv_query · memory_search · memory_write · json_query)
-│                   # utility (calc · diff_text · datetime_now) · todo · report_blocker · mcp_tool (external MCP servers)
+├── tools/          # 41 built-in tools (+ custom HTTP tools via /tools & external MCP via /mcp):
+│                   # file_ops · read_many · search · shell · code · sandbox_image · web · git · subagent (spawn_subagent)
+│                   # document · data · utility · custom_tool · todo · report_blocker · mcp_tool
 ├── security/       # vault (+ encryption-at-rest) · shield (NFKD)
 │                   # guardrails (NeMo-style rails) · approval (HITL, per-user)
 │                   # policy_engine · auth · oidc · rate_limit · question · skill_scanner
@@ -599,6 +599,7 @@ feature history.
 /metrics           routing calibration · tool telemetry (+ /metrics/prometheus)
 /conversations     multi-agent transcripts
 /router · /settings  tier→model map · model override (admin-only when auth is active)
+/tools             Tools Hub (custom HTTP tool builder + dry-run SSRF tester + 41 built-in catalog)
 /mcp               external MCP server registry (admin-only)
 /admin/users       RBAC role management (admin-only)
 /evidence/{id} · /feedback/{id}   audit evidence lookup · human feedback rating
@@ -627,7 +628,7 @@ Detailed reference for every module, class, and function:
 | `memory/` | [docs/memory.md](docs/memory.md) — L1–L4 layers, skill decay, curator (merge), skill feedback (promote/refine), user model, FTS5 search |
 | `roles/` | [docs/roles.md](docs/roles.md) — contracts, role registry, soul.toml format |
 | `security/` | [docs/security.md](docs/security.md) — vault (+ encryption-at-rest), shield, guardrails (NeMo-style rails), approval gate HITL (per-user), policy engine, auth, OIDC, rate limiting, skill scanner |
-| `tools/` | [docs/tools.md](docs/tools.md) — 40 tools, permission matrix, Docker sandbox |
+| `tools/` | [docs/tools.md](docs/tools.md) — 41 built-in tools, `spawn_subagent`, custom HTTP tools, permission matrix, Docker sandbox |
 | `web/` | [docs/web.md](docs/web.md) — FastAPI endpoints, SSE streaming |
 | Database | [docs/database.md](docs/database.md) — full schema + example queries |
 | Tests | [docs/tests.md](docs/tests.md) — test index + patterns |

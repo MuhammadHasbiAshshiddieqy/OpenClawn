@@ -31,6 +31,9 @@ _KEY_PROVIDER = "model_override_provider"
 _KEY_MODEL = "model_override_model"
 _KEY_COMPACTION = "compaction_mode"
 _KEY_UI_LOCALE = "ui_locale"
+_KEY_BUDGET_DAILY = "budget_daily_usd"
+_KEY_BUDGET_WARN = "budget_soft_warn_pct"
+_KEY_BUDGET_HARD = "budget_hard_stop"
 
 # Mode compaction yang valid (lihat core/compactor.py). off = truncation lama (aman).
 COMPACTION_MODES = ("off", "local", "cloud")
@@ -112,3 +115,60 @@ class SettingsStore:
         if locale not in LOCALES:
             locale = None  # set() menghapus baris → get_ui_locale pakai DEFAULT_LOCALE
         await self.set(_KEY_UI_LOCALE, locale)
+
+    async def get_budget_config(self, fallback_config=None) -> dict:
+        """Ambil konfigurasi budget harian runtime (override `app_settings` > `AppConfig`)."""
+        raw_daily = await self.get(_KEY_BUDGET_DAILY)
+        raw_warn = await self.get(_KEY_BUDGET_WARN)
+        raw_hard = await self.get(_KEY_BUDGET_HARD)
+
+        daily_usd = getattr(fallback_config, "daily_budget_usd", None)
+        if raw_daily is not None:
+            if raw_daily.strip() == "":
+                daily_usd = None
+            else:
+                try:
+                    val = float(raw_daily)
+                    daily_usd = val if val > 0 else None
+                except ValueError:
+                    pass
+
+        warn_pct = float(getattr(fallback_config, "budget_soft_warn_pct", 0.8))
+        if raw_warn is not None and raw_warn.strip() != "":
+            try:
+                pct = float(raw_warn)
+                if 0.05 <= pct <= 1.0:
+                    warn_pct = pct
+            except ValueError:
+                pass
+
+        hard_stop = bool(getattr(fallback_config, "budget_hard_stop", False))
+        if raw_hard is not None and raw_hard.strip() != "":
+            hard_stop = raw_hard.strip().lower() in ("1", "true", "on", "yes")
+
+        return {
+            "daily_budget_usd": daily_usd,
+            "budget_soft_warn_pct": warn_pct,
+            "budget_hard_stop": hard_stop,
+            "overridden": any(x is not None for x in (raw_daily, raw_warn, raw_hard)),
+        }
+
+    async def set_budget_config(
+        self,
+        daily_budget_usd: float | None,
+        soft_warn_pct: float,
+        hard_stop: bool,
+    ) -> None:
+        if daily_budget_usd is not None and daily_budget_usd <= 0:
+            daily_budget_usd = None
+        clamped_warn = max(0.05, min(1.0, float(soft_warn_pct)))
+        await self.set(
+            _KEY_BUDGET_DAILY, "" if daily_budget_usd is None else f"{daily_budget_usd:.4f}"
+        )
+        await self.set(_KEY_BUDGET_WARN, f"{clamped_warn:.2f}")
+        await self.set(_KEY_BUDGET_HARD, "1" if hard_stop else "0")
+
+    async def reset_budget_config(self) -> None:
+        await self.set(_KEY_BUDGET_DAILY, None)
+        await self.set(_KEY_BUDGET_WARN, None)
+        await self.set(_KEY_BUDGET_HARD, None)

@@ -71,7 +71,7 @@
                         <input type="hidden" name="enabled" value="{{ '0' if s.enabled else '1' }}">
                         <button type="submit" class="btn-ghost btn-sm">{{ t('mcp.pause') if s.enabled else t('mcp.activate') }}</button>
                     </form>
-                    <form method="post" action="/mcp/delete" class="inline-form" onsubmit="return confirm('{{ t('mcp.confirm_delete') }}')">
+                    <form method="post" action="/mcp/delete" class="inline-form" data-confirm="{{ t('mcp.confirm_delete') }}">
                         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                         <input type="hidden" name="server_id" value="{{ s.id }}">
                         <button type="submit" class="btn-ghost btn-sm danger">{{ t('mcp.delete') }}</button>

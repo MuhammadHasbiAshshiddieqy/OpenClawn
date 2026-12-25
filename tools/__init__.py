@@ -22,6 +22,7 @@ from tools.data import CsvQueryTool, DbQueryTool, JsonQueryTool, MemorySearchToo
 from tools.git import GitDiffTool, GitLogTool, GitStatusTool
 from tools.todo import TodoWriteTool
 from tools.task_graph_submit import TaskGraphSubmitTool
+from tools.subagent import SpawnSubagentTool
 from tools.blocker import ReportBlockerTool
 from tools.workspace_tool import SetWorkdirTool
 from tools.utility import CalcTool, DatetimeNowTool, DiffTextTool
@@ -73,5 +74,6 @@ TOOL_REGISTRY: dict[str, Tool] = {
     "ask_user": AskUserTool(),
     "todo_write": TodoWriteTool(),
     "task_graph_submit": TaskGraphSubmitTool(),
+    "spawn_subagent": SpawnSubagentTool(),
     "report_blocker": ReportBlockerTool(),
 }

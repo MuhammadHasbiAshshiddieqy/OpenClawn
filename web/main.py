@@ -28,6 +28,7 @@ from core.conversation import (  # noqa: F401 — ConversationOrchestrator diaks
     ConversationOrchestrator,
 )
 from core.llm_client import check_ollama_reachable, close_shared_http_client
+from core.custom_tool_registry import CustomToolRegistry
 from core.mcp_registry import MCPRegistry
 from core.sandbox_reaper import SandboxReaper
 from infra.config import CONFIG
@@ -49,7 +50,19 @@ from security.auth import (
 )
 from security.question import QuestionGate
 from security.rate_limit import RateLimiter
-from web.routers import a2a, approvals, auth, bots, chat, metrics, ops, skills, studio, tasks
+from web.routers import (
+    a2a,
+    approvals,
+    auth,
+    bots,
+    chat,
+    metrics,
+    ops,
+    skills,
+    studio,
+    tasks,
+    tools_ui,
+)
 
 CSRF_COOKIE = "openclawn_csrf"
 _CSRF_EXEMPT_PATHS = {
@@ -205,6 +218,11 @@ async def _ui_ctx(page: str = "", request: Request | None = None) -> dict:
     csrf = request.cookies.get(CSRF_COOKIE, "") if request else ""
     user = getattr(request.state, "user", None) if request else None
     is_admin = (not CONFIG.auth_active) or (user is not None and user.access_role == "admin")
+    meta = roles_metadata()
+    cmd_roles = [
+        {"slug": r, "name": meta.get(r, [r.upper(), ""])[0], "desc": meta.get(r, ["", ""])[1]}
+        for r in available_roles()
+    ]
     return {
         "t": translator(locale),
         "locale": locale,
@@ -214,6 +232,7 @@ async def _ui_ctx(page: str = "", request: Request | None = None) -> dict:
         "is_admin": is_admin,
         "connector_url": CONFIG.connector_url,
         "asset_v": _build_css_bundle()[0].strip('"'),
+        "cmd_roles": cmd_roles,
     }
 
 
@@ -271,6 +290,10 @@ async def lifespan(app: FastAPI):
             log.info("mcp_loaded", **mcp_summary)
     except Exception as e:  # noqa: BLE001 — MCP gagal jangan jatuhkan startup
         log.warning("mcp_load_failed", error=str(e))
+    try:
+        await CustomToolRegistry(db).load_all()
+    except Exception as e:  # noqa: BLE001 — custom tools gagal jangan jatuhkan startup
+        log.warning("custom_tools_load_failed", error=str(e))
     autopilot_scheduler.start()
     sandbox_reaper.start()
     yield
@@ -652,4 +675,5 @@ app.include_router(tasks.router)
 app.include_router(ops.router)
 app.include_router(studio.router)
 app.include_router(bots.router)
+app.include_router(tools_ui.router)
 app.include_router(a2a.router)

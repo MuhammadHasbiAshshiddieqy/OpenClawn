@@ -988,5 +988,8 @@ Buka:
 - `http://localhost:8000/metrics` — routing calibration dashboard (+ apply/revert kalibrasi)
 - `http://localhost:8000/skills` — skill decay + kristalisasi dashboard
 - `http://localhost:8000/conversations` — arsip percakapan multi-agent
-- `http://localhost:8000/router` — editor peta tier→model
-- `http://localhost:8000/settings` — override model
+- `http://localhost:8000/router` — editor peta tier→model + Model & Provider Registry (`/models/add`, `/models/delete`, `/models/sync-ollama`)
+- `http://localhost:8000/settings` — 3 tab: General, Guardrails & Budget (`/settings/guardrails`, `/settings/budget`), Encrypted Vault & Secrets (`/vault/set`, `/vault/delete`)
+- `http://localhost:8000/tools` — Tools Hub (Custom HTTP Tool builder + dry-run SSRF test + katalog 41 built-in tools)
+- `http://localhost:8000/skills` — skill decay + kristalisasi + CRUD skill satuan (`/skills/create`, `/skills/{id}/update|status|delete`)
+- **Global Command Palette (`⌘K` / `Ctrl+K`)** & custom confirm modal (`data-confirm`) di semua halaman via `_base.html` + `ui.js`.

@@ -60,6 +60,7 @@ def test_registry_has_all_40_tools():
         "ask_user",
         "todo_write",
         "task_graph_submit",
+        "spawn_subagent",
         "report_blocker",
     }
     assert set(TOOL_REGISTRY.keys()) == expected

@@ -9,19 +9,31 @@ import yaml
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
 
+from urllib.parse import quote
+
 from core.agent_identity import agent_identity, config_hash
 from core.audit import RoutingAuditor
+from core.budget import CostBudgetGuard
+from core.guardrails_config import GuardrailConfigStore
 from core.router import Complexity, SmartRouter
 from core.router_config import RouterConfigStore
 from infra.i18n import LOCALES
 from infra.logging import log
 from infra.manifest import ManifestError, _replace_policy_sections, generate_policy_toml_block
-from infra.settings import KNOWN_MODELS, SettingsStore
+from infra.model_registry import ModelRegistry, SUPPORTED_PROVIDERS
+from infra.settings import SettingsStore
 from infra.users import UserStore
 from roles.contracts import CONTRACT_REGISTRY
+from security.guardrails import BUILTIN_RAILS
 from security.policy_engine import evaluate_tool_policy
+from security.vault import VaultStore, is_encryption_configured
 from tools import TOOL_REGISTRY
 from web.runtime import get_main
+
+
+def _builtin_tool_names() -> list[str]:
+    return sorted(k for k in TOOL_REGISTRY if not k.startswith(("mcp__", "custom__")))
+
 
 router = APIRouter()
 
@@ -49,9 +61,10 @@ def _load_all_roles_studio(m) -> list[dict]:
                         "description": fmeta.get("description") or "",
                     }
                 )
+        builtin_set = set(_builtin_tool_names())
         allowed = sorted(soul.get("tools", {}).get("allowed", []))
-        builtin_tools_count = sum(1 for t in allowed if t in TOOL_REGISTRY)
-        mcp_patterns = [t for t in allowed if t not in TOOL_REGISTRY]
+        builtin_tools_count = sum(1 for t in allowed if t in builtin_set)
+        mcp_patterns = [t for t in allowed if t not in builtin_set]
         routing_cfg = soul.get("routing") or {}
         meta_pair = m.ROLES_META.get(role, [role.upper(), ""])
         roles_data.append(
@@ -95,7 +108,7 @@ async def policy_page(request: Request, saved: bool = False):
         {
             "roles_data": roles_data,
             "roles": [r["role"] for r in roles_data],
-            "all_tools": sorted(TOOL_REGISTRY.keys()),
+            "all_tools": _builtin_tool_names(),
             "manifest_yaml": _render_manifest_yaml(roles_data),
             "saved": saved,
             **await m._ui_ctx("policy", request),
@@ -229,7 +242,7 @@ async def studio_page(request: Request):
         "studio.html",
         {
             "roles_data": roles_data,
-            "all_tools": sorted(TOOL_REGISTRY.keys()),
+            "all_tools": _builtin_tool_names(),
             "identities": identities,
             **await m._ui_ctx("studio", request),
         },
@@ -295,6 +308,10 @@ async def admin_users_set_role(request: Request):
 @router.get("/router", response_class=HTMLResponse)
 async def router_page(request: Request, saved: bool = False):
     m = get_main()
+    model_reg = ModelRegistry(m.db)
+    known_models = await model_reg.all_models()
+    custom_models = await model_reg.list_custom()
+    vault_keys = await VaultStore(m.db).list_keys()
     active = await RouterConfigStore(m.db).get_map()
     overridden = await RouterConfigStore(m.db).is_overridden()
     tiers = []
@@ -315,12 +332,73 @@ async def router_page(request: Request, saved: bool = False):
         "router.html",
         {
             "tiers": tiers,
-            "known_models": KNOWN_MODELS,
+            "known_models": known_models,
+            "custom_models": custom_models,
+            "supported_providers": SUPPORTED_PROVIDERS,
+            "vault_keys": vault_keys,
             "overridden": overridden,
             "saved": saved,
+            "msg": request.query_params.get("msg"),
+            "error": request.query_params.get("err"),
             **await m._ui_ctx("router", request),
         },
     )
+
+
+@router.post("/models/add")
+async def models_add(request: Request):
+    m = get_main()
+    m._require_role(request, "admin")
+    form = await request.form()
+    want_json = "application/json" in (request.headers.get("accept") or "")
+    try:
+        res = await ModelRegistry(m.db).add_model(
+            provider=str(form.get("provider") or ""),
+            model=str(form.get("model") or ""),
+            label=str(form.get("label") or ""),
+            base_url=str(form.get("base_url") or ""),
+            api_key_vault=str(form.get("api_key_vault") or ""),
+        )
+    except ValueError as exc:
+        return (
+            JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+            if want_json
+            else RedirectResponse(url=f"/router?err={quote(str(exc))}", status_code=303)
+        )
+    log.info("custom_model_added", provider=res["model"]["provider"], model=res["model"]["model"])
+    if want_json:
+        return JSONResponse(res)
+    return RedirectResponse(url="/router?msg=model_added", status_code=303)
+
+
+@router.post("/models/delete")
+async def models_delete(request: Request):
+    m = get_main()
+    m._require_role(request, "admin")
+    form = await request.form()
+    want_json = "application/json" in (request.headers.get("accept") or "")
+    res = await ModelRegistry(m.db).delete_model(
+        provider=str(form.get("provider") or ""),
+        model=str(form.get("model") or ""),
+    )
+    if want_json:
+        return JSONResponse(res)
+    return RedirectResponse(url="/router?msg=model_deleted", status_code=303)
+
+
+@router.post("/models/sync-ollama")
+async def models_sync_ollama(request: Request):
+    m = get_main()
+    m._require_role(request, "admin")
+    want_json = "application/json" in (request.headers.get("accept") or "")
+    res = await ModelRegistry(m.db).sync_ollama(m.CONFIG.ollama_base)
+    if want_json:
+        return JSONResponse(res, status_code=200 if res.get("ok") else 502)
+    if not res.get("ok"):
+        return RedirectResponse(
+            url=f"/router?err={quote(str(res.get('error') or 'sync failed'))}", status_code=303
+        )
+    return RedirectResponse(url=f"/router?msg=ollama_synced_{res.get('added', 0)}", status_code=303)
 
 
 @router.post("/router")
@@ -347,16 +425,35 @@ async def router_save(request: Request):
 async def settings_page(request: Request, saved: bool = False):
     m = get_main()
     store = SettingsStore(m.db)
+    known_models = await ModelRegistry(m.db).all_models()
     current = await store.get_model_override()
     compaction = await store.get_compaction_mode()
+    guardrails_enabled = await GuardrailConfigStore(m.db).get_enabled()
+    guardrails_meta = [
+        {"name": name, "stage": cls.stage.value} for name, cls in BUILTIN_RAILS.items()
+    ]
+    budget_cfg = await store.get_budget_config(m.CONFIG)
+    budget_status = await CostBudgetGuard(m.db, m.CONFIG).check_today()
+    vault_store = VaultStore(m.db)
+    vault_keys = await vault_store.list_keys()
+    provider_keys = await vault_store.provider_key_status()
     return m.templates.TemplateResponse(
         request,
         "settings.html",
         {
-            "known_models": KNOWN_MODELS,
+            "known_models": known_models,
             "current": current,
             "compaction": compaction,
+            "guardrails_enabled": guardrails_enabled,
+            "guardrails_meta": guardrails_meta,
+            "budget_cfg": budget_cfg,
+            "budget_status": budget_status,
+            "vault_keys": vault_keys,
+            "provider_keys": provider_keys,
+            "encryption_ready": is_encryption_configured(),
             "saved": saved,
+            "msg": request.query_params.get("msg"),
+            "error": request.query_params.get("err"),
             "locales": LOCALES,
             **await m._ui_ctx("settings", request),
         },
@@ -381,4 +478,110 @@ async def settings_save(request: Request):
     await store.set_compaction_mode((form.get("compaction_mode") or "off").strip())
     await store.set_ui_locale((form.get("ui_locale") or "en").strip())
 
-    return RedirectResponse(url="/settings?saved=true", status_code=303)
+    return RedirectResponse(url="/settings?saved=true#general", status_code=303)
+
+
+@router.post("/settings/guardrails")
+async def settings_guardrails_save(request: Request):
+    m = get_main()
+    m._require_role(request, "admin")
+    form = await request.form()
+    want_json = "application/json" in (request.headers.get("accept") or "")
+    store = GuardrailConfigStore(m.db)
+    if (form.get("action") or "") == "reset":
+        await store.reset()
+        return (
+            JSONResponse({"ok": True, "enabled": await store.get_enabled()})
+            if want_json
+            else RedirectResponse(url="/settings?msg=guardrails_reset#guardrails", status_code=303)
+        )
+    mapping = {
+        name: str(form.get(f"rail_{name}") or "").strip().lower() in ("1", "true", "on", "yes")
+        for name in BUILTIN_RAILS
+    }
+    res = await store.set_enabled(mapping)
+    log.info("guardrails_updated_ui", **res)
+    if want_json:
+        return JSONResponse({"ok": True, "enabled": res["saved"]})
+    return RedirectResponse(url="/settings?msg=guardrails_saved#guardrails", status_code=303)
+
+
+@router.post("/settings/budget")
+async def settings_budget_save(request: Request):
+    m = get_main()
+    m._require_role(request, "admin")
+    form = await request.form()
+    want_json = "application/json" in (request.headers.get("accept") or "")
+    store = SettingsStore(m.db)
+    if (form.get("action") or "") == "reset":
+        await store.reset_budget_config()
+        return (
+            JSONResponse({"ok": True, "budget": await store.get_budget_config(m.CONFIG)})
+            if want_json
+            else RedirectResponse(url="/settings?msg=budget_reset#guardrails", status_code=303)
+        )
+    raw_daily = str(form.get("daily_budget_usd") or "").strip()
+    daily_usd: float | None = None
+    if raw_daily != "":
+        try:
+            daily_usd = float(raw_daily)
+        except ValueError:
+            err = "Batas budget harian harus berupa angka USD"
+            return (
+                JSONResponse({"ok": False, "error": err}, status_code=400)
+                if want_json
+                else RedirectResponse(url=f"/settings?err={quote(err)}#guardrails", status_code=303)
+            )
+    try:
+        soft_pct = float(form.get("soft_warn_pct") or 80)
+        if soft_pct > 1.0:
+            soft_pct = soft_pct / 100.0
+    except ValueError:
+        soft_pct = 0.8
+    hard_stop = str(form.get("budget_hard_stop") or "").strip().lower() in (
+        "1",
+        "true",
+        "on",
+        "yes",
+    )
+    await store.set_budget_config(daily_usd, soft_pct, hard_stop)
+    cfg = await store.get_budget_config(m.CONFIG)
+    if want_json:
+        return JSONResponse({"ok": True, "budget": cfg})
+    return RedirectResponse(url="/settings?msg=budget_saved#guardrails", status_code=303)
+
+
+@router.post("/vault/set")
+async def vault_set_secret(request: Request):
+    m = get_main()
+    m._require_role(request, "admin")
+    form = await request.form()
+    want_json = "application/json" in (request.headers.get("accept") or "")
+    key_name = str(form.get("key_name") or "")
+    secret_val = str(form.get("secret_value") or "")
+    desc = str(form.get("description") or "")
+    try:
+        res = await VaultStore(m.db).set_secret(key_name, secret_val, desc)
+    except ValueError as exc:
+        return (
+            JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+            if want_json
+            else RedirectResponse(url=f"/settings?err={quote(str(exc))}#vault", status_code=303)
+        )
+    log.info("vault_secret_saved", key_name=res["key_name"])
+    if want_json:
+        return JSONResponse(res)
+    return RedirectResponse(url="/settings?msg=vault_saved#vault", status_code=303)
+
+
+@router.post("/vault/delete")
+async def vault_delete_secret(request: Request):
+    m = get_main()
+    m._require_role(request, "admin")
+    form = await request.form()
+    want_json = "application/json" in (request.headers.get("accept") or "")
+    key_name = str(form.get("key_name") or "")
+    res = await VaultStore(m.db).delete_secret(key_name)
+    if want_json:
+        return JSONResponse(res, status_code=200 if res.get("ok") else 400)
+    return RedirectResponse(url="/settings?msg=vault_deleted#vault", status_code=303)

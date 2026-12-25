@@ -7,8 +7,19 @@
 {% endblock %}
 
 {% block content %}
-<div class="page">
+<div class="page page-wide">
     {% if saved %}<div class="banner banner-safe saved-banner">{{ t('common.saved') }}</div>{% endif %}
+    {% if msg %}
+    <div class="banner banner-safe saved-banner">
+        {% if msg == 'model_added' %}{{ t('models.msg_added') }}
+        {% elif msg == 'model_deleted' %}{{ t('models.msg_deleted') }}
+        {% elif msg.startswith('ollama_synced_') %}{{ t('models.msg_synced') }} (+{{ msg.split('_')[-1] }})
+        {% else %}{{ t('common.saved') }}{% endif %}
+    </div>
+    {% endif %}
+    {% if error %}
+    <div class="audit-result is-bad" style="margin-bottom:14px;">{{ error }}</div>
+    {% endif %}
 
     <p class="muted section-lead">
         {% set tier_b = '<b>tier</b>'|safe %}
@@ -60,5 +71,96 @@
             <button type="submit" name="action" value="reset" class="btn-ghost">{{ t('common.reset_default') }}</button>
         </div>
     </form>
+
+    <hr style="margin:26px 0; border-color:var(--border);">
+
+    <section class="page-section">
+        <div class="section-head-row">
+            <div>
+                <h2>{{ t('models.title') }}</h2>
+                <p class="muted" style="font-size:.82rem;">{{ t('models.subtitle') }}</p>
+            </div>
+            {% if is_admin %}
+            <form method="post" action="/models/sync-ollama" class="inline-form">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <button type="submit" class="btn-ghost btn-sm">{{ t('models.sync_ollama_btn') }}</button>
+            </form>
+            {% endif %}
+        </div>
+
+        {% if is_admin %}
+        <div class="card" style="margin-bottom:16px;">
+            <form method="post" action="/models/add" class="field-stack">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <div class="sim-grid">
+                    <div class="field">
+                        <label for="mdl-provider">{{ t('models.field_provider') }}</label>
+                        <select id="mdl-provider" name="provider">
+                            {% for p in supported_providers %}
+                            <option value="{{ p }}">{{ p }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div class="field">
+                        <label for="mdl-id">{{ t('models.field_model') }}</label>
+                        <input type="text" id="mdl-id" name="model" placeholder="llama3.2:latest or gpt-4o-mini" required>
+                    </div>
+                    <div class="field">
+                        <label for="mdl-label">{{ t('models.field_label') }}</label>
+                        <input type="text" id="mdl-label" name="label" placeholder="My Custom Model">
+                    </div>
+                </div>
+                <div class="sim-grid">
+                    <div class="field">
+                        <label for="mdl-base-url">{{ t('models.field_base_url') }}</label>
+                        <input type="url" id="mdl-base-url" name="base_url" placeholder="http://127.0.0.1:1234/v1">
+                    </div>
+                    <div class="field">
+                        <label for="mdl-vault-key">{{ t('models.field_api_key_vault') }}</label>
+                        <input type="text" id="mdl-vault-key" name="api_key_vault" placeholder="OPENAI_API_KEY" list="vault-key-list">
+                        <datalist id="vault-key-list">
+                            {% for vk in vault_keys %}<option value="{{ vk.key_name }}">{% endfor %}
+                        </datalist>
+                    </div>
+                </div>
+                <div class="form-actions">
+                    <button type="submit" class="btn-primary">{{ t('models.add_btn') }}</button>
+                </div>
+            </form>
+        </div>
+        {% endif %}
+
+        {% if not custom_models %}
+        <div class="empty-state muted">{{ t('models.no_custom') }}</div>
+        {% else %}
+        <div class="table-wrap">
+            <table>
+                <thead>
+                    <tr><th>Provider</th><th>Model</th><th>Label</th><th>Endpoint / Key</th><th></th></tr>
+                </thead>
+                <tbody>
+                    {% for cm in custom_models %}
+                    <tr>
+                        <td><span class="tag">{{ cm.provider }}</span></td>
+                        <td><code>{{ cm.model }}</code></td>
+                        <td>{{ cm.label }}</td>
+                        <td class="muted mono-text">{{ cm.base_url or 'default' }}{% if cm.api_key_vault %} · {{ cm.api_key_vault }}{% endif %}</td>
+                        <td class="action-cell">
+                            {% if is_admin %}
+                            <form method="post" action="/models/delete" class="inline-form" data-confirm="{{ t('models.delete_confirm') }}">
+                                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                                <input type="hidden" name="provider" value="{{ cm.provider }}">
+                                <input type="hidden" name="model" value="{{ cm.model }}">
+                                <button type="submit" class="btn-ghost btn-sm danger">{{ t('tools.delete_btn') }}</button>
+                            </form>
+                            {% endif %}
+                        </td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% endif %}
+    </section>
 </div>
 {% endblock %}

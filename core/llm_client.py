@@ -392,12 +392,68 @@ def _is_transient(err: httpx.HTTPError) -> bool:
     return True
 
 
+def to_openai_tools(tools: list) -> list:
+    """Schema internal (Anthropic-style) → format tools OpenAI Chat Completions."""
+    return [
+        {
+            "type": "function",
+            "function": {
+                "name": t["name"],
+                "description": t.get("description", ""),
+                "parameters": t.get("input_schema", {"type": "object", "properties": {}}),
+            },
+        }
+        for t in tools
+    ]
+
+
+def to_openai_messages(messages: list) -> list:
+    """Format internal → pesan OpenAI-compatible (system/user/assistant/tool)."""
+    out: list[dict] = []
+    for m in messages:
+        role = m.get("role")
+        if role == "assistant" and m.get("tool_calls"):
+            out.append(
+                {
+                    "role": "assistant",
+                    "content": m.get("content") or None,
+                    "tool_calls": [
+                        {
+                            "id": tc.get("id") or f"call_{i}",
+                            "type": "function",
+                            "function": {
+                                "name": tc.get("function", {}).get("name", ""),
+                                "arguments": json.dumps(
+                                    tc.get("function", {}).get("arguments") or {}
+                                ),
+                            },
+                        }
+                        for i, tc in enumerate(m["tool_calls"])
+                    ],
+                }
+            )
+        elif role == "tool":
+            out.append(
+                {
+                    "role": "tool",
+                    "tool_call_id": m.get("tool_call_id") or m.get("name", ""),
+                    "content": m.get("content") or "",
+                }
+            )
+        elif role == "system":
+            out.append({"role": "system", "content": _plain_system(m.get("content") or "")})
+        else:
+            out.append({"role": role, "content": m.get("content") or ""})
+    return out
+
+
 class LLMClient:
     """Entry point tunggal untuk semua interaksi LLM. Jangan call LLM langsung dari modul lain."""
 
-    def __init__(self, vault, config: AppConfig):
+    def __init__(self, vault, config: AppConfig, db=None):
         self.vault = vault
         self.config = config
+        self.db = db
 
     @staticmethod
     def parse_plaintext_tool_calls(text: str) -> tuple[str, list[dict]]:
@@ -593,6 +649,9 @@ class LLMClient:
                 yield c
         elif provider == "gemini":
             async for c in self._gemini(model, messages, tools, max_tokens):
+                yield c
+        elif provider in ("openai", "openai_compat"):
+            async for c in self._openai_compat(provider, model, messages, tools, max_tokens):
                 yield c
         else:
             # Sebelumnya provider tak dikenal (typo di /router) diam-diam
@@ -877,3 +936,100 @@ class LLMClient:
                             "output_tokens": usage.get("candidatesTokenCount", 0),
                         },
                     )
+
+    async def _openai_compat(
+        self,
+        provider: str,
+        model: str,
+        messages: list,
+        tools: list | None,
+        max_tokens: int,
+    ) -> AsyncGenerator[LLMChunk, None]:
+        """OpenAI & OpenAI-compatible Chat Completions SSE streaming (raw httpx)."""
+        base_url = "https://api.openai.com/v1"
+        api_key_vault = "OPENAI_API_KEY" if provider == "openai" else ""
+        if self.db is not None:
+            from infra.model_registry import ModelRegistry
+
+            spec = await ModelRegistry(self.db).get_spec(provider, model)
+            if spec:
+                if spec.get("base_url"):
+                    base_url = spec["base_url"].rstrip("/")
+                if spec.get("api_key_vault"):
+                    api_key_vault = spec["api_key_vault"]
+        if (
+            provider == "openai_compat"
+            and base_url == "https://api.openai.com/v1"
+            and self.db is None
+        ):
+            raise ProviderUnavailable(
+                "openai_compat membutuhkan base_url terdaftar di ModelRegistry"
+            )
+
+        headers = {"content-type": "application/json"}
+        if api_key_vault:
+            api_key = await self._api_key(api_key_vault, provider)
+            headers["authorization"] = f"Bearer {api_key}"
+
+        payload: dict = {
+            "model": model,
+            "messages": to_openai_messages(messages),
+            "max_tokens": max_tokens,
+            "stream": True,
+            "stream_options": {"include_usage": True},
+        }
+        if tools:
+            payload["tools"] = to_openai_tools(tools)
+
+        url = f"{base_url}/chat/completions"
+        client = get_shared_http_client()
+        tool_acc: dict[int, dict] = {}
+        async with client.stream("POST", url, headers=headers, json=payload, timeout=180) as resp:
+            resp.raise_for_status()
+            async for line in resp.aiter_lines():
+                if not line.startswith("data:"):
+                    continue
+                raw = line[5:].strip()
+                if not raw or raw == "[DONE]":
+                    continue
+                data = json.loads(raw)
+                for choice in data.get("choices") or []:
+                    delta = choice.get("delta") or {}
+                    if delta.get("reasoning_content"):
+                        yield LLMChunk(type="thinking", text=delta["reasoning_content"])
+                    if delta.get("content"):
+                        yield LLMChunk(type="text", text=delta["content"])
+                    for tc in delta.get("tool_calls") or []:
+                        idx = int(tc.get("index", 0))
+                        entry = tool_acc.setdefault(idx, {"id": "", "name": "", "arguments": ""})
+                        if tc.get("id"):
+                            entry["id"] = str(tc["id"])
+                        fn = tc.get("function") or {}
+                        if fn.get("name"):
+                            entry["name"] += str(fn["name"])
+                        if fn.get("arguments"):
+                            entry["arguments"] += str(fn["arguments"])
+                usage = data.get("usage")
+                if isinstance(usage, dict):
+                    yield LLMChunk(
+                        type="usage",
+                        usage={
+                            "input_tokens": usage.get("prompt_tokens", 0) or 0,
+                            "output_tokens": usage.get("completion_tokens", 0) or 0,
+                        },
+                    )
+
+        for idx in sorted(tool_acc):
+            item = tool_acc[idx]
+            if not item["name"]:
+                continue
+            try:
+                parsed_args = json.loads(item["arguments"]) if item["arguments"].strip() else {}
+            except json.JSONDecodeError:
+                parsed_args = {}
+            yield LLMChunk(
+                type="tool_call",
+                tool_name=item["name"],
+                tool_input=parsed_args if isinstance(parsed_args, dict) else {},
+                tool_id=item["id"],
+            )

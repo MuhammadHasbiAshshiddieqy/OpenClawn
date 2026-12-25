@@ -45,6 +45,8 @@ GET_200_ROUTES = (
     "/studio/manifest.yaml",
     "/admin/users",
     "/mcp",
+    "/tools",
+    "/tools/list",
     "/memory/facts",
     "/skills",
     "/skills/export?role=dev",
@@ -64,7 +66,7 @@ GET_200_ROUTES = (
 )
 
 RAW_I18N_KEY_RE = re.compile(
-    r">\s*(?:bots|policy|nav|tasks|approvals|index|metrics|settings|studio|memory|skills|autopilots|activity|conversations|router|login|error)\.[a-z0-9_]+\s*<"
+    r">\s*(?:bots|policy|nav|tasks|approvals|index|metrics|settings|studio|memory|skills|autopilots|activity|conversations|router|login|error|tools|vault|models|guardrails|budget|cmd)\.[a-z0-9_]+\s*<"
 )
 
 
@@ -335,6 +337,73 @@ async def run_scenario_a(tmp_dir: str) -> None:
             assert s_en.status_code in (200, 303)
             home_en = await client.get("/")
             assert 'lang="en"' in home_en.text
+
+            # 7b. Skill CRUD, Custom Tool CRUD + SSRF dry-run, Guardrails & Budget UI
+            sk_ok = await client.post(
+                "/skills/create",
+                data={
+                    "role": "dev",
+                    "skill_name": "E2E Skill Check",
+                    "skill_content": "Always run tests before shipping.",
+                    "status": "draft",
+                },
+                headers={"Accept": "application/json"},
+            )
+            assert sk_ok.status_code == 200
+            sk_id = sk_ok.json()["skill"]["id"]
+            assert (
+                await client.post(
+                    f"/skills/{sk_id}/status",
+                    data={"status": "active"},
+                    headers={"Accept": "application/json"},
+                )
+            ).status_code == 200
+            assert (
+                await client.post(f"/skills/{sk_id}/delete", headers={"Accept": "application/json"})
+            ).status_code == 200
+
+            ct_ok = await client.post(
+                "/tools/create",
+                data={
+                    "name": "e2e_probe",
+                    "description": "E2E SSRF dry-run check",
+                    "method": "GET",
+                    "url_template": "http://127.0.0.1:9000/secret",
+                    "headers_json": "{}",
+                    "params_schema_json": '{"type":"object","properties":{}}',
+                    "allowed_roles": ["dev"],
+                    "requires_approval": "1",
+                },
+                headers={"Accept": "application/json"},
+            )
+            assert ct_ok.status_code == 200
+            ct_id = ct_ok.json()["tool"]["id"]
+            ct_test = await client.post(
+                f"/tools/{ct_id}/test",
+                json={"sample_input": {}, "execute": False},
+            )
+            assert ct_test.status_code == 400 and ct_test.json().get("ssrf_blocked") is True
+            assert (
+                await client.post(f"/tools/{ct_id}/delete", headers={"Accept": "application/json"})
+            ).status_code == 200
+
+            gr_res = await client.post(
+                "/settings/guardrails",
+                data={"rail_prompt_injection": "1", "rail_prompt_leak": "1", "rail_pii": "1"},
+                headers={"Accept": "application/json"},
+            )
+            assert gr_res.status_code == 200 and all(gr_res.json()["enabled"].values())
+            bd_res = await client.post(
+                "/settings/budget",
+                data={"daily_budget_usd": "3.00", "soft_warn_pct": "80", "budget_hard_stop": "1"},
+                headers={"Accept": "application/json"},
+            )
+            assert bd_res.status_code == 200 and bd_res.json()["budget"]["daily_budget_usd"] == 3.0
+            await client.post(
+                "/settings/budget",
+                data={"action": "reset"},
+                headers={"Accept": "application/json"},
+            )
 
             # 8. 30-request concurrent burst
             burst_routes = ["/", "/bots/list", "/tasks/list", "/health", "/bundle.css", "/metrics"]

@@ -44,7 +44,7 @@ RULES:
 """
 
 [tools]
-allowed = ["glob", "grep", "list_dir", "dir_tree", "file_info", "set_workdir", "file_read", "read_many", "pdf_read", "doc_read", "doc_write", "pdf_write", "db_query", "csv_query", "code_run", "build_sandbox_image", "sandbox_persist_enable", "json_query", "calc", "diff_text", "datetime_now", "memory_search", "memory_write", "web_search", "web_fetch", "ask_user", "todo_write", "task_graph_submit", "report_blocker", "mcp__connector__*"]
+allowed = ["glob", "grep", "list_dir", "dir_tree", "file_info", "set_workdir", "file_read", "read_many", "pdf_read", "doc_read", "doc_write", "pdf_write", "db_query", "csv_query", "code_run", "build_sandbox_image", "sandbox_persist_enable", "json_query", "calc", "diff_text", "datetime_now", "memory_search", "memory_write", "web_search", "web_fetch", "ask_user", "todo_write", "task_graph_submit", "spawn_subagent", "report_blocker", "mcp__connector__*"]
 
 [routing]
 prefer_local = false

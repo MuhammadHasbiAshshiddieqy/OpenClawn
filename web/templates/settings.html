@@ -7,82 +7,254 @@
 {% endblock %}
 
 {% block content %}
-<div class="page">
+<div class="page page-wide">
     {% if saved %}
     <div class="banner banner-safe saved-banner">{{ t('common.saved') }}</div>
     {% endif %}
+    {% if msg %}
+    <div class="banner banner-safe saved-banner">
+        {% if msg == 'guardrails_saved' %}{{ t('guardrails.msg_saved') }}
+        {% elif msg == 'guardrails_reset' %}{{ t('guardrails.msg_reset') }}
+        {% elif msg == 'budget_saved' %}{{ t('budget.msg_saved') }}
+        {% elif msg == 'budget_reset' %}{{ t('budget.msg_reset') }}
+        {% elif msg == 'vault_saved' %}{{ t('vault.msg_saved') }}
+        {% elif msg == 'vault_deleted' %}{{ t('vault.msg_deleted') }}
+        {% else %}{{ t('common.saved') }}{% endif %}
+    </div>
+    {% endif %}
+    {% if error %}
+    <div class="audit-result is-bad" style="margin-bottom:14px;">{{ error }}</div>
+    {% endif %}
 
-    <p class="section-lead muted">
-        {{ t('settings.explain') }}
-    </p>
-
-    <div class="card settings-card">
-        <form method="post" action="/settings" class="settings-form">
-            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-
-            <div class="field">
-                <label for="model_choice"><strong>{{ t('settings.active_model') }}</strong></label>
-                <select name="model_choice" id="model_choice">
-                    <option value="auto" {{ 'selected' if not current else '' }}>
-                        {{ t('settings.auto_recommended') }}
-                    </option>
-                    {% for provider, model, label in known_models %}
-                    <option value="{{ provider }}|{{ model }}"
-                        {{ 'selected' if current and current[0] == provider and current[1] == model else '' }}>
-                        {{ label }}
-                    </option>
-                    {% endfor %}
-                </select>
-            </div>
-
-            <div class="field">
-                <label for="compaction_mode"><strong>{{ t('settings.compaction') }}</strong></label>
-                <select name="compaction_mode" id="compaction_mode">
-                    <option value="off" {{ 'selected' if compaction == 'off' else '' }}>
-                        {{ t('settings.compaction_off') }}
-                    </option>
-                    <option value="local" {{ 'selected' if compaction == 'local' else '' }}>
-                        {{ t('settings.compaction_local') }}
-                    </option>
-                    <option value="cloud" {{ 'selected' if compaction == 'cloud' else '' }}>
-                        {{ t('settings.compaction_cloud') }}
-                    </option>
-                </select>
-            </div>
-
-            <div class="field">
-                <label for="ui_locale"><strong>{{ t('settings.ui_language') }}</strong></label>
-                <select name="ui_locale" id="ui_locale">
-                    {% for loc in locales %}
-                    <option value="{{ loc }}" {{ 'selected' if loc == locale else '' }}>{{ loc|upper }}</option>
-                    {% endfor %}
-                </select>
-                <p class="field-hint muted">{{ t('settings.ui_language_note') }}</p>
-            </div>
-
-            <div class="form-actions">
-                <button type="submit" class="btn-primary">{{ t('settings.save') }}</button>
-            </div>
-        </form>
+    <div class="tabs-bar" role="tablist">
+        <button type="button" class="tab-btn active" role="tab" data-tab="general" aria-selected="true">{{ t('settings.tab_general') }}</button>
+        <button type="button" class="tab-btn" role="tab" data-tab="guardrails" aria-selected="false">{{ t('settings.tab_guardrails') }}</button>
+        <button type="button" class="tab-btn" role="tab" data-tab="vault" aria-selected="false">{{ t('settings.tab_vault') }}</button>
     </div>
 
-    <div class="current-status">
-        {% if current %}
-        {{ t('settings.status_override') }} <code>{{ current[0] }} / {{ current[1] }}</code>.
-        {{ t('settings.status_override_note') }}
-        {% else %}
-        {{ t('settings.status_auto') }} <strong>{{ t('settings.status_auto_mode') }}</strong>. {{ t('settings.status_auto_note') }}
-        {% endif %}
-        {{ t('settings.compaction_label') }} <code>{{ compaction }}</code>.
+    <div class="tab-panel" data-tab-panel="general">
+        <p class="section-lead muted">{{ t('settings.explain') }}</p>
+        <div class="card settings-card">
+            <form method="post" action="/settings" class="settings-form">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+
+                <div class="field">
+                    <label for="model_choice"><strong>{{ t('settings.active_model') }}</strong></label>
+                    <select name="model_choice" id="model_choice">
+                        <option value="auto" {{ 'selected' if not current else '' }}>
+                            {{ t('settings.auto_recommended') }}
+                        </option>
+                        {% for provider, model, label in known_models %}
+                        <option value="{{ provider }}|{{ model }}"
+                            {{ 'selected' if current and current[0] == provider and current[1] == model else '' }}>
+                            {{ label }}
+                        </option>
+                        {% endfor %}
+                    </select>
+                </div>
+
+                <div class="field">
+                    <label for="compaction_mode"><strong>{{ t('settings.compaction') }}</strong></label>
+                    <select name="compaction_mode" id="compaction_mode">
+                        <option value="off" {{ 'selected' if compaction == 'off' else '' }}>{{ t('settings.compaction_off') }}</option>
+                        <option value="local" {{ 'selected' if compaction == 'local' else '' }}>{{ t('settings.compaction_local') }}</option>
+                        <option value="cloud" {{ 'selected' if compaction == 'cloud' else '' }}>{{ t('settings.compaction_cloud') }}</option>
+                    </select>
+                </div>
+
+                <div class="field">
+                    <label for="ui_locale"><strong>{{ t('settings.ui_language') }}</strong></label>
+                    <select name="ui_locale" id="ui_locale">
+                        {% for loc in locales %}
+                        <option value="{{ loc }}" {{ 'selected' if loc == locale else '' }}>{{ loc|upper }}</option>
+                        {% endfor %}
+                    </select>
+                    <p class="field-hint muted">{{ t('settings.ui_language_note') }}</p>
+                </div>
+
+                <div class="form-actions">
+                    <button type="submit" class="btn-primary">{{ t('settings.save') }}</button>
+                </div>
+            </form>
+        </div>
+
+        <div class="current-status">
+            {% if current %}
+            {{ t('settings.status_override') }} <code>{{ current[0] }} / {{ current[1] }}</code>.
+            {{ t('settings.status_override_note') }}
+            {% else %}
+            {{ t('settings.status_auto') }} <strong>{{ t('settings.status_auto_mode') }}</strong>. {{ t('settings.status_auto_note') }}
+            {% endif %}
+            {{ t('settings.compaction_label') }} <code>{{ compaction }}</code>.
+        </div>
+        <p class="muted section-note">{{ t('settings.compaction_note')|safe }}</p>
+        <hr>
+        <p class="muted section-note">{{ t('settings.footer_note')|safe }}</p>
     </div>
 
-    <p class="muted section-note">
-        {{ t('settings.compaction_note')|safe }}
-    </p>
+    <div class="tab-panel" data-tab-panel="guardrails" hidden>
+        <section class="page-section">
+            <h2>{{ t('guardrails.title') }}</h2>
+            <p class="muted section-lead">{{ t('guardrails.subtitle') }}</p>
+            <div class="card">
+                <form method="post" action="/settings/guardrails" class="field-stack">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                    {% for rail in guardrails_meta %}
+                    <div class="switch-row">
+                        <label>
+                            <input type="checkbox" name="rail_{{ rail.name }}" value="1" {{ 'checked' if guardrails_enabled.get(rail.name, True) else '' }}>
+                            <code>{{ rail.name }}</code>
+                        </label>
+                        <span class="tag">{{ rail.stage|upper }}</span>
+                    </div>
+                    {% endfor %}
+                    {% if is_admin %}
+                    <div class="form-actions action-group-inline">
+                        <button type="submit" class="btn-primary">{{ t('guardrails.save_btn') }}</button>
+                        <button type="submit" name="action" value="reset" class="btn-ghost">{{ t('guardrails.reset_btn') }}</button>
+                    </div>
+                    {% endif %}
+                </form>
+            </div>
+        </section>
 
-    <hr>
-    <p class="muted section-note">
-        {{ t('settings.footer_note')|safe }}
-    </p>
+        <section class="page-section">
+            <h2>{{ t('budget.title') }}</h2>
+            <p class="muted section-lead">{{ t('budget.subtitle') }}</p>
+            <div class="card field-stack">
+                <div>
+                    <div class="section-head-row" style="margin-bottom:0;">
+                        <span class="muted">{{ t('budget.spend_today') }}</span>
+                        <strong>
+                            ${{ '%.4f'|format(budget_status.daily_spend_usd) }}
+                            {% if budget_status.daily_budget_usd %} / ${{ '%.2f'|format(budget_status.daily_budget_usd) }} ({{ budget_status.utilization_pct }}%){% endif %}
+                        </strong>
+                    </div>
+                    {% if budget_status.daily_budget_usd %}
+                    <div class="budget-live-bar">
+                        <div class="budget-live-fill {{ 'is-stop' if budget_status.hard_stopped else ('is-warn' if budget_status.soft_warning else '') }}"
+                             style="width: {{ [budget_status.utilization_pct or 0, 100]|min }}%"></div>
+                    </div>
+                    {% endif %}
+                </div>
+                <form method="post" action="/settings/budget" class="field-stack">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                    <div class="sim-grid">
+                        <div class="field">
+                            <label for="budget_daily_usd">{{ t('budget.limit_label') }}</label>
+                            <input type="number" step="0.01" min="0" id="budget_daily_usd" name="daily_budget_usd"
+                                   value="{{ budget_cfg.daily_budget_usd if budget_cfg.daily_budget_usd is not none else '' }}" placeholder="e.g. 5.00">
+                        </div>
+                        <div class="field">
+                            <label for="soft_warn_pct">{{ t('budget.warn_label') }}</label>
+                            <input type="number" min="5" max="100" id="soft_warn_pct" name="soft_warn_pct"
+                                   value="{{ (budget_cfg.budget_soft_warn_pct * 100)|round|int }}">
+                        </div>
+                    </div>
+                    <label class="inline-check">
+                        <input type="checkbox" name="budget_hard_stop" value="1" {{ 'checked' if budget_cfg.budget_hard_stop else '' }}>
+                        <span>{{ t('budget.hard_stop_label') }}</span>
+                    </label>
+                    {% if is_admin %}
+                    <div class="form-actions action-group-inline">
+                        <button type="submit" class="btn-primary">{{ t('budget.save_btn') }}</button>
+                        <button type="submit" name="action" value="reset" class="btn-ghost">{{ t('common.reset_default') }}</button>
+                    </div>
+                    {% endif %}
+                </form>
+            </div>
+        </section>
+    </div>
+
+    <div class="tab-panel" data-tab-panel="vault" hidden>
+        <section class="page-section">
+            <h2>{{ t('vault.title') }}</h2>
+            <p class="muted section-lead">{{ t('vault.subtitle') }}</p>
+            {% if not encryption_ready %}
+            <div class="banner-warn">{{ t('vault.enc_missing') }}</div>
+            {% else %}
+            <div class="banner banner-safe" style="margin-bottom:14px;">{{ t('vault.enc_ready') }}</div>
+            {% endif %}
+
+            {% if is_admin %}
+            <div class="card" style="margin-bottom:18px;">
+                <form method="post" action="/vault/set" class="field-stack">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                    <div class="sim-grid">
+                        <div class="field">
+                            <label for="vault-key-name">{{ t('vault.key_label') }}</label>
+                            <input type="text" id="vault-key-name" name="key_name" placeholder="GITHUB_TOKEN" pattern="[A-Za-z][A-Za-z0-9_]{1,63}" required>
+                        </div>
+                        <div class="field">
+                            <label for="vault-secret-value">{{ t('vault.value_label') }}</label>
+                            <input type="password" id="vault-secret-value" name="secret_value" placeholder="••••••••••••" autocomplete="new-password" required>
+                        </div>
+                    </div>
+                    <div class="field">
+                        <label for="vault-desc">{{ t('vault.desc_label') }}</label>
+                        <input type="text" id="vault-desc" name="description" maxlength="160" placeholder="Token for custom HTTP tools or provider API">
+                    </div>
+                    <div class="form-actions">
+                        <button type="submit" class="btn-primary" {{ 'disabled' if not encryption_ready else '' }}>{{ t('vault.save_btn') }}</button>
+                    </div>
+                </form>
+            </div>
+            {% endif %}
+
+            <h3>{{ t('vault.provider_title') }}</h3>
+            <div class="table-wrap" style="margin-bottom:18px;">
+                <table>
+                    <thead>
+                        <tr><th>Key</th><th>Provider</th><th>Status</th><th>Source</th></tr>
+                    </thead>
+                    <tbody>
+                        {% for pk in provider_keys %}
+                        <tr>
+                            <td><code>{{ pk.key_name }}</code></td>
+                            <td>{{ pk.label }}</td>
+                            <td>
+                                <span class="tag {{ 'status-active' if pk.configured else 'status-draft' }}">
+                                    {{ t('vault.configured') if pk.configured else t('vault.missing') }}
+                                </span>
+                            </td>
+                            <td class="muted">{{ pk.source }}</td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+
+            <h3>{{ t('vault.stored_title') }}</h3>
+            {% if not vault_keys %}
+            <div class="empty-state muted">{{ t('vault.no_secrets') }}</div>
+            {% else %}
+            <div class="table-wrap">
+                <table>
+                    <thead>
+                        <tr><th>Key</th><th>Description</th><th>Updated</th><th></th></tr>
+                    </thead>
+                    <tbody>
+                        {% for vk in vault_keys %}
+                        <tr>
+                            <td><code>{{ vk.key_name }}</code></td>
+                            <td class="muted">{{ vk.description or '—' }}</td>
+                            <td class="muted num-cell">{{ vk.updated_at }}</td>
+                            <td class="action-cell">
+                                {% if is_admin %}
+                                <form method="post" action="/vault/delete" class="inline-form" data-confirm="{{ t('vault.delete_confirm') }}">
+                                    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                                    <input type="hidden" name="key_name" value="{{ vk.key_name }}">
+                                    <button type="submit" class="btn-ghost btn-sm danger">{{ t('tools.delete_btn') }}</button>
+                                </form>
+                                {% endif %}
+                            </td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+            {% endif %}
+        </section>
+    </div>
 </div>
 {% endblock %}

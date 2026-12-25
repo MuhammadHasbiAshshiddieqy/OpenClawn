@@ -74,7 +74,7 @@
                         <input type="hidden" name="enabled" value="{{ '0' if a.enabled else '1' }}">
                         <button type="submit" class="btn-ghost btn-sm">{{ t('autopilots.pause') if a.enabled else t('autopilots.activate') }}</button>
                     </form>
-                    <form method="post" action="/autopilots/delete" class="inline-form" onsubmit="return confirm('{{ t('autopilots.confirm_delete') }}')">
+                    <form method="post" action="/autopilots/delete" class="inline-form" data-confirm="{{ t('autopilots.confirm_delete') }}">
                         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                         <input type="hidden" name="autopilot_id" value="{{ a.id }}">
                         <button type="submit" class="btn-ghost btn-sm danger">{{ t('autopilots.delete') }}</button>

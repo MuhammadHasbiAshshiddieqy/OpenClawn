@@ -451,3 +451,27 @@ CREATE TABLE IF NOT EXISTS users (
     UNIQUE(tenant_id, subject)
 );
 CREATE INDEX IF NOT EXISTS idx_users_tenant ON users(tenant_id);
+
+CREATE TABLE IF NOT EXISTS custom_tools (
+    id BIGSERIAL PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE,
+    description TEXT NOT NULL,
+    method TEXT NOT NULL DEFAULT 'GET',
+    url_template TEXT NOT NULL,
+    headers_json TEXT NOT NULL DEFAULT '{}',
+    body_template TEXT DEFAULT '',
+    params_schema_json TEXT NOT NULL DEFAULT '{"type":"object","properties":{}}',
+    allowed_roles_json TEXT NOT NULL DEFAULT '["dev"]',
+    timeout_sec INTEGER NOT NULL DEFAULT 20,
+    requires_approval INTEGER NOT NULL DEFAULT 1,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    created_at TIMESTAMPTZ DEFAULT NOW(),
+    updated_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS vault_secrets (
+    key_name TEXT PRIMARY KEY,
+    ciphertext TEXT NOT NULL,
+    description TEXT DEFAULT '',
+    updated_at TIMESTAMPTZ DEFAULT NOW()
+);

@@ -10,6 +10,7 @@ from dataclasses import asdict, dataclass
 from core.cost_pricing import estimate_cost_usd
 from infra.config import AppConfig
 from infra.database import DatabaseManager
+from infra.settings import SettingsStore
 
 
 @dataclass
@@ -54,14 +55,17 @@ class CostBudgetGuard:
             per_role[role] = round(per_role.get(role, 0.0) + est, 6)
 
         total_spend = round(total_spend, 6)
-        budget = self.config.daily_budget_usd
+        cfg = await SettingsStore(self.db).get_budget_config(self.config)
+        budget = cfg["daily_budget_usd"]
+        soft_warn_pct = cfg["budget_soft_warn_pct"]
+        hard_stop_enabled = cfg["budget_hard_stop"]
         util_pct: float | None = None
         soft_warning = False
         hard_stopped = False
         if budget is not None and budget > 0:
             util_pct = round(min(999.0, total_spend / budget * 100.0), 1)
-            soft_warning = total_spend >= budget * self.config.budget_soft_warn_pct
-            hard_stopped = bool(self.config.budget_hard_stop and total_spend >= budget)
+            soft_warning = total_spend >= budget * soft_warn_pct
+            hard_stopped = bool(hard_stop_enabled and total_spend >= budget)
 
         return BudgetStatus(
             daily_spend_usd=total_spend,

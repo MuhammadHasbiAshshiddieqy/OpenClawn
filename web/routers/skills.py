@@ -12,6 +12,8 @@ from infra.users import role_at_least
 from memory.curator import SkillCuratorManager
 from memory.layers import MemoryManager
 from memory.user_model import UserModel
+from security.shield import Shield
+from security.skill_scanner import scan_skill
 from web.runtime import get_main
 
 router = APIRouter()
@@ -44,7 +46,8 @@ async def _load_user_profiles(m, uid: str) -> list[dict]:
 async def skills_page(request: Request):
     m = get_main()
     rows = await m.db.fetchall(
-        """SELECT id, role, skill_name, status, confidence, generator_model,
+        """SELECT id, role, skill_name, trigger_pattern, skill_content, status,
+                  confidence, generator_model, version,
                   use_count, last_used_at, decay_score, created_at, visibility,
                   julianday('now') - julianday(COALESCE(last_used_at, created_at)) AS days_idle
            FROM skills
@@ -98,6 +101,8 @@ async def skills_page(request: Request):
             "confidence_threshold": m.CONFIG.confidence_threshold,
             "roles": m.available_roles(),
             "import_msg": request.query_params.get("import_msg"),
+            "msg": request.query_params.get("msg"),
+            "error": request.query_params.get("err"),
             "memory_facts": memory_facts,
             "user_profiles": user_profiles,
             "user_model_enabled": m.CONFIG.user_model_enabled,
@@ -195,6 +200,197 @@ async def skills_import(request: Request):
         msg = f"Impor selesai: {result['imported']} skill (draft), {result['skipped']} dilewati."
     log.info("skill_import", **{k: v for k, v in result.items() if k != "reasons"})
     return RedirectResponse(url=f"/skills?import_msg={quote(msg)}", status_code=303)
+
+
+def _scan_skill_safety(name: str, content: str) -> str | None:
+    safe_in, shield_reason = Shield.scan_input(f"{name}\n{content}")
+    if not safe_in:
+        return shield_reason
+    scan = scan_skill(name, content)
+    if scan.blocked:
+        findings = ", ".join(scan.findings[:5])
+        return f"Skill ditolak oleh security scanner ({scan.score}): {findings}"
+    return None
+
+
+@router.post("/skills/create")
+async def skills_create(request: Request):
+    m = get_main()
+    m._require_role(request, "admin")
+    form = await request.form()
+    want_json = "application/json" in (request.headers.get("accept") or "")
+    role = (form.get("role") or "").strip()
+    name = (form.get("skill_name") or "").strip()
+    trigger = (form.get("trigger_pattern") or "").strip()[:200]
+    content = (form.get("skill_content") or "").strip()
+    status = (form.get("status") or "draft").strip()
+    visibility = (form.get("visibility") or "private").strip()
+    if status not in ("active", "draft", "archived"):
+        status = "draft"
+    if visibility not in ("private", "shared"):
+        visibility = "private"
+
+    if role not in m.available_roles() or not name or not content:
+        err = "Role valid, nama skill, dan isi skill wajib diisi"
+        return (
+            JSONResponse({"ok": False, "error": err}, status_code=400)
+            if want_json
+            else RedirectResponse(url=f"/skills?err={quote(err)}", status_code=303)
+        )
+    sec_err = _scan_skill_safety(name, content)
+    if sec_err:
+        return (
+            JSONResponse({"ok": False, "error": sec_err}, status_code=400)
+            if want_json
+            else RedirectResponse(url=f"/skills?err={quote(sec_err)}", status_code=303)
+        )
+    try:
+        await m.db.execute(
+            """INSERT INTO skills
+               (role, skill_name, trigger_pattern, skill_content, visibility, status,
+                confidence, generator_model, decay_score, version)
+               VALUES (?, ?, ?, ?, ?, ?, 5.0, 'manual:ui', 1.0, 1)""",
+            (role, name[:120], trigger, content, visibility, status),
+        )
+    except Exception as exc:  # noqa: BLE001 — UNIQUE(tenant_id, role, skill_name)
+        err = f"Gagal menyimpan skill: {exc}"
+        return (
+            JSONResponse({"ok": False, "error": err}, status_code=400)
+            if want_json
+            else RedirectResponse(url=f"/skills?err={quote(err)}", status_code=303)
+        )
+    row = await m.db.fetchone(
+        "SELECT id, role, skill_name, status, visibility, version FROM skills WHERE role=? AND skill_name=?",
+        (role, name[:120]),
+    )
+    log.info("skill_created_ui", role=role, skill_name=name[:120], status=status)
+    if want_json:
+        return JSONResponse({"ok": True, "skill": dict(row) if row else None})
+    return RedirectResponse(url="/skills?msg=created", status_code=303)
+
+
+@router.get("/skills/{skill_id}")
+async def skills_get(skill_id: int):
+    m = get_main()
+    row = await m.db.fetchone(
+        """SELECT id, role, skill_name, trigger_pattern, skill_content, status,
+                  visibility, confidence, decay_score, version, created_at
+           FROM skills WHERE id=?""",
+        (skill_id,),
+    )
+    if not row:
+        raise StarletteHTTPException(status_code=404, detail="skill not found")
+    return JSONResponse({"ok": True, "skill": dict(row)})
+
+
+@router.post("/skills/{skill_id}/update")
+async def skills_update(request: Request, skill_id: int):
+    m = get_main()
+    m._require_role(request, "admin")
+    form = await request.form()
+    want_json = "application/json" in (request.headers.get("accept") or "")
+    existing = await m.db.fetchone(
+        "SELECT id, role, skill_name FROM skills WHERE id=?", (skill_id,)
+    )
+    if not existing:
+        err = "Skill tidak ditemukan"
+        return (
+            JSONResponse({"ok": False, "error": err}, status_code=404)
+            if want_json
+            else RedirectResponse(url=f"/skills?err={quote(err)}", status_code=303)
+        )
+    role = (form.get("role") or existing["role"]).strip()
+    name = (form.get("skill_name") or existing["skill_name"]).strip()
+    trigger = (form.get("trigger_pattern") or "").strip()[:200]
+    content = (form.get("skill_content") or "").strip()
+    status = (form.get("status") or "draft").strip()
+    visibility = (form.get("visibility") or "private").strip()
+    if role not in m.available_roles():
+        role = existing["role"]
+    if status not in ("active", "draft", "archived"):
+        status = "draft"
+    if visibility not in ("private", "shared"):
+        visibility = "private"
+    if not name or not content:
+        err = "Nama dan isi skill wajib diisi"
+        return (
+            JSONResponse({"ok": False, "error": err}, status_code=400)
+            if want_json
+            else RedirectResponse(url=f"/skills?err={quote(err)}", status_code=303)
+        )
+    sec_err = _scan_skill_safety(name, content)
+    if sec_err:
+        return (
+            JSONResponse({"ok": False, "error": sec_err}, status_code=400)
+            if want_json
+            else RedirectResponse(url=f"/skills?err={quote(sec_err)}", status_code=303)
+        )
+    try:
+        await m.db.execute(
+            """UPDATE skills
+               SET role=?, skill_name=?, trigger_pattern=?, skill_content=?,
+                   status=?, visibility=?, version=version+1,
+                   decay_score=CASE WHEN ?='active' THEN 1.0 ELSE decay_score END
+               WHERE id=?""",
+            (role, name[:120], trigger, content, status, visibility, status, skill_id),
+        )
+    except Exception as exc:  # noqa: BLE001
+        err = f"Gagal memperbarui skill: {exc}"
+        return (
+            JSONResponse({"ok": False, "error": err}, status_code=400)
+            if want_json
+            else RedirectResponse(url=f"/skills?err={quote(err)}", status_code=303)
+        )
+    log.info("skill_updated_ui", skill_id=skill_id, status=status)
+    if want_json:
+        return JSONResponse({"ok": True, "skill_id": skill_id})
+    return RedirectResponse(url="/skills?msg=updated", status_code=303)
+
+
+@router.post("/skills/{skill_id}/status")
+async def skills_set_status(request: Request, skill_id: int):
+    m = get_main()
+    m._require_role(request, "admin")
+    form = await request.form()
+    want_json = "application/json" in (request.headers.get("accept") or "")
+    status = (form.get("status") or "").strip()
+    if status not in ("active", "draft", "archived"):
+        err = "Status harus active, draft, atau archived"
+        return (
+            JSONResponse({"ok": False, "error": err}, status_code=400)
+            if want_json
+            else RedirectResponse(url=f"/skills?err={quote(err)}", status_code=303)
+        )
+    cursor = await m.db.execute(
+        """UPDATE skills
+           SET status=?, decay_score=CASE WHEN ?='active' THEN 1.0 ELSE decay_score END
+           WHERE id=?""",
+        (status, status, skill_id),
+    )
+    if not cursor.rowcount:
+        return (
+            JSONResponse({"ok": False, "error": "skill not found"}, status_code=404)
+            if want_json
+            else RedirectResponse(url="/skills?err=Skill+tidak+ditemukan", status_code=303)
+        )
+    log.info("skill_status_changed_ui", skill_id=skill_id, status=status)
+    if want_json:
+        return JSONResponse({"ok": True, "skill_id": skill_id, "status": status})
+    return RedirectResponse(url="/skills?msg=status", status_code=303)
+
+
+@router.post("/skills/{skill_id}/delete")
+async def skills_delete(request: Request, skill_id: int):
+    m = get_main()
+    m._require_role(request, "admin")
+    want_json = "application/json" in (request.headers.get("accept") or "")
+    await m.db.execute("UPDATE skills SET merged_into=NULL WHERE merged_into=?", (skill_id,))
+    cursor = await m.db.execute("DELETE FROM skills WHERE id=?", (skill_id,))
+    if want_json:
+        if not cursor.rowcount:
+            return JSONResponse({"ok": False, "error": "skill not found"}, status_code=404)
+        return JSONResponse({"ok": True, "skill_id": skill_id})
+    return RedirectResponse(url="/skills?msg=deleted", status_code=303)
 
 
 @router.get("/memory/facts")

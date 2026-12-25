@@ -227,6 +227,10 @@
             rateLabel: {{ t('index.rate_label')|tojson }},
             rateSaved: {{ t('index.rate_saved')|tojson }},
             rateFailed: {{ t('index.rate_failed')|tojson }},
+            subagentRunning: {{ t('index.subagent_running')|tojson }},
+            subagentDone: {{ t('index.subagent_done')|tojson }},
+            subagentError: {{ t('index.subagent_error')|tojson }},
+            subagentTools: {{ t('index.subagent_tools')|tojson }},
         },
         CSRF_TOKEN: {{ csrf_token|tojson }},
         fillT: function (template, value) {

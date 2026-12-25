@@ -105,6 +105,10 @@ class AgentConfig:
     # pola sama agent_identity) agar audit trail subtask query-able per graph.
     task_id: str | None = None
     node_id: str | None = None
+    # § Subagent delegation (tools/subagent.py): batas kedalaman rekursi &
+    # pembatasan allow-list eksplisit (mis. read_only=True).
+    subagent_depth: int = 0
+    allowed_tools_override: frozenset[str] | None = None
 
 
 @dataclass
@@ -207,8 +211,8 @@ class AgentLoop:
         self.cfg = agent_cfg
         self.config = config
         self.db = db
-        self.vault = Vault()
-        self.llm = LLMClient(self.vault, config)
+        self.vault = Vault(db=self.db)
+        self.llm = LLMClient(self.vault, config, db=self.db)
         self.memory = MemoryManager(
             agent_cfg.role, agent_cfg.session_id, db, user_id=agent_cfg.user_id
         )
@@ -524,7 +528,8 @@ class AgentLoop:
             route.provider = ov_provider
             route.model = ov_model
             route.cost_per_1k = 0.0  # biaya nyata model override tak dipetakan; jangan tebak
-        if self.config.daily_budget_usd is not None:
+        budget_cfg = await self.settings.get_budget_config(self.config)
+        if budget_cfg["daily_budget_usd"] is not None:
             try:
                 budget_status = await CostBudgetGuard(self.db, self.config).check_today()
                 if budget_status.hard_stopped and route.provider != "ollama":
@@ -808,6 +813,21 @@ class AgentLoop:
                         approval_id=approval_id,
                         preview=approval_preview(pending_tool.tool_input),
                     )
+                elif pending_tool.tool_name == "spawn_subagent":
+                    sub_label = str(
+                        pending_tool.tool_input.get("label")
+                        or pending_tool.tool_input.get("role")
+                        or f"{len(pending_tool.tool_input.get('tasks') or [])} subagents"
+                    )
+                    yield AgentEvent(
+                        type="subagent",
+                        text="start",
+                        detail=sub_label,
+                        preview=approval_preview(pending_tool.tool_input),
+                    )
+                    yield AgentEvent(
+                        type="status", text="tool", detail=f"spawn_subagent({sub_label})"
+                    )
                 else:
                     # Status: tool akan dijalankan — tampilkan nama tool + parameter utamanya
                     # agar user bisa lihat path/command apa yang sedang dijelajahi.
@@ -821,6 +841,17 @@ class AgentLoop:
                     approval_id=approval_id,
                     bypass_approval=bypass_approval,
                 )
+                if pending_tool.tool_name == "spawn_subagent":
+                    yield AgentEvent(
+                        type="subagent",
+                        text="done",
+                        detail=str(
+                            pending_tool.tool_input.get("label")
+                            or pending_tool.tool_input.get("role")
+                            or "subagents"
+                        ),
+                        usage=result if isinstance(result, dict) else {"summary": str(result)},
+                    )
                 turn.tool_calls.append(
                     {"name": pending_tool.tool_name, "input": pending_tool.tool_input}
                 )
@@ -938,6 +969,7 @@ class AgentLoop:
             "memory_write",
             "build_sandbox_image",
             "task_graph_submit",
+            "spawn_subagent",
             "sandbox_persist_enable",
         ):
             input_data = {
@@ -945,9 +977,17 @@ class AgentLoop:
                 "_session_id": self.cfg.session_id,
                 "_role": self.cfg.role,
             }
-        # task_graph_submit, memory_search, dan memory_write butuh identitas user.
-        if name in ("task_graph_submit", "memory_search", "memory_write"):
+        # task_graph_submit, spawn_subagent, memory_search, dan memory_write butuh identitas user.
+        if name in ("task_graph_submit", "spawn_subagent", "memory_search", "memory_write"):
             input_data = {**input_data, "_user_id": self.cfg.user_id}
+        if name == "spawn_subagent":
+            input_data = {
+                **input_data,
+                "_access_role": self.cfg.access_role,
+                "_subagent_depth": self.cfg.subagent_depth,
+                "_workspace_override": self.cfg.workspace_override,
+                "_workdir_roots": self.cfg.workdir_roots,
+            }
         # Audit 2026-09-25 (#11): db_query butuh access_role user sesi (admin-only
         # saat auth aktif). Disuntik sistem — model tak bisa mengarangnya karena
         # nilai dari model ditimpa di sini.
@@ -1055,14 +1095,28 @@ class AgentLoop:
     def _taint_requires_approval(self, name: str) -> bool:
         """True bila tool kanal-keluar dipanggil SETELAH turn ini membaca data
         privat (keputusan 2026-09-26, lihat _PRIVATE_DATA_TOOLS)."""
-        return name in _EXFIL_TOOLS and self._private_data_read
+        if not self._private_data_read:
+            return False
+        return name in _EXFIL_TOOLS or name.startswith("custom__")
 
     def _truncate_tool_output(self, result: dict) -> dict:
         """Potong field teks panjang ke tool_max_output (token-first §1.4) secara seragam."""
         return truncate_tool_output(result, self.config.tool_max_output)
 
     def _tool_allowed(self, name: str) -> bool:
-        return _soul_allows_tool(self._soul, name)
+        cfg = getattr(self, "cfg", None)
+        if cfg is not None:
+            if name == "spawn_subagent" and cfg.subagent_depth >= 2:
+                return False
+            if cfg.allowed_tools_override is not None and name not in cfg.allowed_tools_override:
+                return False
+        if _soul_allows_tool(self._soul, name):
+            return True
+        if name.startswith("custom__") and cfg is not None:
+            tool_obj = TOOL_REGISTRY.get(name)
+            allowed_roles = getattr(tool_obj, "allowed_roles", ())
+            return cfg.role in allowed_roles
+        return False
 
     def _tools_for_role(self) -> list:
         """Nit #1: hanya kirim schema tool yang diizinkan ke LLM."""

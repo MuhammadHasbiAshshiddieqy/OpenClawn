@@ -1,0 +1,316 @@
+"""Registry CRUD untuk `custom_tools` + loader dinamis ke `TOOL_REGISTRY`."""
+
+from __future__ import annotations
+
+import json
+import re
+
+from infra.database import DatabaseManager
+from infra.logging import log
+from tools import TOOL_REGISTRY
+from tools.custom_tool import (
+    CUSTOM_TOOL_PREFIX,
+    CustomHTTPTool,
+    CustomToolSpec,
+    render_request,
+)
+from tools.web import ALLOWED_METHODS, _ssrf_guard
+
+TOOL_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{1,31}$")
+
+
+def _parse_json_obj(
+    raw: str | dict | None, field_name: str, default: dict
+) -> tuple[dict, str | None]:
+    if raw is None or raw == "":
+        return dict(default), None
+    if isinstance(raw, dict):
+        return raw, None
+    try:
+        parsed = json.loads(str(raw))
+    except json.JSONDecodeError as exc:
+        return {}, f"{field_name} harus JSON object valid: {exc}"
+    if not isinstance(parsed, dict):
+        return {}, f"{field_name} harus berupa JSON object {{...}}"
+    return parsed, None
+
+
+def _row_to_spec(row: dict) -> CustomToolSpec:
+    headers, _ = _parse_json_obj(row.get("headers_json"), "headers_json", {})
+    params_schema, _ = _parse_json_obj(
+        row.get("params_schema_json"),
+        "params_schema_json",
+        {"type": "object", "properties": {}},
+    )
+    try:
+        roles = json.loads(row.get("allowed_roles_json") or '["dev"]')
+        if not isinstance(roles, list):
+            roles = ["dev"]
+    except (json.JSONDecodeError, TypeError):
+        roles = ["dev"]
+    return CustomToolSpec(
+        id=int(row["id"]),
+        name=str(row["name"]),
+        description=str(row.get("description") or ""),
+        method=str(row.get("method") or "GET").upper(),
+        url_template=str(row.get("url_template") or ""),
+        headers={str(k): str(v) for k, v in headers.items()},
+        body_template=str(row.get("body_template") or ""),
+        params_schema=params_schema,
+        allowed_roles=tuple(str(r) for r in roles if str(r).strip()),
+        timeout_sec=max(3, min(60, int(row.get("timeout_sec") or 20))),
+        requires_approval=bool(row.get("requires_approval", 1)),
+        enabled=bool(row.get("enabled", 1)),
+    )
+
+
+def _spec_to_dict(spec: CustomToolSpec) -> dict:
+    return {
+        "id": spec.id,
+        "name": spec.name,
+        "registry_name": spec.registry_name,
+        "description": spec.description,
+        "method": spec.method,
+        "url_template": spec.url_template,
+        "headers": spec.headers,
+        "headers_json": json.dumps(spec.headers, indent=2),
+        "body_template": spec.body_template,
+        "params_schema": spec.params_schema,
+        "params_schema_json": json.dumps(spec.params_schema, indent=2),
+        "allowed_roles": list(spec.allowed_roles),
+        "timeout_sec": spec.timeout_sec,
+        "requires_approval": spec.requires_approval,
+        "enabled": spec.enabled,
+        "uses_vault": spec.uses_vault(),
+    }
+
+
+def _validate_fields(
+    name: str,
+    description: str,
+    method: str,
+    url_template: str,
+    headers_json: str | dict | None,
+    params_schema_json: str | dict | None,
+    allowed_roles: list[str] | None,
+    timeout_sec: int,
+) -> tuple[dict | None, str | None]:
+    slug = (name or "").strip().lower()
+    if not TOOL_SLUG_RE.match(slug):
+        return None, "Nama tool harus lowercase [a-z0-9_-], panjang 2–32 karakter"
+    desc = (description or "").strip()
+    if not desc:
+        return None, "Deskripsi tool wajib diisi"
+    meth = (method or "GET").strip().upper()
+    if meth not in ALLOWED_METHODS:
+        return None, f"HTTP method harus salah satu dari {', '.join(sorted(ALLOWED_METHODS))}"
+    url_t = (url_template or "").strip()
+    if not url_t.startswith(("http://", "https://")):
+        return None, "URL template wajib diawali http:// atau https://"
+    headers, err = _parse_json_obj(headers_json, "headers_json", {})
+    if err:
+        return None, err
+    params_schema, err = _parse_json_obj(
+        params_schema_json,
+        "params_schema_json",
+        {"type": "object", "properties": {}},
+    )
+    if err:
+        return None, err
+    if params_schema.get("type") != "object":
+        return None, 'params_schema_json wajib memiliki "type": "object"'
+    roles = [str(r).strip() for r in (allowed_roles or []) if str(r).strip()]
+    if not roles:
+        roles = ["dev"]
+    timeout_clamped = max(3, min(60, int(timeout_sec or 20)))
+    return (
+        {
+            "name": slug,
+            "description": desc[:300],
+            "method": meth,
+            "url_template": url_t,
+            "headers_json": json.dumps({str(k): str(v) for k, v in headers.items()}),
+            "params_schema_json": json.dumps(params_schema),
+            "allowed_roles_json": json.dumps(roles),
+            "timeout_sec": timeout_clamped,
+        },
+        None,
+    )
+
+
+class CustomToolRegistry:
+    """Kelola custom HTTP tools di DB & sinkronkan ke `TOOL_REGISTRY`."""
+
+    def __init__(self, db: DatabaseManager):
+        self.db = db
+
+    async def list_tools(self) -> list[dict]:
+        rows = await self.db.fetchall("SELECT * FROM custom_tools ORDER BY id DESC")
+        return [_spec_to_dict(_row_to_spec(r)) for r in rows]
+
+    async def get_tool(self, tool_id: int) -> CustomToolSpec | None:
+        row = await self.db.fetchone("SELECT * FROM custom_tools WHERE id=?", (tool_id,))
+        return _row_to_spec(row) if row else None
+
+    async def create_tool(
+        self,
+        *,
+        name: str,
+        description: str,
+        method: str = "GET",
+        url_template: str,
+        headers_json: str | dict | None = None,
+        body_template: str = "",
+        params_schema_json: str | dict | None = None,
+        allowed_roles: list[str] | None = None,
+        timeout_sec: int = 20,
+        requires_approval: bool = True,
+    ) -> dict:
+        clean, err = _validate_fields(
+            name,
+            description,
+            method,
+            url_template,
+            headers_json,
+            params_schema_json,
+            allowed_roles,
+            timeout_sec,
+        )
+        if err or not clean:
+            return {"ok": False, "error": err or "invalid input"}
+        try:
+            await self.db.execute(
+                """INSERT INTO custom_tools
+                   (name, description, method, url_template, headers_json, body_template,
+                    params_schema_json, allowed_roles_json, timeout_sec, requires_approval, enabled)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,1)""",
+                (
+                    clean["name"],
+                    clean["description"],
+                    clean["method"],
+                    clean["url_template"],
+                    clean["headers_json"],
+                    (body_template or "").strip(),
+                    clean["params_schema_json"],
+                    clean["allowed_roles_json"],
+                    clean["timeout_sec"],
+                    1 if requires_approval else 0,
+                ),
+            )
+        except Exception as exc:  # noqa: BLE001 — kemungkinan UNIQUE(name)
+            return {"ok": False, "error": f"Gagal membuat custom tool: {exc}"}
+        await self.load_all()
+        row = await self.db.fetchone("SELECT * FROM custom_tools WHERE name=?", (clean["name"],))
+        return {"ok": True, "tool": _spec_to_dict(_row_to_spec(row)) if row else None}
+
+    async def update_tool(
+        self,
+        tool_id: int,
+        *,
+        name: str,
+        description: str,
+        method: str = "GET",
+        url_template: str,
+        headers_json: str | dict | None = None,
+        body_template: str = "",
+        params_schema_json: str | dict | None = None,
+        allowed_roles: list[str] | None = None,
+        timeout_sec: int = 20,
+        requires_approval: bool = True,
+    ) -> dict:
+        existing = await self.get_tool(tool_id)
+        if existing is None:
+            return {"ok": False, "error": "Custom tool tidak ditemukan"}
+        clean, err = _validate_fields(
+            name,
+            description,
+            method,
+            url_template,
+            headers_json,
+            params_schema_json,
+            allowed_roles,
+            timeout_sec,
+        )
+        if err or not clean:
+            return {"ok": False, "error": err or "invalid input"}
+        try:
+            await self.db.execute(
+                """UPDATE custom_tools
+                   SET name=?, description=?, method=?, url_template=?, headers_json=?,
+                       body_template=?, params_schema_json=?, allowed_roles_json=?,
+                       timeout_sec=?, requires_approval=?, updated_at=CURRENT_TIMESTAMP
+                   WHERE id=?""",
+                (
+                    clean["name"],
+                    clean["description"],
+                    clean["method"],
+                    clean["url_template"],
+                    clean["headers_json"],
+                    (body_template or "").strip(),
+                    clean["params_schema_json"],
+                    clean["allowed_roles_json"],
+                    clean["timeout_sec"],
+                    1 if requires_approval else 0,
+                    tool_id,
+                ),
+            )
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "error": f"Gagal memperbarui custom tool: {exc}"}
+        await self.load_all()
+        updated = await self.get_tool(tool_id)
+        return {"ok": True, "tool": _spec_to_dict(updated) if updated else None}
+
+    async def set_enabled(self, tool_id: int, enabled: bool) -> dict:
+        await self.db.execute(
+            "UPDATE custom_tools SET enabled=?, updated_at=CURRENT_TIMESTAMP WHERE id=?",
+            (1 if enabled else 0, tool_id),
+        )
+        await self.load_all()
+        return {"ok": True}
+
+    async def delete_tool(self, tool_id: int) -> dict:
+        await self.db.execute("DELETE FROM custom_tools WHERE id=?", (tool_id,))
+        await self.load_all()
+        return {"ok": True}
+
+    @staticmethod
+    def _clear_registered() -> None:
+        for key in [k for k in TOOL_REGISTRY if k.startswith(CUSTOM_TOOL_PREFIX)]:
+            del TOOL_REGISTRY[key]
+
+    async def load_all(self) -> dict:
+        self._clear_registered()
+        rows = await self.db.fetchall("SELECT * FROM custom_tools WHERE enabled=1")
+        count = 0
+        for row in rows:
+            spec = _row_to_spec(row)
+            TOOL_REGISTRY[spec.registry_name] = CustomHTTPTool(spec)
+            count += 1
+        if count:
+            log.info("custom_tools_loaded", count=count)
+        return {"tools": count}
+
+    async def test_tool(
+        self,
+        tool_id: int,
+        sample_input: dict | None,
+        vault,
+        *,
+        execute: bool = False,
+    ) -> dict:
+        spec = await self.get_tool(tool_id)
+        if spec is None:
+            return {"ok": False, "error": "Custom tool tidak ditemukan"}
+        rendered = render_request(spec, sample_input or {}, mask_secrets=True)
+        ssrf_err = _ssrf_guard(rendered["url"])
+        if ssrf_err:
+            return {"ok": False, "ssrf_blocked": True, "rendered": rendered, "error": ssrf_err}
+        if not execute:
+            return {"ok": True, "dry_run": True, "rendered": rendered}
+        result = await CustomHTTPTool(spec).execute(sample_input or {}, vault, db=self.db)
+        return {
+            "ok": bool(result.get("ok")),
+            "dry_run": False,
+            "rendered": rendered,
+            "result": result,
+        }

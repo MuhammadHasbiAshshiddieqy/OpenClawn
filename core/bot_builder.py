@@ -57,7 +57,7 @@ TOOL_GROUPS: dict[str, tuple[str, ...]] = {
         "build_sandbox_image",
         "sandbox_persist_enable",
     ),
-    "agent": ("ask_user", "todo_write", "report_blocker", "task_graph_submit"),
+    "agent": ("ask_user", "todo_write", "report_blocker", "task_graph_submit", "spawn_subagent"),
 }
 
 _READ_ONLY_TOOLS = frozenset(
@@ -102,6 +102,7 @@ TOOL_PRESETS: dict[str, tuple[str, ...]] = {
         "pdf_write",
         "todo_write",
         "ask_user",
+        "spawn_subagent",
     ),
     "developer": (
         "glob",
@@ -137,6 +138,7 @@ TOOL_PRESETS: dict[str, tuple[str, ...]] = {
         "ask_user",
         "report_blocker",
         "task_graph_submit",
+        "spawn_subagent",
     ),
     "writer": (
         "file_read",
@@ -175,6 +177,7 @@ TOOL_PRESETS: dict[str, tuple[str, ...]] = {
         "memory_write",
         "todo_write",
         "ask_user",
+        "spawn_subagent",
     ),
 }
 

@@ -1,38 +1,142 @@
 import base64
 import hashlib
 import os
+import re
 
-from cryptography.fernet import Fernet
+from cryptography.fernet import Fernet, InvalidToken
+
+_FERNET_KEY_ENV = "OPENCLAWN_ENCRYPTION_KEY"
+SECRET_KEY_RE = re.compile(r"^[A-Z][A-Z0-9_]{1,63}$")
+PROVIDER_ENV_KEYS: tuple[tuple[str, str], ...] = (
+    ("GOOGLE_API_KEY", "Gemini"),
+    ("ANTHROPIC_API_KEY", "Claude / Anthropic"),
+    ("OPENAI_API_KEY", "OpenAI"),
+    ("TAVILY_API_KEY", "Tavily Web Search"),
+)
+
+
+def is_encryption_configured() -> bool:
+    """True bila OPENCLAWN_ENCRYPTION_KEY diset sehingga secret DB bisa dienkripsi."""
+    return bool(os.environ.get(_FERNET_KEY_ENV))
 
 
 class Vault:
     """
     Credential tidak pernah masuk context/prompt — hanya diinjeksi saat outbound request.
     Jangan pernah log nilai dari vault.
+
+    Mendukung fallback terenkripsi dari tabel `vault_secrets` bila `db` diberikan dan
+    `OPENCLAWN_ENCRYPTION_KEY` aktif, lalu fallback ke environment variable.
     """
 
-    def __init__(self):
+    def __init__(self, db=None):
+        self._db = db
         self._cache: dict[str, str] = {}
+
+    def clear_cache(self) -> None:
+        self._cache.clear()
 
     async def get(self, key: str) -> str:
         if key in self._cache:
             return self._cache[key]
+        if self._db is not None and is_encryption_configured():
+            try:
+                row = await self._db.fetchone(
+                    "SELECT ciphertext FROM vault_secrets WHERE key_name=?",
+                    (key,),
+                )
+            except Exception:  # noqa: BLE001 — DB lama/test tanpa tabel vault_secrets fallback ke env
+                row = None
+            if row and row.get("ciphertext"):
+                try:
+                    value = decrypt_secret(row["ciphertext"])
+                    if value:
+                        self._cache[key] = value
+                        return value
+                except (InvalidToken, ValueError):
+                    pass
         value = os.environ.get(key)
         if not value:
-            raise ValueError(f"Credential '{key}' tidak ditemukan di environment")
+            raise ValueError(f"Credential '{key}' tidak ditemukan di vault maupun environment")
         self._cache[key] = value
         return value
 
 
-# ── Enkripsi-at-rest untuk credential yang HARUS disimpan di DB ────────────────
-# Beda dari Vault di atas (env-var-backed, satu key statis per nama per deploy):
-# ini untuk data seperti mcp_servers.env — env var subprocess MCP per-baris yang
-# user isi lewat API/UI, bukan dikenal saat deploy. CLAUDE.md §1.2 "credential
-# tidak pernah masuk tabel DB" — dependency `cryptography` disetujui owner
-# eksplisit untuk menutup gap ini (audit produksi 2026-07-28), lihat CLAUDE.md §7
-# "Pengecualian sadar #4".
+class VaultStore:
+    """CRUD metadata & secret terenkripsi-at-rest di tabel `vault_secrets`.
 
-_FERNET_KEY_ENV = "OPENCLAWN_ENCRYPTION_KEY"
+    Tidak pernah mengembalikan plaintext maupun ciphertext lewat `list_keys()`.
+    Gagal keras (ValueError) saat `set_secret()` dipanggil tanpa
+    `OPENCLAWN_ENCRYPTION_KEY` (CLAUDE.md §1.2).
+    """
+
+    def __init__(self, db):
+        self.db = db
+
+    async def set_secret(self, key_name: str, plaintext: str, description: str = "") -> dict:
+        key = (key_name or "").strip().upper()
+        if not SECRET_KEY_RE.match(key):
+            raise ValueError(
+                "Nama key harus huruf besar/angka/underscore, diawali huruf (mis. MY_API_KEY)"
+            )
+        if not plaintext or not plaintext.strip():
+            raise ValueError("Nilai secret tidak boleh kosong")
+        ciphertext = encrypt_secret(plaintext.strip())
+        await self.db.execute(
+            """INSERT INTO vault_secrets (key_name, ciphertext, description, updated_at)
+               VALUES (?, ?, ?, CURRENT_TIMESTAMP)
+               ON CONFLICT(key_name) DO UPDATE SET
+                   ciphertext=excluded.ciphertext,
+                   description=excluded.description,
+                   updated_at=CURRENT_TIMESTAMP""",
+            (key, ciphertext, (description or "").strip()[:160]),
+        )
+        return {"ok": True, "key_name": key}
+
+    async def delete_secret(self, key_name: str) -> dict:
+        key = (key_name or "").strip().upper()
+        if not SECRET_KEY_RE.match(key):
+            return {"ok": False, "error": "invalid key name"}
+        await self.db.execute("DELETE FROM vault_secrets WHERE key_name=?", (key,))
+        return {"ok": True, "key_name": key}
+
+    async def list_keys(self) -> list[dict]:
+        """Kembalikan metadata key saja — TIDAK PERNAH nilai secret/ciphertext."""
+        rows = await self.db.fetchall(
+            "SELECT key_name, description, updated_at FROM vault_secrets ORDER BY key_name"
+        )
+        db_map: dict[str, dict] = {
+            r["key_name"]: {
+                "key_name": r["key_name"],
+                "description": r.get("description") or "",
+                "updated_at": str(r.get("updated_at") or ""),
+                "source": "vault",
+                "configured": True,
+            }
+            for r in rows
+        }
+        return list(db_map.values())
+
+    async def provider_key_status(self) -> list[dict]:
+        """Status ketersediaan API key provider (tanpa membocorkan nilai)."""
+        vault_rows = {r["key_name"] for r in await self.list_keys()}
+        out: list[dict] = []
+        for key_name, label in PROVIDER_ENV_KEYS:
+            in_vault = key_name in vault_rows
+            in_env = bool(os.environ.get(key_name))
+            source = "vault" if in_vault else ("env" if in_env else "missing")
+            out.append(
+                {
+                    "key_name": key_name,
+                    "label": label,
+                    "configured": in_vault or in_env,
+                    "source": source,
+                }
+            )
+        return out
+
+
+# ── Enkripsi-at-rest untuk credential yang HARUS disimpan di DB ────────────────
 
 
 def _derive_fernet_key(raw: str) -> bytes:
@@ -47,7 +151,7 @@ def _get_fernet() -> Fernet:
     if not key:
         raise ValueError(
             f"{_FERNET_KEY_ENV} tidak diset — wajib untuk menyimpan credential at-rest "
-            "(mis. env var server MCP). Generate: "
+            "(mis. env var server MCP atau secret Vault). Generate: "
             'python3 -c "import secrets; print(secrets.token_urlsafe(32))" lalu isi di .env.'
         )
     return Fernet(_derive_fernet_key(key))

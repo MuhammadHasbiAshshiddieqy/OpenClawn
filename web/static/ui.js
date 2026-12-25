@@ -175,4 +175,215 @@
             })
             .catch(function () {});
     }
+
+    // ── Tabbed panel controller (.tabs-bar / .tab-btn / .tab-panel) ─────────
+    document.querySelectorAll('.tabs-bar').forEach(function (bar) {
+        const btns = Array.from(bar.querySelectorAll('.tab-btn[data-tab]'));
+        if (!btns.length) return;
+        function activate(tabName, updateHash) {
+            btns.forEach(function (btn) {
+                const match = btn.dataset.tab === tabName;
+                btn.classList.toggle('active', match);
+                btn.setAttribute('aria-selected', match ? 'true' : 'false');
+            });
+            document.querySelectorAll('.tab-panel[data-tab-panel]').forEach(function (panel) {
+                panel.hidden = panel.dataset.tabPanel !== tabName;
+            });
+            if (updateHash) {
+                try { history.replaceState(null, '', '#' + tabName); } catch (_) {}
+            }
+        }
+        btns.forEach(function (btn) {
+            btn.addEventListener('click', function () { activate(btn.dataset.tab, true); });
+        });
+        const hash = (window.location.hash || '').replace(/^#/, '');
+        const initial = btns.some(function (b) { return b.dataset.tab === hash; }) ? hash : btns[0].dataset.tab;
+        activate(initial, false);
+        window.addEventListener('hashchange', function () {
+            const h = (window.location.hash || '').replace(/^#/, '');
+            if (btns.some(function (b) { return b.dataset.tab === h; })) activate(h, false);
+        });
+    });
+
+    // ── Custom confirm modal (replaces native browser confirm()) ────────────
+    const confirmModal = document.getElementById('confirm-modal');
+    const confirmMsg = document.getElementById('confirm-modal-msg');
+    const confirmOk = document.getElementById('confirm-modal-ok');
+    const confirmCancel = document.getElementById('confirm-modal-cancel');
+    let pendingConfirmForm = null;
+
+    function closeConfirm() {
+        if (confirmModal) confirmModal.hidden = true;
+        pendingConfirmForm = null;
+    }
+    if (confirmCancel) confirmCancel.addEventListener('click', closeConfirm);
+    if (confirmModal) {
+        confirmModal.addEventListener('click', function (e) {
+            if (e.target === confirmModal) closeConfirm();
+        });
+    }
+    if (confirmOk) {
+        confirmOk.addEventListener('click', function () {
+            const target = pendingConfirmForm;
+            closeConfirm();
+            if (target) {
+                target.dataset.confirmed = '1';
+                if (typeof target.requestSubmit === 'function') target.requestSubmit();
+                else target.submit();
+            }
+        });
+    }
+    document.addEventListener('submit', function (e) {
+        const form = e.target;
+        if (!form || !form.dataset || !form.dataset.confirm) return;
+        if (form.dataset.confirmed === '1') {
+            delete form.dataset.confirmed;
+            return;
+        }
+        e.preventDefault();
+        if (!confirmModal || !confirmMsg) {
+            if (window.confirm(form.dataset.confirm)) {
+                form.dataset.confirmed = '1';
+                form.submit();
+            }
+            return;
+        }
+        pendingConfirmForm = form;
+        confirmMsg.textContent = form.dataset.confirm;
+        confirmModal.hidden = false;
+        if (confirmOk) confirmOk.focus();
+    });
+
+    // ── Command Palette (⌘K / Ctrl+K) ───────────────────────────────────────
+    const cmdOverlay = document.getElementById('cmd-palette');
+    const cmdInput = document.getElementById('cmd-input');
+    const cmdList = document.getElementById('cmd-list');
+    const cmdEmpty = document.getElementById('cmd-empty');
+    const cmdTrigger = document.getElementById('cmd-trigger-btn');
+    const cmdData = window.OPENCLAWN_CMD || { roles: [], labels: {} };
+    const L = cmdData.labels || {};
+
+    function buildCommands() {
+        const items = [
+            { group: L.actions || 'Actions', title: L.actTheme || 'Toggle Dark / Light theme', hint: 'theme', run: function () { if (themeBtn) themeBtn.click(); } },
+            { group: L.actions || 'Actions', title: L.actNewBot || 'Create a new Bot', hint: '/bots', href: '/bots' },
+            { group: L.actions || 'Actions', title: L.actNewTool || 'Create a Custom HTTP Tool', hint: '/tools', href: '/tools#custom' },
+            { group: L.actions || 'Actions', title: L.actNewSkill || 'Create a new Skill', hint: '/skills', href: '/skills#create-skill' },
+            { group: L.actions || 'Actions', title: L.actVault || 'Open Vault & Secrets', hint: '/settings#vault', href: '/settings#vault' },
+            { group: L.actions || 'Actions', title: L.actPolicy || 'Simulate Tool Policy', hint: '/policy', href: '/policy' },
+            { group: L.pages || 'Pages', title: 'Chat', hint: '/', href: '/' },
+            { group: L.pages || 'Pages', title: 'Bots', hint: '/bots', href: '/bots' },
+            { group: L.pages || 'Pages', title: 'Conversations', hint: '/conversations', href: '/conversations' },
+            { group: L.pages || 'Pages', title: 'Autopilots', hint: '/autopilots', href: '/autopilots' },
+            { group: L.pages || 'Pages', title: 'Approvals', hint: '/approvals/center', href: '/approvals/center' },
+            { group: L.pages || 'Pages', title: 'Activity', hint: '/activity', href: '/activity' },
+            { group: L.pages || 'Pages', title: 'Task Graphs', hint: '/tasks', href: '/tasks' },
+            { group: L.pages || 'Pages', title: 'Metrics', hint: '/metrics', href: '/metrics' },
+            { group: L.pages || 'Pages', title: 'Skills & Memory', hint: '/skills', href: '/skills' },
+            { group: L.pages || 'Pages', title: 'Tools Hub', hint: '/tools', href: '/tools' },
+            { group: L.pages || 'Pages', title: 'MCP Registry', hint: '/mcp', href: '/mcp' },
+            { group: L.pages || 'Pages', title: 'Router & Models', hint: '/router', href: '/router' },
+            { group: L.pages || 'Pages', title: 'Policy Engine', hint: '/policy', href: '/policy' },
+            { group: L.pages || 'Pages', title: 'Role Studio', hint: '/studio', href: '/studio' },
+            { group: L.pages || 'Pages', title: 'Settings', hint: '/settings', href: '/settings' },
+        ];
+        (cmdData.roles || []).forEach(function (r) {
+            items.push({
+                group: L.roles || 'Agents',
+                title: (r.slug || '').toUpperCase() + ' — ' + (r.name || ''),
+                hint: r.desc || '',
+                href: '/?role=' + encodeURIComponent(r.slug || ''),
+            });
+        });
+        return items;
+    }
+
+    let cmdFiltered = [];
+    let cmdIdx = 0;
+
+    function renderCommands(query) {
+        if (!cmdList || !cmdEmpty) return;
+        const q = (query || '').trim().toLowerCase();
+        const all = buildCommands();
+        cmdFiltered = !q ? all : all.filter(function (it) {
+            return (it.title + ' ' + it.hint + ' ' + it.group).toLowerCase().indexOf(q) !== -1;
+        });
+        cmdIdx = 0;
+        cmdList.innerHTML = '';
+        cmdEmpty.hidden = cmdFiltered.length > 0;
+        let lastGroup = '';
+        cmdFiltered.forEach(function (it, i) {
+            if (it.group !== lastGroup) {
+                lastGroup = it.group;
+                const g = document.createElement('div');
+                g.className = 'cmd-group-label';
+                g.textContent = it.group;
+                cmdList.appendChild(g);
+            }
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'cmd-item' + (i === 0 ? ' active' : '');
+            btn.dataset.idx = String(i);
+            btn.innerHTML = '<span>' + escapeText(it.title) + '</span><span class="cmd-hint">' + escapeText(it.hint) + '</span>';
+            btn.addEventListener('click', function () { runCommand(i); });
+            cmdList.appendChild(btn);
+        });
+    }
+
+    function runCommand(idx) {
+        const item = cmdFiltered[idx];
+        closeCmdPalette();
+        if (!item) return;
+        if (typeof item.run === 'function') item.run();
+        else if (item.href) window.location.href = item.href;
+    }
+
+    function openCmdPalette() {
+        if (!cmdOverlay || !cmdInput) return;
+        cmdOverlay.hidden = false;
+        cmdInput.value = '';
+        renderCommands('');
+        cmdInput.focus();
+    }
+
+    function closeCmdPalette() {
+        if (!cmdOverlay) return;
+        cmdOverlay.hidden = true;
+    }
+
+    function moveCmdSelection(delta) {
+        if (!cmdFiltered.length || !cmdList) return;
+        cmdIdx = (cmdIdx + delta + cmdFiltered.length) % cmdFiltered.length;
+        cmdList.querySelectorAll('.cmd-item').forEach(function (el) {
+            const active = Number(el.dataset.idx) === cmdIdx;
+            el.classList.toggle('active', active);
+            if (active && el.scrollIntoView) el.scrollIntoView({ block: 'nearest' });
+        });
+    }
+
+    if (cmdTrigger) cmdTrigger.addEventListener('click', openCmdPalette);
+    if (cmdOverlay) {
+        cmdOverlay.addEventListener('click', function (e) {
+            if (e.target === cmdOverlay) closeCmdPalette();
+        });
+    }
+    if (cmdInput) {
+        cmdInput.addEventListener('input', function () { renderCommands(cmdInput.value); });
+        cmdInput.addEventListener('keydown', function (e) {
+            if (e.key === 'ArrowDown') { e.preventDefault(); moveCmdSelection(1); }
+            else if (e.key === 'ArrowUp') { e.preventDefault(); moveCmdSelection(-1); }
+            else if (e.key === 'Enter') { e.preventDefault(); runCommand(cmdIdx); }
+            else if (e.key === 'Escape') { e.preventDefault(); closeCmdPalette(); }
+        });
+    }
+    document.addEventListener('keydown', function (e) {
+        if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+            e.preventDefault();
+            if (cmdOverlay && !cmdOverlay.hidden) closeCmdPalette();
+            else openCmdPalette();
+        } else if (e.key === 'Escape') {
+            if (confirmModal && !confirmModal.hidden) closeConfirm();
+            else if (cmdOverlay && !cmdOverlay.hidden) closeCmdPalette();
+        }
+    });
 })();

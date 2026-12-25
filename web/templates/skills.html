@@ -8,6 +8,12 @@
 
 {% block content %}
 <div class="page page-wide">
+    {% if msg %}
+    <div class="banner banner-safe saved-banner">{{ t('skills.msg_' ~ msg) }}</div>
+    {% endif %}
+    {% if error %}
+    <div class="audit-result is-bad" style="margin-bottom:14px;">{{ error }}</div>
+    {% endif %}
     <div class="skill-counts">
         <div class="count-chip active">
             <span class="num">{{ counts.active }}</span> {{ t('skills.active') }}
@@ -60,6 +66,58 @@
         </div>
     </details>
 
+    {% if is_admin %}
+    <section class="page-section" id="create-skill">
+        <div class="section-head-row">
+            <h2 id="skill-form-heading">{{ t('skills.crud_title') }}</h2>
+            <button type="button" id="btn-reset-skill-form" class="btn-ghost btn-sm" hidden>{{ t('skills.crud_cancel_btn') }}</button>
+        </div>
+        <div class="card">
+            <form method="post" action="/skills/create" id="skill-crud-form" class="field-stack">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <div class="sim-grid">
+                    <div class="field">
+                        <label for="sk-role">{{ t('skills.col_role') }}</label>
+                        <select id="sk-role" name="role">
+                            {% for r in roles %}<option value="{{ r }}">{{ r|upper }}</option>{% endfor %}
+                        </select>
+                    </div>
+                    <div class="field">
+                        <label for="sk-name">{{ t('skills.crud_name') }}</label>
+                        <input type="text" id="sk-name" name="skill_name" maxlength="120" placeholder="Code Review Checklist" required>
+                    </div>
+                    <div class="field">
+                        <label for="sk-status">{{ t('skills.crud_status') }}</label>
+                        <select id="sk-status" name="status">
+                            <option value="draft">draft</option>
+                            <option value="active">active</option>
+                            <option value="archived">archived</option>
+                        </select>
+                    </div>
+                    <div class="field">
+                        <label for="sk-vis">{{ t('skills.crud_visibility') }}</label>
+                        <select id="sk-vis" name="visibility">
+                            <option value="private">private</option>
+                            <option value="shared">shared</option>
+                        </select>
+                    </div>
+                </div>
+                <div class="field">
+                    <label for="sk-trigger">{{ t('skills.crud_trigger') }}</label>
+                    <input type="text" id="sk-trigger" name="trigger_pattern" maxlength="200" placeholder="review, pr, diff, audit">
+                </div>
+                <div class="field">
+                    <label for="sk-content">{{ t('skills.crud_content') }}</label>
+                    <textarea id="sk-content" name="skill_content" rows="4" placeholder="Step-by-step instructions or checklist..." required></textarea>
+                </div>
+                <div class="form-actions">
+                    <button type="submit" id="btn-save-skill" class="btn-primary">{{ t('skills.crud_create_btn') }}</button>
+                </div>
+            </form>
+        </div>
+    </section>
+    {% endif %}
+
     <section class="page-section">
         {% if not skills %}
         <div class="empty-state muted">{{ t('skills.no_skills') }}</div>
@@ -76,12 +134,13 @@
                         <th>{{ t('skills.col_idle') }}</th>
                         <th>{{ t('skills.col_used') }}</th>
                         <th>{{ t('skills.col_confidence') }}</th>
+                        {% if is_admin %}<th>{{ t('skills.col_actions') }}</th>{% endif %}
                     </tr>
                 </thead>
                 <tbody>
                     {% for s in skills %}
                     <tr class="{{ 'near-archive' if s.near_archive else '' }} {{ 'is-archived' if s.status == 'archived' else '' }}">
-                        <td><strong>{{ s.skill_name }}</strong></td>
+                        <td><strong>{{ s.skill_name }}</strong> <span class="muted" style="font-size:.72rem;">v{{ s.version or 1 }}</span></td>
                         <td><span class="role-dot role-{{ s.role }}"></span>{{ s.role|upper }}</td>
                         <td><span class="tag status-{{ s.status }}">{{ s.status }}</span></td>
                         <td>
@@ -110,6 +169,33 @@
                         <td class="muted num-cell">{{ s.days_idle }}{{ t('skills.days_suffix') }}</td>
                         <td class="num-cell">{{ s.use_count }}</td>
                         <td class="muted num-cell">{{ '%.1f'|format(s.confidence or 0) }}</td>
+                        {% if is_admin %}
+                        <td class="action-cell">
+                            <div class="action-group-inline">
+                                <button type="button" class="btn-ghost btn-sm btn-edit-skill"
+                                        data-skill='{{ {"id": s.id, "role": s.role, "skill_name": s.skill_name, "trigger_pattern": s.trigger_pattern or "", "skill_content": s.skill_content or "", "status": s.status, "visibility": s.visibility}|tojson }}'>
+                                    {{ t('tools.edit_btn') }}
+                                </button>
+                                {% if s.status != 'active' %}
+                                <form method="post" action="/skills/{{ s.id }}/status" class="inline-form">
+                                    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                                    <input type="hidden" name="status" value="active">
+                                    <button type="submit" class="btn-ghost btn-sm">{{ t('skills.crud_promote_btn') }}</button>
+                                </form>
+                                {% else %}
+                                <form method="post" action="/skills/{{ s.id }}/status" class="inline-form">
+                                    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                                    <input type="hidden" name="status" value="archived">
+                                    <button type="submit" class="btn-ghost btn-sm">{{ t('skills.crud_archive_btn') }}</button>
+                                </form>
+                                {% endif %}
+                                <form method="post" action="/skills/{{ s.id }}/delete" class="inline-form" data-confirm="{{ t('skills.crud_delete_confirm') }}">
+                                    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                                    <button type="submit" class="btn-ghost btn-sm danger">{{ t('skills.crud_delete_btn') }}</button>
+                                </form>
+                            </div>
+                        </td>
+                        {% endif %}
                     </tr>
                     {% endfor %}
                 </tbody>
@@ -310,4 +396,41 @@
         </div>
     </section>
 </div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+    'use strict';
+    const form = document.getElementById('skill-crud-form');
+    const heading = document.getElementById('skill-form-heading');
+    const saveBtn = document.getElementById('btn-save-skill');
+    const resetBtn = document.getElementById('btn-reset-skill-form');
+    if (!form) return;
+    function resetForm() {
+        form.action = '/skills/create';
+        form.reset();
+        if (heading) heading.textContent = {{ t('skills.crud_title')|tojson }};
+        if (saveBtn) saveBtn.textContent = {{ t('skills.crud_create_btn')|tojson }};
+        if (resetBtn) resetBtn.hidden = true;
+    }
+    if (resetBtn) resetBtn.addEventListener('click', resetForm);
+    document.querySelectorAll('.btn-edit-skill').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+            const s = JSON.parse(btn.dataset.skill || '{}');
+            form.action = '/skills/' + s.id + '/update';
+            document.getElementById('sk-role').value = s.role || 'pm';
+            document.getElementById('sk-name').value = s.skill_name || '';
+            document.getElementById('sk-trigger').value = s.trigger_pattern || '';
+            document.getElementById('sk-content').value = s.skill_content || '';
+            document.getElementById('sk-status').value = s.status || 'draft';
+            document.getElementById('sk-vis').value = (s.visibility === 'shared') ? 'shared' : 'private';
+            if (heading) heading.textContent = {{ t('skills.crud_edit_title')|tojson }} + ': ' + (s.skill_name || '');
+            if (saveBtn) saveBtn.textContent = {{ t('skills.crud_update_btn')|tojson }};
+            if (resetBtn) resetBtn.hidden = false;
+            document.getElementById('create-skill').scrollIntoView({ behavior: 'smooth' });
+        });
+    });
+})();
+</script>
 {% endblock %}

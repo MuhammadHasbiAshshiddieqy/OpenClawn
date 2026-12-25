@@ -56,6 +56,13 @@ def _trust_mode_exempt(name: str, tool_input: dict) -> bool:
     """True bila panggilan ini TAK boleh dilewati trust mode."""
     if name in _TRUST_MODE_EXEMPT:
         return True
+    if name.startswith("custom__"):
+        from tools import TOOL_REGISTRY
+
+        tool_obj = TOOL_REGISTRY.get(name)
+        if tool_obj is not None and callable(getattr(tool_obj, "uses_vault_credential", None)):
+            if tool_obj.uses_vault_credential():
+                return True
     return name == "http_request" and uses_vault_credential(tool_input)
 
 
@@ -79,6 +86,7 @@ def _format_tool_params(tool_name: str, params: dict) -> str:
         "web_fetch": "url",
         "code_run": "code",
         "ask_user": "question",
+        "spawn_subagent": "label",
     }
     key = key_map.get(tool_name)
     if key and key in params:
@@ -134,13 +142,15 @@ def _validate_tool_input(tool, input_data: dict) -> str | None:
 
 
 def _soul_allows_tool(soul: dict, name: str) -> bool:
-    """Cek `[tools] allowed` di satu soul.toml dict (mendukung wildcard MCP)."""
+    """Cek `[tools] allowed` di satu soul.toml dict (mendukung wildcard MCP & custom)."""
     allowed = soul.get("tools", {}).get("allowed", [])
     if name in allowed:
         return True
-    if name.startswith("mcp__"):
+    if name.startswith(("mcp__", "custom__")):
         for pat in allowed:
-            if pat == "mcp__*" or (pat.endswith("*") and name.startswith(pat[:-1])):
+            if pat in ("mcp__*", "custom__*") and name.startswith(pat[:-1]):
+                return True
+            if pat.endswith("*") and name.startswith(pat[:-1]):
                 return True
     return False
 

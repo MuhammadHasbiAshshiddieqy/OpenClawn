@@ -731,3 +731,19 @@ Permission dikontrol via `soul.toml[tools][allowed]` tiap role — bukan hardcod
 6. Tulis test di `tests/test_tools.py`
 
 > Tool yang mengubah state eksternal (filesystem, network write, system call) harus `requires_approval = True`.
+
+---
+
+## `tools/subagent.py` — `spawn_subagent`
+
+Delegasi subtask terisolasi ke satu subagent atau batch paralel (maks `MAX_PARALLEL_SUBAGENTS = 4`).
+- **Depth limit:** `MAX_SUBAGENT_DEPTH = 2` (ditegakkan di tool & `AgentLoop._tool_allowed()`).
+- **Isolasi & keamanan:** child selalu `autopilot=True`, `trust_mode=False`, `persist_history=False` (`{parent}:sub:{id}`), timeout `90s`. Default `read_only=True` (atau bila parent role = `security`) membatasi tool ke `READ_ONLY_SUBAGENT_TOOLS`.
+- **UI trace:** memancarkan SSE `event: subagent` (`start` / `done`) yang dirender sebagai collapsible trace card di chat.
+
+## `tools/custom_tool.py` & `core/custom_tool_registry.py` — Custom HTTP Tools (`/tools`)
+
+Tool HTTP/webhook buatan user melalui UI `/tools` (disimpan di tabel `custom_tools`, didaftarkan dinamis sebagai `custom__<slug>`).
+- **SSRF guard wajib** (`tools.web._ssrf_guard` + `_outbound_client` DNS pinning) saat eksekusi maupun dry-run test.
+- **Vault headers:** mendukung `vault:KEY` (divalidasi `custom_vault_key_allowed`, menolak `OPENCLAWN_*` dan API key LLM termasuk `OPENAI_API_KEY`; dimask saat dry-run).
+- **Approval & taint guard:** default `requires_approval=True`, exempt dari trust mode bila memakai `vault:`, dan memicu taint approval setelah pembacaan data privat.

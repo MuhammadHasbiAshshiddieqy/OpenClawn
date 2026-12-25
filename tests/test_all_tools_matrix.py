@@ -33,17 +33,18 @@ def _reset_workspace(tokens):
 
 
 def test_all_40_schemas_valid_for_providers_and_bot_builder():
-    assert len(TOOL_REGISTRY) == 40
+    builtin = {k: v for k, v in TOOL_REGISTRY.items() if not k.startswith(("mcp__", "custom__"))}
+    assert len(builtin) == 41
     grouped = {name for names in TOOL_GROUPS.values() for name in names}
-    assert grouped == set(TOOL_REGISTRY.keys()), (
-        f"TOOL_GROUPS mismatch: missing={set(TOOL_REGISTRY) - grouped}, extra={grouped - set(TOOL_REGISTRY)}"
+    assert grouped == set(builtin.keys()), (
+        f"TOOL_GROUPS mismatch: missing={set(builtin) - grouped}, extra={grouped - set(builtin)}"
     )
 
-    schemas = [tool.schema() for tool in TOOL_REGISTRY.values()]
+    schemas = [tool.schema() for tool in builtin.values()]
     ollama_tools = to_ollama_tools(schemas)
-    assert len(ollama_tools) == 40
+    assert len(ollama_tools) == 41
 
-    for name, tool in TOOL_REGISTRY.items():
+    for name, tool in builtin.items():
         s = tool.schema()
         assert s["name"] == name
         assert s.get("description") and isinstance(s["description"], str)
@@ -461,14 +462,24 @@ async def test_sandbox_web_and_agent_tools_graceful(tmp_path):
             db=db,
         )
         assert "error" in tg
+        sa_bad = await _mark("spawn_subagent").execute(
+            {"_session_id": "s-t", "_role": "dev", "role": "no_such_role", "task": "x"},
+            vault,
+            db=db,
+        )
+        assert "error" in sa_bad
+        sa_depth = await _mark("spawn_subagent").execute(
+            {"_session_id": "s-t", "_role": "dev", "_subagent_depth": 2, "role": "qa", "task": "x"},
+            vault,
+            db=db,
+        )
+        assert "error" in sa_depth and "kedalaman" in sa_depth["error"]
     finally:
         await db.close()
         _reset_workspace(tokens)
 
 
 def test_every_registered_tool_was_exercised():
-    # Runs after async matrix tests above (alphabetical order inside file).
-    assert TESTED_TOOLS == set(TOOL_REGISTRY.keys()), (
-        f"Untested tools: {set(TOOL_REGISTRY.keys()) - TESTED_TOOLS}"
-    )
+    builtin = {k for k in TOOL_REGISTRY if not k.startswith(("mcp__", "custom__"))}
+    assert TESTED_TOOLS == builtin, f"Untested tools: {builtin - TESTED_TOOLS}"
     assert asyncio.iscoroutinefunction(TOOL_REGISTRY["calc"].execute)
