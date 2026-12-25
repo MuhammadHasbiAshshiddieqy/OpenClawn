@@ -62,13 +62,22 @@ class RuntimeControl:
 
     async def is_kill_switch_active(self, db: DatabaseManager | None = None) -> bool:
         if db is not None:
+            cache = getattr(db, "_kv_cache", None)
+            if cache is not None and KILL_SWITCH_SETTING_KEY in cache:
+                cached = cache[KILL_SWITCH_SETTING_KEY]
+                if cached is not None:
+                    self._kill_switch = str(cached or "") == "1"
+                return self._kill_switch
             try:
                 row = await db.fetchone(
                     "SELECT value FROM app_settings WHERE key=?",
                     (KILL_SWITCH_SETTING_KEY,),
                 )
-                if row is not None:
-                    self._kill_switch = str(row.get("value") or "") == "1"
+                val = row.get("value") if row is not None else None
+                if cache is not None:
+                    cache[KILL_SWITCH_SETTING_KEY] = val
+                if val is not None:
+                    self._kill_switch = str(val or "") == "1"
             except Exception:  # noqa: BLE001 — fall back to in-memory flag
                 pass
         return self._kill_switch
@@ -83,6 +92,9 @@ class RuntimeControl:
                        value=excluded.value, updated_at=CURRENT_TIMESTAMP""",
                 (KILL_SWITCH_SETTING_KEY, "1" if active else "0"),
             )
+            cache = getattr(db, "_kv_cache", None)
+            if cache is not None:
+                cache[KILL_SWITCH_SETTING_KEY] = "1" if active else "0"
         aborted = 0
         if active:
             for run in list(self._runs.values()):

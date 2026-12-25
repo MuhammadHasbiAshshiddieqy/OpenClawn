@@ -6,6 +6,7 @@ integrity hashes, verification results, and HMAC-SHA256 bundle signature.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import json
@@ -67,9 +68,48 @@ class ComplianceReporter:
     async def build_agbom(self, tenant_id: str | None = None) -> dict:
         tid = current_tenant_id(tenant_id)
         chain = AuditChain(self.db)
-        chain_verify = await chain.verify()
-        chain_head = await chain.head()
-        anchors = await verify_against_anchors(self.db, self.config.audit_anchor_path)
+        (
+            chain_verify,
+            chain_head,
+            anchors,
+            skills_rows,
+            mcp_rows,
+            custom_tools_rows,
+            approval_rows,
+            eval_row,
+            guardrails,
+            budget_status,
+        ) = await asyncio.gather(
+            chain.verify(),
+            chain.head(),
+            verify_against_anchors(self.db, self.config.audit_anchor_path),
+            self.db.fetchall(
+                """SELECT role, skill_name, version, status, visibility
+                   FROM skills
+                   WHERE (tenant_id=? OR (?='default' AND tenant_id IS NULL)) AND status='active'
+                   ORDER BY role, skill_name""",
+                (tid, tid),
+            ),
+            self.db.fetchall("SELECT name, transport, enabled FROM mcp_servers ORDER BY name"),
+            self.db.fetchall(
+                "SELECT name, method, requires_approval, enabled FROM custom_tools ORDER BY name"
+            ),
+            self.db.fetchall(
+                """SELECT decision, COUNT(*) AS count
+                   FROM approval_log
+                   WHERE tenant_id=? OR (?='default' AND tenant_id IS NULL)
+                   GROUP BY decision""",
+                (tid, tid),
+            ),
+            self.db.fetchone(
+                """SELECT id, suite_name, total_cases, passed_cases, pass_rate, created_at
+                   FROM eval_runs WHERE tenant_id=? ORDER BY id DESC LIMIT 1""",
+                (tid,),
+            ),
+            GuardrailConfigStore(self.db).get_enabled(),
+            CostBudgetGuard(self.db, self.config).check_today(tenant_id=tid),
+        )
+        budget = budget_status.to_dict()
 
         roles_inv: list[dict] = []
         for role in sorted(available_roles()):
@@ -89,34 +129,6 @@ class ComplianceReporter:
                 }
             )
 
-        skills_rows = await self.db.fetchall(
-            """SELECT role, skill_name, version, status, visibility
-               FROM skills
-               WHERE (tenant_id=? OR (?='default' AND tenant_id IS NULL)) AND status='active'
-               ORDER BY role, skill_name""",
-            (tid, tid),
-        )
-        mcp_rows = await self.db.fetchall(
-            "SELECT name, transport, enabled FROM mcp_servers ORDER BY name"
-        )
-        custom_tools_rows = await self.db.fetchall(
-            "SELECT name, method, requires_approval, enabled FROM custom_tools ORDER BY name"
-        )
-        approval_rows = await self.db.fetchall(
-            """SELECT decision, COUNT(*) AS count
-               FROM approval_log
-               WHERE tenant_id=? OR (?='default' AND tenant_id IS NULL)
-               GROUP BY decision""",
-            (tid, tid),
-        )
-        eval_row = await self.db.fetchone(
-            """SELECT id, suite_name, total_cases, passed_cases, pass_rate, created_at
-               FROM eval_runs WHERE tenant_id=? ORDER BY id DESC LIMIT 1""",
-            (tid,),
-        )
-        guardrails = await GuardrailConfigStore(self.db).get_enabled()
-        budget = (await CostBudgetGuard(self.db, self.config).check_today()).to_dict()
-
         bundle = {
             "schema_version": "openclawn.agbom.v1",
             "generated_at": datetime.now(timezone.utc).isoformat(),
@@ -134,7 +146,7 @@ class ComplianceReporter:
             "budget": {
                 "daily_budget_usd": budget.get("daily_budget_usd"),
                 "daily_spend_usd": budget.get("daily_spend_usd"),
-                "hard_stop": bool(budget.get("hard_stop", False)),
+                "hard_stop": bool(budget.get("hard_stopped", False)),
             },
             "roles": roles_inv,
             "active_skills": [dict(r) for r in skills_rows],

@@ -1,5 +1,6 @@
 """Approval & Proposal routes: /approvals, /approvals/center, /approvals/summary, /approval/{id}, /approve, /proposals/resolve."""
 
+import asyncio
 import json
 import uuid
 
@@ -116,7 +117,12 @@ async def approvals_summary(request: Request):
 @router.get("/approvals/center", response_class=HTMLResponse)
 async def approvals_center_page(request: Request):
     m = get_main()
-    pending = await _collect_pending(m, request)
+    pending, raw_proposals, history, ui_ctx = await asyncio.gather(
+        _collect_pending(m, request),
+        _query_proposals(m, request),
+        _query_history(m, request),
+        m._ui_ctx("approvals", request),
+    )
     ws_root = m.CONFIG.workspace_root
 
     def _attach_diff(item: dict) -> dict:
@@ -136,8 +142,7 @@ async def approvals_center_page(request: Request):
 
     live_pending = [_attach_diff(p) for p in pending if not p.get("orphan")]
     orphan_pending = [_attach_diff(p) for p in pending if p.get("orphan")]
-    proposals = [_attach_diff(p) for p in await _query_proposals(m, request)]
-    history = await _query_history(m, request)
+    proposals = [_attach_diff(p) for p in raw_proposals]
     raw_notice = request.query_params.get("notice", "")
     notice = (
         raw_notice
@@ -153,7 +158,7 @@ async def approvals_center_page(request: Request):
             "proposals": proposals,
             "history": history,
             "notice": notice,
-            **await m._ui_ctx("approvals", request),
+            **ui_ctx,
         },
     )
 

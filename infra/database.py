@@ -241,6 +241,32 @@ class DatabaseManager:
         await db.execute(
             "CREATE INDEX IF NOT EXISTS idx_approval_tenant ON approval_log(tenant_id, decision)"
         )
+        await db.execute(
+            "CREATE INDEX IF NOT EXISTS idx_routing_tenant_id ON routing_events(tenant_id, id DESC)"
+        )
+        await db.execute(
+            "CREATE INDEX IF NOT EXISTS idx_routing_task_id ON routing_events(task_id)"
+        )
+        await db.execute(
+            "CREATE INDEX IF NOT EXISTS idx_tool_invocations_tenant_id "
+            "ON tool_invocations(tenant_id, id DESC)"
+        )
+        await db.execute(
+            "CREATE INDEX IF NOT EXISTS idx_tool_invocations_task_id ON tool_invocations(task_id)"
+        )
+        await db.execute(
+            "CREATE INDEX IF NOT EXISTS idx_approval_tenant_decision_id "
+            "ON approval_log(tenant_id, decision, id DESC)"
+        )
+        await db.execute("CREATE INDEX IF NOT EXISTS idx_approval_task_id ON approval_log(task_id)")
+        await db.execute(
+            "CREATE INDEX IF NOT EXISTS idx_task_graphs_owner_created "
+            "ON task_graphs(owner_user_id, created_at DESC, id DESC)"
+        )
+        await db.execute(
+            "CREATE INDEX IF NOT EXISTS idx_conversations_owner_id "
+            "ON conversations(owner_user_id, id DESC)"
+        )
         await db.commit()
         # Rebuild tabel (skills, memory_l1) — DILAKUKAN SETELAH semua ALTER TABLE
         # & index di atas, karena rebuild adalah operasi paling berat (CREATE+COPY+

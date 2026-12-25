@@ -8,6 +8,8 @@ routing_events, tool_invocations, role_handoffs, conversations, crystallization_
 Read-only & extractable (CLAUDE.md §1.6): hanya bergantung `DatabaseManager`.
 """
 
+import asyncio
+
 from infra.database import DatabaseManager
 from infra.tenant import current_tenant_id
 
@@ -66,83 +68,87 @@ class ActivityTimeline:
         tid = current_tenant_id(tenant_id)
         tenant_clause = "(tenant_id = ? OR (? = 'default' AND tenant_id IS NULL))"
 
-        # 1. Routing: tiap keputusan model (dengan koreksi bila ada).
-        events += await self._query(
-            """SELECT 'route' AS kind, role,
-                      complexity_label AS title,
-                      model_chosen AS detail,
-                      CASE had_correction WHEN 1 THEN 'corrected' ELSE 'ok' END AS outcome,
-                      created_at
-               FROM routing_events""",
-            [("role = ?", role), ("user_id = ?", owner), (tenant_clause, tid)],
-            limit,
-        )
-
-        # 2. Tool: tiap eksekusi tool (outcome ok/error/timeout).
-        events += await self._query(
-            """SELECT 'tool' AS kind, role,
-                      tool_name AS title,
-                      '' AS detail,
-                      outcome,
-                      created_at
-               FROM tool_invocations""",
-            [("role = ?", role), ("user_id = ?", owner), (tenant_clause, tid)],
-            limit,
-        )
-
-        # 3. Handoff: kontrak antar-role (valid/degraded). Role = to_role (penerima).
-        #    Hanya nama role/kontrak (tanpa isi) — tak difilter pemilik.
-        events += await self._query(
-            """SELECT 'handoff' AS kind, to_role AS role,
-                      (from_role || ' → ' || to_role) AS title,
-                      contract_name AS detail,
-                      CASE validation_ok WHEN 1 THEN 'valid' ELSE 'degraded' END AS outcome,
-                      created_at
-               FROM role_handoffs""",
-            [("to_role = ?", role)],
-            limit,
-        )
-
+        coros = [
+            # 1. Routing: tiap keputusan model (dengan koreksi bila ada).
+            self._query(
+                """SELECT 'route' AS kind, role,
+                          complexity_label AS title,
+                          model_chosen AS detail,
+                          CASE had_correction WHEN 1 THEN 'corrected' ELSE 'ok' END AS outcome,
+                          created_at
+                   FROM routing_events""",
+                [("role = ?", role), ("user_id = ?", owner), (tenant_clause, tid)],
+                limit,
+            ),
+            # 2. Tool: tiap eksekusi tool (outcome ok/error/timeout).
+            self._query(
+                """SELECT 'tool' AS kind, role,
+                          tool_name AS title,
+                          '' AS detail,
+                          outcome,
+                          created_at
+                   FROM tool_invocations""",
+                [("role = ?", role), ("user_id = ?", owner), (tenant_clause, tid)],
+                limit,
+            ),
+            # 3. Handoff: kontrak antar-role (valid/degraded). Role = to_role (penerima).
+            #    Hanya nama role/kontrak (tanpa isi) — tak difilter pemilik.
+            self._query(
+                """SELECT 'handoff' AS kind, to_role AS role,
+                          (from_role || ' → ' || to_role) AS title,
+                          contract_name AS detail,
+                          CASE validation_ok WHEN 1 THEN 'valid' ELSE 'degraded' END AS outcome,
+                          created_at
+                   FROM role_handoffs""",
+                [("to_role = ?", role)],
+                limit,
+            ),
+        ]
         # 4. Conversation: ringkasan run multi-agent. Tak punya kolom role tunggal →
         #    hanya muncul saat melihat SEMUA peran (role=None). `initial_message`
         #    adalah prompt user — difilter pemilik.
         if role is None:
-            events += await self._query(
-                """SELECT 'conversation' AS kind, pattern AS role,
-                          (pattern || ' · ' || COALESCE(participants,'')) AS title,
-                          COALESCE(initial_message,'') AS detail,
-                          end_reason AS outcome,
+            coros.append(
+                self._query(
+                    """SELECT 'conversation' AS kind, pattern AS role,
+                              (pattern || ' · ' || COALESCE(participants,'')) AS title,
+                              COALESCE(initial_message,'') AS detail,
+                              end_reason AS outcome,
+                              created_at
+                       FROM conversations""",
+                    [("owner_user_id = ?", owner)],
+                    limit,
+                )
+            )
+        # 5. Crystallize: percobaan menyimpan skill (active/draft/duplicate).
+        coros.append(
+            self._query(
+                """SELECT 'crystallize' AS kind, role,
+                          skill_name AS title,
+                          reasoning AS detail,
+                          status AS outcome,
                           created_at
-                   FROM conversations""",
-                [("owner_user_id = ?", owner)],
+                   FROM crystallization_log""",
+                [("role = ?", role)],
                 limit,
             )
-
-        # 5. Crystallize: percobaan menyimpan skill (active/draft/duplicate). Skill
-        #    dibagi per role by design — tak difilter pemilik.
-        events += await self._query(
-            """SELECT 'crystallize' AS kind, role,
-                      skill_name AS title,
-                      reasoning AS detail,
-                      status AS outcome,
-                      created_at
-               FROM crystallization_log""",
-            [("role = ?", role)],
-            limit,
+        )
+        # 6. Blocker: hambatan yang dilaporkan agent (open/resolved).
+        coros.append(
+            self._query(
+                """SELECT 'blocker' AS kind, role,
+                          summary AS title,
+                          COALESCE(detail,'') AS detail,
+                          (severity || '/' || status) AS outcome,
+                          created_at
+                   FROM agent_blockers""",
+                [("role = ?", role), (OWNED_SESSIONS_SQL, owner)],
+                limit,
+            )
         )
 
-        # 6. Blocker: hambatan yang dilaporkan agent (open/resolved). Severity → outcome
-        #    agar pewarnaan UI menonjolkan yang berat. Detail bisa memuat isi kerja user.
-        events += await self._query(
-            """SELECT 'blocker' AS kind, role,
-                      summary AS title,
-                      COALESCE(detail,'') AS detail,
-                      (severity || '/' || status) AS outcome,
-                      created_at
-               FROM agent_blockers""",
-            [("role = ?", role), (OWNED_SESSIONS_SQL, owner)],
-            limit,
-        )
+        for batch in await asyncio.gather(*coros):
+            events.extend(batch)
 
         # Urut global terbaru-dulu; created_at TEXT ISO → urut leksikografis = kronologis.
         events.sort(key=lambda e: e.get("created_at") or "", reverse=True)

@@ -143,12 +143,13 @@ def available_roles() -> list[str]:
     return known + extra
 
 
-def roles_metadata() -> dict[str, list[str]]:
+def roles_metadata(roles: list[str] | None = None) -> dict[str, list[str]]:
     """Metadata `[judul, deskripsi]` gabungan role bawaan + bot kustom dari `soul.toml`."""
     from roles.registry import load_soul
 
+    role_list = roles if roles is not None else available_roles()
     meta_map: dict[str, list[str]] = {k: list(v) for k, v in ROLES_META.items()}
-    for r in available_roles():
+    for r in role_list:
         try:
             meta = load_soul(r).get("meta") or {}
         except (OSError, ValueError):
@@ -228,10 +229,11 @@ async def _ui_ctx(page: str = "", request: Request | None = None) -> dict:
     csrf = request.cookies.get(CSRF_COOKIE, "") if request else ""
     user = getattr(request.state, "user", None) if request else None
     is_admin = (not CONFIG.auth_active) or (user is not None and user.access_role == "admin")
-    meta = roles_metadata()
+    roles = available_roles()
+    meta = roles_metadata(roles)
     cmd_roles = [
         {"slug": r, "name": meta.get(r, [r.upper(), ""])[0], "desc": meta.get(r, ["", ""])[1]}
-        for r in available_roles()
+        for r in roles
     ]
     return {
         "t": translator(locale),

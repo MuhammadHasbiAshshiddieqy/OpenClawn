@@ -1,5 +1,6 @@
 """Admin, router config, settings, policy engine, and role studio routes."""
 
+import asyncio
 import json
 import os
 import tomllib
@@ -526,20 +527,35 @@ async def router_save(request: Request):
 async def settings_page(request: Request, saved: bool = False):
     m = get_main()
     store = SettingsStore(m.db)
-    known_models = await ModelRegistry(m.db).all_models()
-    current = await store.get_model_override()
-    compaction = await store.get_compaction_mode()
-    guardrails_enabled = await GuardrailConfigStore(m.db).get_enabled()
+    vault_store = VaultStore(m.db)
+    (
+        known_models,
+        current,
+        compaction,
+        guardrails_enabled,
+        budget_cfg,
+        budget_status,
+        vault_keys,
+        provider_keys,
+        hybrid_retrieval,
+        hybrid_stats,
+        ui_ctx,
+    ) = await asyncio.gather(
+        ModelRegistry(m.db).all_models(),
+        store.get_model_override(),
+        store.get_compaction_mode(),
+        GuardrailConfigStore(m.db).get_enabled(),
+        store.get_budget_config(m.CONFIG),
+        CostBudgetGuard(m.db, m.CONFIG).check_today(),
+        vault_store.list_keys(),
+        vault_store.provider_key_status(),
+        store.get_hybrid_retrieval(m.CONFIG),
+        HybridMemoryIndex(m.db, m.CONFIG).stats(),
+        m._ui_ctx("settings", request),
+    )
     guardrails_meta = [
         {"name": name, "stage": cls.stage.value} for name, cls in BUILTIN_RAILS.items()
     ]
-    budget_cfg = await store.get_budget_config(m.CONFIG)
-    budget_status = await CostBudgetGuard(m.db, m.CONFIG).check_today()
-    vault_store = VaultStore(m.db)
-    vault_keys = await vault_store.list_keys()
-    provider_keys = await vault_store.provider_key_status()
-    hybrid_retrieval = await store.get_hybrid_retrieval(m.CONFIG)
-    hybrid_stats = await HybridMemoryIndex(m.db, m.CONFIG).stats()
     sandbox_info = sandbox_profile_info(m.CONFIG)
     return m.templates.TemplateResponse(
         request,
@@ -562,7 +578,7 @@ async def settings_page(request: Request, saved: bool = False):
             "msg": request.query_params.get("msg"),
             "error": request.query_params.get("err"),
             "locales": LOCALES,
-            **await m._ui_ctx("settings", request),
+            **ui_ctx,
         },
     )
 

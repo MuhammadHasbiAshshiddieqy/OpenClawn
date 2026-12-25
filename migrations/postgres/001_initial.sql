@@ -569,3 +569,23 @@ CREATE TABLE IF NOT EXISTS revoked_agent_tokens (
 );
 CREATE INDEX IF NOT EXISTS idx_revoked_agent_tokens_tenant
     ON revoked_agent_tokens(tenant_id, revoked_at DESC);
+
+-- ===================== COMPOSITE PERFORMANCE INDEXES (Loop 7/10) =====================
+CREATE INDEX IF NOT EXISTS idx_routing_tenant_created
+    ON routing_events(tenant_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_routing_tenant_id
+    ON routing_events(tenant_id, id DESC);
+CREATE INDEX IF NOT EXISTS idx_routing_task_id
+    ON routing_events(task_id);
+CREATE INDEX IF NOT EXISTS idx_tool_invocations_tenant_id
+    ON tool_invocations(tenant_id, id DESC);
+CREATE INDEX IF NOT EXISTS idx_tool_invocations_task_id
+    ON tool_invocations(task_id);
+CREATE INDEX IF NOT EXISTS idx_approval_tenant_decision_id
+    ON approval_log(tenant_id, decision, id DESC);
+CREATE INDEX IF NOT EXISTS idx_approval_task_id
+    ON approval_log(task_id);
+CREATE INDEX IF NOT EXISTS idx_task_graphs_owner_created
+    ON task_graphs(owner_user_id, created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_conversations_owner_id
+    ON conversations(owner_user_id, id DESC);
