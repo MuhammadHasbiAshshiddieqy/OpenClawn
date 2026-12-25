@@ -27,6 +27,12 @@
         <span class="muted threshold-note">
             {{ t('skills.threshold_note', threshold=threshold, pct=threshold_pct) }}
         </span>
+        {% if is_admin %}
+        <form method="post" action="/skills/seed-starters" class="inline-form" style="margin-left:auto;">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <button type="submit" class="btn-ghost btn-sm">{{ t('skills.seed_starters_btn') }}</button>
+        </form>
+        {% endif %}
     </div>
 
     <details class="skill-pack" {% if import_msg %}open{% endif %}>
@@ -43,6 +49,7 @@
                     <p class="muted">{{ t('skills.export_hint') }}</p>
                     <div class="pack-export-links">
                         <a href="/skills/export" class="btn-ghost btn-sm">{{ t('skills.export_all') }}</a>
+                        <a href="/skills/export?format=skillmd" class="btn-ghost btn-sm">{{ t('skills.export_skillmd') }}</a>
                         {% for r in roles %}<a href="/skills/export?role={{ r }}" class="btn-ghost btn-sm">{{ r|upper }}</a>{% endfor %}
                     </div>
                 </div>

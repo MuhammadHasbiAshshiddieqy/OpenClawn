@@ -10,6 +10,7 @@ from dataclasses import replace
 from core.agent_loop import AgentConfig, AgentLoop
 from core.audit_anchor import verify_against_anchors
 from core.audit_chain import AuditChain
+from core.trajectory_eval import TrajectoryEvaluator, load_eval_suite
 from infra.config import CONFIG
 from infra.database import DatabaseManager
 from roles.contracts import CONTRACT_REGISTRY
@@ -147,6 +148,31 @@ def _cmd_policy_test(args: argparse.Namespace) -> int:
     return 1
 
 
+async def _cmd_eval(args: argparse.Namespace) -> int:
+    cfg = replace(CONFIG, db_path=args.db or CONFIG.db_path)
+    db = DatabaseManager(cfg)
+    await db.run_migration("migrations/001_initial.sql")
+    try:
+        suite_name, cases = load_eval_suite(args.suite or None)
+        report = await TrajectoryEvaluator(db, cfg).run_suite(
+            cases, suite_name=suite_name, role_filter=args.role or None
+        )
+        if args.json:
+            print(json.dumps(report, ensure_ascii=False, indent=2))
+        else:
+            status = "PASS" if report["ok"] else "FAIL"
+            print(
+                f"eval [{suite_name}]: {status} "
+                f"({report['passed_cases']}/{report['total_cases']}, {report['pass_rate']}%)"
+            )
+            for c in report["cases"]:
+                mark = "✓" if c["passed"] else "✗"
+                print(f"  {mark} {c['case_id']} ({c['role']}) checks={c['checks']}")
+        return 0 if report["ok"] else 1
+    finally:
+        await db.close()
+
+
 def _cmd_serve(args: argparse.Namespace) -> int:
     import uvicorn
 
@@ -205,6 +231,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_srv.add_argument("--workers", type=int, default=1, help="Worker processes")
     p_srv.add_argument("--reload", action="store_true", help="Enable dev auto-reload")
 
+    p_eval = sub.add_parser("eval", help="Run trajectory evaluation golden suite")
+    p_eval.add_argument("--suite", default="", help="Optional YAML/JSON eval suite path")
+    p_eval.add_argument("--db", default="", help="Optional SQLite DB path")
+    p_eval.add_argument("--role", default="", help="Optional role filter")
+    p_eval.add_argument("--json", action="store_true", help="Output structured JSON")
+
     return parser
 
 
@@ -219,6 +251,8 @@ def main(argv: list[str] | None = None) -> int:
         return _cmd_policy_test(args)
     if args.command == "serve":
         return _cmd_serve(args)
+    if args.command == "eval":
+        return asyncio.run(_cmd_eval(args))
     return 1
 
 

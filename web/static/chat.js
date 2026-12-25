@@ -890,6 +890,21 @@ function appendToolCard(name, input, status, beforeEl) {
     return card;
 }
 
+function renderApprovalPreview(preview) {
+    if (!preview) return '';
+    if (preview.indexOf('--- DIFF PREVIEW ---') === 0) {
+        const lines = preview.split('\n');
+        const htmlLines = lines.map(function (ln) {
+            if (ln.indexOf('+') === 0 && ln.indexOf('+++') !== 0) return '<span class="diff-line diff-add">' + escapeHtml(ln) + '</span>';
+            if (ln.indexOf('-') === 0 && ln.indexOf('---') !== 0) return '<span class="diff-line diff-del">' + escapeHtml(ln) + '</span>';
+            if (ln.indexOf('@@') === 0) return '<span class="diff-line diff-hunk">' + escapeHtml(ln) + '</span>';
+            return '<span class="diff-line">' + escapeHtml(ln) + '</span>';
+        });
+        return '<pre class="tc-body approval-preview diff-block">' + htmlLines.join('') + '</pre>';
+    }
+    return '<pre class="tc-body approval-preview">' + escapeHtml(preview) + '</pre>';
+}
+
 function appendApprovalCard(detail, approvalId, beforeEl, preview) {
     const card = document.createElement('div');
     card.className = 'tool-card approval-pending';
@@ -904,7 +919,7 @@ function appendApprovalCard(detail, approvalId, beforeEl, preview) {
         '<span class="tc-approval">' + escapeHtml(T.statusApproval) + '</span>' +
         '</div>' +
         (preview
-            ? '<pre class="tc-body approval-preview">' + escapeHtml(preview) + '</pre>'
+            ? renderApprovalPreview(preview)
             : (param ? '<div class="tc-body approval-param">' + escapeHtml(param) + '</div>' : '')) +
         '<div class="tc-approval-actions">' +
         '<button type="button" class="btn-approve" data-decision="approve">' + escapeHtml(T.approve) + '</button>' +

@@ -1,0 +1,187 @@
+"""Global Kill-Switch & cooperative run Pause/Resume/Abort control plane (Q2 2027)."""
+
+from __future__ import annotations
+
+import asyncio
+import time
+from dataclasses import dataclass, field
+
+from infra.database import DatabaseManager
+from infra.logging import log
+
+KILL_SWITCH_SETTING_KEY = "runtime_kill_switch"
+
+
+@dataclass
+class ActiveRun:
+    run_id: str
+    session_id: str
+    role: str
+    user_id: str
+    tenant_id: str
+    started_at: float = field(default_factory=time.time)
+    tokens_in: int = 0
+    tokens_out: int = 0
+    status: str = "running"  # running | paused | aborted
+    abort_event: asyncio.Event = field(default_factory=asyncio.Event)
+    pause_event: asyncio.Event = field(default_factory=asyncio.Event)
+
+    def __post_init__(self) -> None:
+        # Set = running (not paused). Clear = paused.
+        self.pause_event.set()
+
+    def to_dict(self) -> dict:
+        elapsed = max(0.0, time.time() - self.started_at)
+        total_tok = self.tokens_in + self.tokens_out
+        return {
+            "run_id": self.run_id,
+            "session_id": self.session_id,
+            "role": self.role,
+            "user_id": self.user_id,
+            "tenant_id": self.tenant_id,
+            "status": self.status,
+            "tokens_in": self.tokens_in,
+            "tokens_out": self.tokens_out,
+            "total_tokens": total_tok,
+            "elapsed_sec": round(elapsed, 1),
+            "tokens_per_sec": round(total_tok / elapsed, 1) if elapsed > 0.2 else 0.0,
+        }
+
+
+class RuntimeControl:
+    """In-process live run registry backed by persistent kill-switch in `app_settings`."""
+
+    def __init__(self) -> None:
+        self._kill_switch: bool = False
+        self._runs: dict[str, ActiveRun] = {}
+
+    def reset(self) -> None:
+        """Reset in-memory state (used by test teardown)."""
+        self._kill_switch = False
+        self._runs.clear()
+
+    async def is_kill_switch_active(self, db: DatabaseManager | None = None) -> bool:
+        if db is not None:
+            try:
+                row = await db.fetchone(
+                    "SELECT value FROM app_settings WHERE key=?",
+                    (KILL_SWITCH_SETTING_KEY,),
+                )
+                if row is not None:
+                    self._kill_switch = str(row.get("value") or "") == "1"
+            except Exception:  # noqa: BLE001 — fall back to in-memory flag
+                pass
+        return self._kill_switch
+
+    async def set_kill_switch(self, db: DatabaseManager | None, active: bool) -> dict:
+        self._kill_switch = bool(active)
+        if db is not None:
+            await db.execute(
+                """INSERT INTO app_settings (key, value, updated_at)
+                   VALUES (?, ?, CURRENT_TIMESTAMP)
+                   ON CONFLICT(key) DO UPDATE SET
+                       value=excluded.value, updated_at=CURRENT_TIMESTAMP""",
+                (KILL_SWITCH_SETTING_KEY, "1" if active else "0"),
+            )
+        aborted = 0
+        if active:
+            for run in list(self._runs.values()):
+                if run.status != "aborted":
+                    run.status = "aborted"
+                    run.abort_event.set()
+                    run.pause_event.set()
+                    aborted += 1
+        log.warning("runtime_kill_switch_changed", active=self._kill_switch, aborted_runs=aborted)
+        return {"kill_switch": self._kill_switch, "aborted_runs": aborted}
+
+    def register_run(
+        self,
+        run_id: str,
+        session_id: str,
+        role: str,
+        *,
+        user_id: str = "default",
+        tenant_id: str = "default",
+    ) -> ActiveRun:
+        run = ActiveRun(
+            run_id=run_id,
+            session_id=session_id,
+            role=role,
+            user_id=user_id,
+            tenant_id=tenant_id,
+        )
+        self._runs[run_id] = run
+        return run
+
+    def unregister_run(self, run_id: str) -> None:
+        self._runs.pop(run_id, None)
+
+    def update_tokens(self, run_id: str, tokens_in: int, tokens_out: int) -> None:
+        run = self._runs.get(run_id)
+        if run is not None:
+            run.tokens_in = tokens_in
+            run.tokens_out = tokens_out
+
+    def pause_run(self, run_id: str) -> bool:
+        run = self._runs.get(run_id)
+        if run is None or run.status == "aborted":
+            return False
+        run.status = "paused"
+        run.pause_event.clear()
+        return True
+
+    def resume_run(self, run_id: str) -> bool:
+        run = self._runs.get(run_id)
+        if run is None or run.status == "aborted":
+            return False
+        run.status = "running"
+        run.pause_event.set()
+        return True
+
+    def abort_run(self, run_id: str) -> bool:
+        run = self._runs.get(run_id)
+        if run is None:
+            return False
+        run.status = "aborted"
+        run.abort_event.set()
+        run.pause_event.set()
+        return True
+
+    def list_active_runs(self, tenant_id: str | None = None) -> list[dict]:
+        return [
+            r.to_dict()
+            for r in self._runs.values()
+            if tenant_id is None or r.tenant_id == tenant_id
+        ]
+
+    async def check_gate(self, run_id: str, db: DatabaseManager | None = None) -> str:
+        """Cooperative gate checked between hops/tools. Returns 'ok' or 'aborted'."""
+        if await self.is_kill_switch_active(db):
+            return "aborted"
+        run = self._runs.get(run_id)
+        if run is None:
+            return "ok"
+        if run.abort_event.is_set() or run.status == "aborted":
+            return "aborted"
+        while not run.pause_event.is_set():
+            if run.abort_event.is_set() or await self.is_kill_switch_active(db):
+                return "aborted"
+            await asyncio.sleep(0.05)
+        if run.abort_event.is_set() or await self.is_kill_switch_active(db):
+            return "aborted"
+        return "ok"
+
+    async def snapshot(
+        self, db: DatabaseManager | None = None, tenant_id: str | None = None
+    ) -> dict:
+        ks = await self.is_kill_switch_active(db)
+        runs = self.list_active_runs(tenant_id=tenant_id)
+        return {
+            "kill_switch": ks,
+            "active_runs": runs,
+            "active_count": len(runs),
+            "total_tokens": sum(r["total_tokens"] for r in runs),
+        }
+
+
+RUNTIME_CONTROL = RuntimeControl()

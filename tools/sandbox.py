@@ -112,6 +112,13 @@ _REQUIRED_FLAGS: tuple[tuple[str, ...], ...] = (
 
 
 class DockerSandbox:
+    @staticmethod
+    def _effective_runtime(config=None) -> str:
+        cfg = config if config is not None else CONFIG
+        if getattr(cfg, "sandbox_profile", "docker") == "gvisor":
+            return "runsc"
+        return getattr(cfg, "sandbox_runtime", "runc")
+
     def _base_docker_args(
         self, mount: str, tmpfs_size: str, extra: list[str] | None = None
     ) -> list[str]:
@@ -147,11 +154,11 @@ class DockerSandbox:
         if extra:
             args += extra
         # § IMPROVEMENT-Sandbox-Isolation-Parallelization.md Fase 5 (runtime
-        # isolasi pluggable): HANYA diteruskan bila operator eksplisit memilih
-        # runtime non-default (mis. "runsc" untuk gVisor) — default "runc" tak
-        # pernah menyentuh argv sama sekali, perilaku lama utuh tak berubah.
-        if CONFIG.sandbox_runtime != "runc":
-            args += ["--runtime", CONFIG.sandbox_runtime]
+        # isolasi pluggable): gVisor profile atau runtime non-default menambahkan
+        # `--runtime`. Default "runc" tidak menyentuh argv sama sekali.
+        eff_runtime = self._effective_runtime(CONFIG)
+        if eff_runtime != "runc":
+            args += ["--runtime", eff_runtime]
         args.append(
             # § Prioritas 8.3: image proyek (dibangun build_project_image) bila
             # sesi ini punya satu aktif, kalau tidak SANDBOX_IMAGE dasar —
@@ -402,8 +409,9 @@ class DockerSandbox:
             "--security-opt",
             "no-new-privileges",
         ]
-        if CONFIG.sandbox_runtime != "runc":
-            args += ["--runtime", CONFIG.sandbox_runtime]
+        eff_runtime = self._effective_runtime(CONFIG)
+        if eff_runtime != "runc":
+            args += ["--runtime", eff_runtime]
         args += [effective_sandbox_image(SANDBOX_IMAGE), "sleep", "infinity"]
 
         try:
@@ -532,3 +540,80 @@ class DockerSandbox:
                 return
             except Exception as exc:  # noqa: BLE001 — pembersihan tak boleh raise ke caller
                 log.warning("sandbox_persistent_destroy_failed", cmd=" ".join(cmd), error=str(exc))
+
+
+class WasmSandbox:
+    """Zero-Docker lightweight Wasm sandbox runner (wasmtime, zero network).
+
+    Fail-safe strictly (CLAUDE.md §1): never falls back to host Python.
+    """
+
+    def __init__(self, config=None):
+        self._config = config if config is not None else CONFIG
+
+    async def run_python(self, code: str) -> dict:
+        raise SandboxUnavailable(
+            "Wasm profile hanya menjalankan modul .wasm terisolasi; "
+            "gunakan profile docker atau gvisor untuk eksekusi Python."
+        )
+
+    async def run_wasm(
+        self,
+        wasm_path: str,
+        args: list[str] | None = None,
+        workspace_root: str | None = None,
+    ) -> dict:
+        target = Path(wasm_path).resolve()
+        if not target.is_file():
+            return {"error": f"Modul WASM tidak ditemukan: {wasm_path}", "exit_code": -1}
+        cmd = [getattr(self._config, "wasm_runtime_bin", "wasmtime"), "run"]
+        if workspace_root:
+            root = str(Path(workspace_root).resolve())
+            cmd.append(f"--dir={root}::/work")
+        cmd.append(str(target))
+        if args:
+            cmd.extend(str(a) for a in args)
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *cmd,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            try:
+                stdout, stderr = await asyncio.wait_for(
+                    proc.communicate(), timeout=SANDBOX_TIMEOUT_SEC
+                )
+            except asyncio.TimeoutError:
+                await _kill_quietly(proc)
+                return {"error": "Eksekusi WASM melebihi timeout", "exit_code": -1}
+            return {
+                "stdout": stdout.decode(errors="replace")[:4000],
+                "stderr": stderr.decode(errors="replace")[:2000],
+                "exit_code": proc.returncode,
+            }
+        except FileNotFoundError as exc:
+            raise SandboxUnavailable(
+                "Wasm runtime (wasmtime) tidak tersedia di environment ini"
+            ) from exc
+
+
+def create_sandbox(config=None):
+    cfg = config if config is not None else CONFIG
+    if getattr(cfg, "sandbox_profile", "docker") == "wasm":
+        return WasmSandbox(cfg)
+    return DockerSandbox()
+
+
+def sandbox_profile_info(config=None) -> dict:
+    cfg = config if config is not None else CONFIG
+    profile = getattr(cfg, "sandbox_profile", "docker")
+    if profile == "wasm":
+        runtime = getattr(cfg, "wasm_runtime_bin", "wasmtime")
+    else:
+        runtime = DockerSandbox._effective_runtime(cfg)
+    return {
+        "profile": profile,
+        "runtime": runtime,
+        "network_isolated": True,
+        "read_only_root": True,
+    }

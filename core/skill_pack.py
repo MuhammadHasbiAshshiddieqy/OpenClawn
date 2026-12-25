@@ -23,8 +23,10 @@ import hashlib
 import json
 import re
 from datetime import datetime
+from pathlib import Path
 
 import httpx
+import yaml
 
 from infra.config import CONFIG, AppConfig
 from infra.database import DatabaseManager
@@ -63,11 +65,78 @@ def _render_skill(row: dict) -> str:
     return "\n".join(lines)
 
 
+def _render_skillmd(row: dict) -> str:
+    """Render satu skill ke format standar portabel SKILL.md (YAML frontmatter)."""
+    name = row["skill_name"]
+    content = (row["skill_content"] or "").strip()
+    triggers_raw = (row.get("trigger_pattern") or "").strip()
+    triggers = [t.strip() for t in re.split(r"[,|;]", triggers_raw) if t.strip()]
+    meta: dict = {
+        "name": name,
+        "role": row.get("role", ""),
+        "description": content.splitlines()[0][:140] if content else name,
+        "version": int(row.get("version") or 1),
+        "hash": _skill_hash(name, content),
+    }
+    if triggers:
+        meta["triggers"] = triggers
+    fm = yaml.safe_dump(meta, sort_keys=False, allow_unicode=True).strip()
+    return f"---\n{fm}\n---\n\n{content}\n"
+
+
+_SKILLMD_DOC_RE = re.compile(
+    r"(?:^|\n)---\s*\n(.*?)\n---\s*\n(.*?)(?=(?:\n---\s*\n[a-zA-Z_]+:)|\Z)", re.DOTALL
+)
+
+
+def _parse_skillmd_meta(meta: dict, body: str) -> dict | None:
+    name = str(meta.get("name") or "").strip()
+    if not name:
+        return None
+    triggers = meta.get("triggers")
+    if isinstance(triggers, list):
+        trigger_pattern = ", ".join(str(t).strip() for t in triggers if str(t).strip()) or None
+    elif isinstance(triggers, str) and triggers.strip():
+        trigger_pattern = triggers.strip()
+    else:
+        raw_tp = meta.get("trigger_pattern")
+        trigger_pattern = str(raw_tp).strip() if raw_tp else None
+    refs = meta.get("references")
+    content = body.strip()
+    if isinstance(refs, list) and refs:
+        ref_lines = "\n".join(f"- {str(r).strip()}" for r in refs if str(r).strip())
+        if ref_lines:
+            content = f"{content}\n\n## References\n{ref_lines}".strip()
+    return {
+        "name": name,
+        "role": str(meta.get("role") or "").strip(),
+        "trigger_pattern": trigger_pattern,
+        "generator_model": str(meta.get("generator_model") or "").strip() or None,
+        "hash": str(meta.get("hash") or "").strip(),
+        "content": content,
+    }
+
+
 def _parse_pack(text: str) -> list[dict]:
-    """Pisah pack Markdown → list skill {name, role, trigger_pattern, ..., content, hash}.
+    """Pisah pack Markdown OpenCLAWN maupun standar SKILL.md (YAML frontmatter).
 
     Toleran: blok tanpa `name:` di-skip. Tidak pernah raise (parsing input eksternal).
     """
+    stripped = text.lstrip()
+    if stripped.startswith("---\n") or stripped.startswith("---\r\n"):
+        skillmd_items: list[dict] = []
+        for fm_raw, body in _SKILLMD_DOC_RE.findall(stripped):
+            try:
+                parsed_meta = yaml.safe_load(fm_raw)
+            except yaml.YAMLError:
+                continue
+            if isinstance(parsed_meta, dict):
+                item = _parse_skillmd_meta(parsed_meta, body)
+                if item:
+                    skillmd_items.append(item)
+        if skillmd_items:
+            return skillmd_items
+
     skills: list[dict] = []
     for block in text.split(SKILL_DELIMITER):
         block = block.strip()
@@ -114,27 +183,53 @@ class SkillPack:
         self.db = db
         self.config = config
 
-    async def export_skills(self, role: str | None = None) -> str:
-        """Render skill aktif (opsional per role) → satu pack Markdown.
+    async def export_skills(self, role: str | None = None, fmt: str = "pack") -> str:
+        """Render skill aktif (opsional per role) → pack Markdown atau SKILL.md.
 
         Hanya skill `active` diekspor (draft/archived tak layak dibagi). Urut nama.
         """
         if role:
             rows = await self.db.fetchall(
                 """SELECT role, skill_name, trigger_pattern, skill_content,
-                          generator_model, confidence
+                          generator_model, confidence, version
                    FROM skills WHERE status='active' AND role=? ORDER BY skill_name""",
                 (role,),
             )
         else:
             rows = await self.db.fetchall(
                 """SELECT role, skill_name, trigger_pattern, skill_content,
-                          generator_model, confidence
+                          generator_model, confidence, version
                    FROM skills WHERE status='active' ORDER BY role, skill_name"""
             )
         if not rows:
             return ""
+        if fmt == "skillmd":
+            return "\n".join(_render_skillmd(r) for r in rows)
         return SKILL_DELIMITER.join(_render_skill(r) for r in rows)
+
+    async def import_skillmd_dir(
+        self, directory: str | Path, target_role: str | None = None
+    ) -> dict:
+        """Impor folder `SKILL.md` beserta file referensi opsional `references/*.md`."""
+        folder = Path(directory).resolve()
+        skill_file = folder / "SKILL.md"
+        if not skill_file.is_file():
+            return {"imported": 0, "skipped": 0, "error": "SKILL.md tidak ditemukan di folder"}
+        text = skill_file.read_text(encoding="utf-8", errors="ignore")
+        refs_dir = folder / "references"
+        if refs_dir.is_dir():
+            extras: list[str] = []
+            for ref in sorted(refs_dir.glob("*.md"))[:10]:
+                try:
+                    ref_resolved = ref.resolve()
+                    ref_resolved.relative_to(folder)
+                    ref_body = ref_resolved.read_text(encoding="utf-8", errors="ignore")[:4000]
+                    extras.append(f"\n\n### Reference: {ref.name}\n{ref_body.strip()}")
+                except (OSError, ValueError):
+                    continue
+            if extras:
+                text = text.rstrip() + "".join(extras)
+        return await self.import_pack(text, target_role=target_role)
 
     async def import_pack(self, text: str, target_role: str | None = None) -> dict:
         """Impor pack Markdown → DB sebagai skill `draft` (berlapis-keamanan §1).

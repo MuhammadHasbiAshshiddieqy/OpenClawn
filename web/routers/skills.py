@@ -7,6 +7,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, Red
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from core.skill_pack import SkillPack
+from core.starter_skills import ensure_starter_skills
 from infra.logging import log
 from infra.users import role_at_least
 from memory.curator import SkillCuratorManager
@@ -163,15 +164,17 @@ async def skills_set_visibility(request: Request):
 
 
 @router.get("/skills/export")
-async def skills_export(role: str | None = None):
+async def skills_export(role: str | None = None, format: str = "pack"):
     m = get_main()
     active_role = role if role in m.available_roles() else None
-    pack = await SkillPack(m.db, m.CONFIG).export_skills(role=active_role)
+    fmt = "skillmd" if format == "skillmd" else "pack"
+    pack = await SkillPack(m.db, m.CONFIG).export_skills(role=active_role, fmt=fmt)
     suffix = active_role or "all"
+    filename = f"SKILL-{suffix}.md" if fmt == "skillmd" else f"openclawn-skills-{suffix}.md"
     return PlainTextResponse(
         pack or "# (tidak ada skill aktif untuk diekspor)\n",
         media_type="text/markdown",
-        headers={"Content-Disposition": f'attachment; filename="openclawn-skills-{suffix}.md"'},
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
 
 
@@ -391,6 +394,16 @@ async def skills_delete(request: Request, skill_id: int):
             return JSONResponse({"ok": False, "error": "skill not found"}, status_code=404)
         return JSONResponse({"ok": True, "skill_id": skill_id})
     return RedirectResponse(url="/skills?msg=deleted", status_code=303)
+
+
+@router.post("/skills/seed-starters")
+async def skills_seed_starters(request: Request):
+    m = get_main()
+    m._require_role(request, "admin")
+    res = await ensure_starter_skills(m.db, force=True)
+    if "application/json" in (request.headers.get("accept") or ""):
+        return JSONResponse({"ok": True, **res})
+    return RedirectResponse(url="/skills?msg=seeded", status_code=303)
 
 
 @router.get("/memory/facts")

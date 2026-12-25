@@ -56,6 +56,19 @@
             </div>
         </header>
 
+        {% if kill_switch_active %}
+        <div class="killswitch-banner" role="alert">
+            <span>{{ t('control.banner_active') }}</span>
+            {% if is_admin %}
+            <form method="post" action="/control/kill-switch" class="inline-form">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <input type="hidden" name="enabled" value="0">
+                <button type="submit" class="btn-ghost btn-sm">{{ t('control.release_btn') }}</button>
+            </form>
+            {% endif %}
+        </div>
+        {% endif %}
+
         {% block content %}{% endblock %}
     </main>
 </div>
@@ -84,6 +97,8 @@
 
 <script>
     window.OPENCLAWN_CMD = {
+        csrf: {{ (csrf_token or '')|tojson }},
+        killSwitchActive: {{ (kill_switch_active or false)|tojson }},
         roles: {{ (cmd_roles or [])|tojson }},
         labels: {
             pages: {{ t('cmd.group_pages')|tojson }},
@@ -95,6 +110,7 @@
             actNewSkill: {{ t('cmd.act_new_skill')|tojson }},
             actVault: {{ t('cmd.act_vault')|tojson }},
             actPolicy: {{ t('cmd.act_policy')|tojson }},
+            actKillSwitch: {{ t('cmd.act_killswitch')|tojson }},
         }
     };
 </script>

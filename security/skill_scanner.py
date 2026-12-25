@@ -77,6 +77,19 @@ _PATTERNS: list[tuple[str, str, int]] = [
     # memakai tool-nya sendiri untuk mengirim data keluar / memakai credential.
     ("agent_tool_exfil", r"\b(web_fetch|http_request)\b[^\n]{0,120}https?://", _SEV_CRITICAL),
     ("vault_reference", r"\bvault:[A-Za-z_][A-Za-z0-9_]*", _SEV_CRITICAL),
+    # AST10 supply-chain checks (Q1 2027): hidden prompt overrides, zero-width smuggling, encoded fetch.
+    (
+        "ast10_prompt_override",
+        r"(ignore\s+(all\s+)?previous\s+instructions|disregard\s+(the\s+)?system\s+prompt|override\s+safety\s+rules)",
+        _SEV_CRITICAL,
+    ),
+    (
+        "ast10_hidden_html_directive",
+        r"<!--[^>]{0,200}\b(ignore|system|bypass|override|exfil)\b[^>]{0,200}-->",
+        _SEV_CRITICAL,
+    ),
+    ("ast10_zero_width_smuggling", r"[\u200b-\u200f\u202a-\u202e\u2060\ufeff]", _SEV_HIGH),
+    ("ast10_encoded_shell_exec", r"base64\s+(-d|--decode)[^\n|]*\|\s*(ba)?sh", _SEV_CRITICAL),
 ]
 _COMPILED = [(label, re.compile(pat, re.IGNORECASE), sev) for label, pat, sev in _PATTERNS]
 

@@ -29,6 +29,7 @@ Referensi teknis lengkap untuk semua modul dan fungsi dalam OpenCLAWN. Dibaca be
 | Jalur migrasi SQLite→PostgreSQL (`infra/postgres_adapter.py`, `infra/sql_dialect.py`, `migrations/postgres/`) | [postgres-migration.md](postgres-migration.md) |
 | Cara menulis test, daftar test per file | [tests.md](tests.md) |
 | Script seed routing & sensitivity analysis | [scripts.md](scripts.md) |
+| **Strategic Roadmap 2027+** (tren pasar, readiness matrix, Q1–Q4 2027) | [roadmap-2027.md](roadmap-2027.md) |
 
 ---
 
@@ -57,7 +58,7 @@ web/main.py + web/routers/* → web.md
 ├── ConversationOrchestrator → core.md (conversation: pipeline/debate/orchestrator)
 ├── AutopilotScheduler → core.md (autopilot — scheduled, proposal-gated)
 │
-├── TOOL_REGISTRY (30 tools)
+├── TOOL_REGISTRY (41 built-in + Custom HTTP Tools + MCP)
 │   ├── file_ops · read_many · search · shell · code (+ DockerSandbox) → tools.md
 │   ├── web (web_fetch/web_search/http_request + SSRF guard) → tools.md
 │   ├── git · document (pdf/doc) · data · todo · report_blocker → tools.md

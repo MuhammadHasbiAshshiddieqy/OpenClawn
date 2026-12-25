@@ -3,9 +3,11 @@
 import json
 
 from fastapi import APIRouter, Request
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from core.agent_loop import AgentConfig
+from core.checkpoint import RunCheckpointer
 from web.runtime import get_main
 
 router = APIRouter()
@@ -80,6 +82,7 @@ async def _list_task_graphs_for(m, request: Request, limit: int = 50) -> list[di
 async def tasks_page(request: Request, selected: str = ""):
     m = get_main()
     tasks = await _list_task_graphs_for(m, request)
+    checkpoints = await RunCheckpointer(m.db).list_runs(limit=25)
     active_task_id = selected if any(t["task_id"] == selected for t in tasks) else ""
     if not active_task_id and tasks:
         active_task_id = tasks[0]["task_id"]
@@ -88,10 +91,56 @@ async def tasks_page(request: Request, selected: str = ""):
         "tasks.html",
         {
             "tasks": tasks,
+            "checkpoints": checkpoints,
             "active_task_id": active_task_id,
             **await m._ui_ctx("tasks", request),
         },
     )
+
+
+@router.get("/tasks/checkpoints")
+async def list_checkpoints(limit: int = 30, resumable_only: bool = False):
+    m = get_main()
+    clamped = max(1, min(100, limit))
+    runs = await RunCheckpointer(m.db).list_runs(limit=clamped, resumable_only=resumable_only)
+    return {"checkpoints": runs}
+
+
+@router.post("/tasks/checkpoints/{run_id}/resume")
+async def resume_checkpoint(request: Request, run_id: str):
+    m = get_main()
+    m._require_role(request, "member")
+    want_json = "application/json" in (request.headers.get("accept") or "")
+    cp = await RunCheckpointer(m.db).load(run_id)
+    if cp is None:
+        return (
+            JSONResponse({"ok": False, "error": "checkpoint not found"}, status_code=404)
+            if want_json
+            else RedirectResponse(url="/tasks", status_code=303)
+        )
+    owner = cp["user_id"] if cp.get("user_id") and cp["user_id"] != "default" else None
+    if not m._can_access_owned_resource(request, owner):
+        raise StarletteHTTPException(status_code=403, detail="forbidden")
+    agent = m.AgentLoop(
+        AgentConfig(
+            role=cp["role"],
+            session_id=cp["session_id"],
+            user_id=cp.get("user_id") or "default",
+            autopilot=True,
+            run_id=run_id,
+            resume_from_run_id=run_id,
+        ),
+        db=m.db,
+        approval=m.approval_gate,
+        question_gate=m.question_gate,
+    )
+    tokens: list[str] = []
+    async for ev in agent.run(cp["prompt"]):
+        if ev.type == "token":
+            tokens.append(ev.text)
+    if want_json:
+        return JSONResponse({"ok": True, "run_id": run_id, "output": "".join(tokens)[:2000]})
+    return RedirectResponse(url="/tasks", status_code=303)
 
 
 @router.get("/tasks/list")

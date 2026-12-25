@@ -10,6 +10,76 @@
 <div class="page">
     <p class="case-file-note muted">{{ t('activity.case_note') }}</p>
 
+    {% if control is defined %}
+    <section class="page-section">
+        <div class="card">
+            <div class="section-head-row">
+                <div>
+                    <h2 style="margin:0;">{{ t('control.title') }}</h2>
+                    <div class="muted" style="font-size:.8rem;">
+                        {{ t('control.active_runs') }}: <strong>{{ control.active_count }}</strong> ·
+                        {{ t('control.live_tokens') }}: <strong>{{ control.total_tokens }}</strong>
+                    </div>
+                </div>
+                <div class="audit-actions">
+                    <span class="tag {{ 'status-error' if control.kill_switch else 'status-active' }}">
+                        {{ t('control.kill_active') if control.kill_switch else t('control.kill_ready') }}
+                    </span>
+                    {% if is_admin %}
+                    <form method="post" action="/control/kill-switch" class="inline-form">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                        <input type="hidden" name="enabled" value="{{ '0' if control.kill_switch else '1' }}">
+                        <button type="submit" class="btn-sm {{ 'btn-primary' if control.kill_switch else 'btn-ghost danger' }}">
+                            {{ t('control.release_btn') if control.kill_switch else t('control.engage_btn') }}
+                        </button>
+                    </form>
+                    {% endif %}
+                </div>
+            </div>
+            {% if control.active_runs %}
+            <div class="table-wrap" style="margin-top:12px;">
+                <table>
+                    <thead>
+                        <tr><th>Run</th><th>Role</th><th>Status</th><th>Tokens</th>{% if is_admin %}<th></th>{% endif %}</tr>
+                    </thead>
+                    <tbody>
+                        {% for run in control.active_runs %}
+                        <tr>
+                            <td><code>{{ run.run_id[:16] }}</code></td>
+                            <td>{{ run.role|upper }}</td>
+                            <td><span class="tag status-{{ run.status }}">{{ run.status }}</span></td>
+                            <td class="num-cell">{{ run.total_tokens }} ({{ run.tokens_per_sec }}/s)</td>
+                            {% if is_admin %}
+                            <td class="action-cell">
+                                <div class="action-group-inline">
+                                    {% if run.status == 'paused' %}
+                                    <form method="post" action="/control/runs/{{ run.run_id }}/resume" class="inline-form">
+                                        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                                        <button type="submit" class="btn-ghost btn-sm">Resume</button>
+                                    </form>
+                                    {% else %}
+                                    <form method="post" action="/control/runs/{{ run.run_id }}/pause" class="inline-form">
+                                        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                                        <button type="submit" class="btn-ghost btn-sm">Pause</button>
+                                    </form>
+                                    {% endif %}
+                                    <form method="post" action="/control/runs/{{ run.run_id }}/abort" class="inline-form">
+                                        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                                        <button type="submit" class="btn-ghost btn-sm danger">Abort</button>
+                                    </form>
+                                </div>
+                            </td>
+                            {% endif %}
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+            {% endif %}
+        </div>
+    </section>
+    {% endif %}
+
     <div class="activity-filter" role="tablist" aria-label="{{ t('nav.roles') }}">
         <a href="/activity" class="chip-filter {{ 'on' if not active_role }}">{{ t('activity.all_roles') }}</a>
         {% for r in roles %}

@@ -22,8 +22,10 @@ from infra.logging import log
 from infra.manifest import ManifestError, _replace_policy_sections, generate_policy_toml_block
 from infra.model_registry import ModelRegistry, SUPPORTED_PROVIDERS
 from infra.settings import SettingsStore
+from infra.tenant import current_tenant_id
 from infra.users import UserStore
 from roles.contracts import CONTRACT_REGISTRY
+from security.agent_token import issue_agent_token
 from security.guardrails import BUILTIN_RAILS
 from security.policy_engine import evaluate_tool_policy
 from security.vault import VaultStore, is_encryption_configured
@@ -271,6 +273,53 @@ async def studio_manifest_yaml(request: Request):
         media_type="text/yaml; charset=utf-8",
         headers={"Content-Disposition": 'attachment; filename="clawn.yaml"'},
     )
+
+
+@router.post("/studio/agent-token")
+async def studio_issue_agent_token(request: Request):
+    """Mint a short-lived scoped NHI agent token for A2A / MCP calls."""
+    m = get_main()
+    m._require_role(request, "admin")
+    ctype = (request.headers.get("content-type") or "").lower()
+    if "application/json" in ctype:
+        try:
+            body = await request.json()
+        except Exception:  # noqa: BLE001
+            return JSONResponse({"ok": False, "error": "invalid json"}, status_code=400)
+        role = str((body or {}).get("role") or "").strip()
+        raw_tools = (body or {}).get("allowed_tools") or []
+        allowed_tools = [str(t).strip() for t in raw_tools if str(t).strip()]
+        try:
+            ttl_sec = int((body or {}).get("ttl_sec") or 300)
+        except (TypeError, ValueError):
+            ttl_sec = 300
+    else:
+        form = await request.form()
+        role = str(form.get("role") or "").strip()
+        raw_tools_str = str(form.get("allowed_tools") or "").strip()
+        allowed_tools = [t.strip() for t in raw_tools_str.split(",") if t.strip()]
+        try:
+            ttl_sec = int(form.get("ttl_sec") or 300)
+        except (TypeError, ValueError):
+            ttl_sec = 300
+
+    if role not in m.available_roles():
+        return JSONResponse({"ok": False, "error": f"unknown role: {role}"}, status_code=400)
+    soul_path = Path("roles") / role / "soul.toml"
+    with soul_path.open("rb") as f:
+        soul = tomllib.load(f)
+    current_user = getattr(request.state, "user", None)
+    user_id = str(current_user.id) if current_user else "default"
+    token, claims = issue_agent_token(
+        m.CONFIG.session_secret,
+        user_id=user_id,
+        role=role,
+        agent_identity=agent_identity(role, soul),
+        tenant_id=current_tenant_id(),
+        allowed_tools=allowed_tools,
+        ttl_sec=ttl_sec,
+    )
+    return JSONResponse({"ok": True, "token": token, "claims": claims.to_dict()})
 
 
 @router.get("/admin/users", response_class=HTMLResponse)

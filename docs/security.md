@@ -1,6 +1,14 @@
 # `security/` — Keamanan
 
-Tiga komponen keamanan dengan tanggung jawab yang berbeda. **Pertahanan utama tetap container isolation** (`DockerSandbox`) — bukan Shield.
+Tiga komponen keamanan dengan tanggung jawab yang berbeda. **Pertahanan utama tetap container isolation** (`DockerSandbox` / `gVisor` / `WasmSandbox`) — bukan Shield.
+
+> **Tambahan Keamanan 2027 (`v0.14` → `v1.0`):**
+> - **AST10 Supply-Chain Scanner (`security/skill_scanner.py`):** Deteksi prompt override tersembunyi, HTML directive tersembunyi, zero-width smuggling, dan encoded shell exec.
+> - **Full `tenant_id` Isolation (`infra/tenant.py`):** Isolasi lintas-tenant pada `memory_l1`, `memory_l2`, `routing_events`, `approval_log`, `tool_invocations`, dan `vault_secrets` (composite PK `(tenant_id, key_name)`).
+> - **NHI Scoped Agent Tokens (`security/agent_token.py`):** Token HMAC-SHA256 `agt_...` berumur pendek dengan `jti` revocation, role scope, dan `allowed_tools`.
+> - **Inline MCP Policy Gateway (`core/mcp_gateway.py`):** Policy check, rate limiting per-server, dan redaksi PII dua arah di setiap eksekusi `mcp__*`.
+> - **Signed Webhook Triggers (`core/webhook_triggers.py`):** Verifikasi HMAC-SHA256 fail-closed (`POST /hooks/{slug}`), `Shield` scan, dan eksekusi selalu proposal-gated (`autopilot=True`).
+> - **Compliance AgBOM (`core/compliance.py`):** Bundle JSON tertandatangani HMAC-SHA256 & laporan EU AI Act Markdown tanpa bocoran secret.
 
 ---
 

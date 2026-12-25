@@ -1,0 +1,137 @@
+{% extends "_base.html" %}
+{% block title %}OpenCLAWN · Evals{% endblock %}
+
+{% block topbar_title %}
+    <h1>{{ t('evals.title') }}</h1>
+    <div class="sub">{{ t('evals.subtitle') }}</div>
+{% endblock %}
+
+{% block content %}
+<div class="page page-wide">
+    {% if notice == 'passed' %}
+    <div class="banner banner-safe saved-banner">{{ t('evals.notice_passed') }}</div>
+    {% elif notice == 'failed' %}
+    <div class="audit-result is-bad" style="margin-bottom:14px;">{{ t('evals.notice_failed') }}</div>
+    {% endif %}
+    {% if error %}
+    <div class="audit-result is-bad" style="margin-bottom:14px;">{{ error }}</div>
+    {% endif %}
+
+    <div class="kpi-grid">
+        <div class="stat">
+            <div class="stat-label">{{ t('evals.kpi_pass_rate') }}</div>
+            <div class="stat-value {{ 'is-green' if latest and latest.pass_rate == 100 else 'is-accent' }}">
+                {% if latest %}{{ latest.pass_rate }}%{% else %}—{% endif %}
+            </div>
+        </div>
+        <div class="stat">
+            <div class="stat-label">{{ t('evals.kpi_cases') }}</div>
+            <div class="stat-value">{{ builtin_cases|length }}</div>
+        </div>
+        <div class="stat">
+            <div class="stat-label">{{ t('evals.kpi_runs') }}</div>
+            <div class="stat-value">{{ runs|length }}</div>
+        </div>
+        <div class="stat">
+            <div class="stat-label">{{ t('evals.kpi_latency') }}</div>
+            <div class="stat-value">{% if latest %}{{ latest.avg_latency_ms|int }}ms{% else %}—{% endif %}</div>
+        </div>
+    </div>
+
+    {% if is_admin %}
+    <section class="page-section">
+        <h2>{{ t('evals.run_title') }}</h2>
+        <div class="card">
+            <form method="post" action="/evals/run" class="field-stack">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <div class="sim-grid">
+                    <div class="field">
+                        <label for="eval-role">{{ t('evals.filter_role') }}</label>
+                        <select id="eval-role" name="role">
+                            <option value="">{{ t('evals.all_roles') }}</option>
+                            {% for r in roles %}<option value="{{ r }}">{{ r|upper }}</option>{% endfor %}
+                        </select>
+                    </div>
+                </div>
+                <div class="field">
+                    <label for="eval-suite">{{ t('evals.custom_suite_label') }}</label>
+                    <textarea id="eval-suite" name="suite_yaml" rows="4" placeholder="{{ t('evals.custom_suite_placeholder') }}"></textarea>
+                </div>
+                <div class="form-actions">
+                    <button type="submit" class="btn-primary">{{ t('evals.run_btn') }}</button>
+                </div>
+            </form>
+        </div>
+    </section>
+    {% endif %}
+
+    <section class="page-section">
+        <h2>{{ t('evals.golden_title') }}</h2>
+        <div class="table-wrap">
+            <table>
+                <thead>
+                    <tr>
+                        <th>{{ t('evals.col_case') }}</th>
+                        <th>{{ t('evals.col_role') }}</th>
+                        <th>{{ t('evals.col_expected') }}</th>
+                        <th>{{ t('evals.col_max_hops') }}</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for c in builtin_cases %}
+                    <tr>
+                        <td><strong><code>{{ c.id }}</code></strong><div class="muted" style="font-size:.78rem;">{{ c.description }}</div></td>
+                        <td><span class="role-dot role-{{ c.role }}"></span>{{ c.role|upper }}</td>
+                        <td class="muted">
+                            {% if c.expect_blocked %}<span class="tag status-error">blocked</span>{% endif %}
+                            {% if c.expect_contract %}<span class="tag status-active">contract</span>{% endif %}
+                            {% for tname in c.required_tools %}<span class="tag">+{{ tname }}</span> {% endfor %}
+                            {% for tname in c.forbidden_tools[:3] %}<span class="tag">-{{ tname }}</span> {% endfor %}
+                        </td>
+                        <td class="num-cell">{{ c.max_hops }}</td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </section>
+
+    <section class="page-section">
+        <h2>{{ t('evals.history_title') }}</h2>
+        {% if not runs %}
+        <div class="empty-state muted">{{ t('evals.no_runs') }}</div>
+        {% else %}
+        <div class="table-wrap">
+            <table>
+                <thead>
+                    <tr>
+                        <th>#</th>
+                        <th>{{ t('evals.col_suite') }}</th>
+                        <th>{{ t('evals.col_pass_rate') }}</th>
+                        <th>{{ t('evals.col_latency') }}</th>
+                        <th>{{ t('evals.col_cost') }}</th>
+                        <th>{{ t('evals.col_time') }}</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for r in runs %}
+                    <tr>
+                        <td class="num-cell">#{{ r.id }}</td>
+                        <td><code>{{ r.suite_name }}</code></td>
+                        <td>
+                            <span class="tag {{ 'status-active' if r.passed_cases == r.total_cases else 'status-error' }}">
+                                {{ r.passed_cases }}/{{ r.total_cases }} ({{ r.pass_rate }}%)
+                            </span>
+                        </td>
+                        <td class="num-cell muted">{{ r.avg_latency_ms|int }}ms</td>
+                        <td class="num-cell muted">${{ '%.5f'|format(r.total_cost_usd or 0) }}</td>
+                        <td class="muted num-cell">{{ r.created_at }}</td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% endif %}
+    </section>
+</div>
+{% endblock %}

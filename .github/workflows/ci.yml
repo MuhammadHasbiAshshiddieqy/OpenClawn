@@ -43,3 +43,46 @@ jobs:
 
       - name: Pytest
         run: uv run pytest -q
+
+  postgres-parity:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: openclawn
+          POSTGRES_PASSWORD: openclawn_ci
+          POSTGRES_DB: openclawn
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+        ports:
+          - 5432:5432
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Apply PostgreSQL migration DDL
+        env:
+          PGPASSWORD: openclawn_ci
+        run: |
+          psql -h 127.0.0.1 -U openclawn -d openclawn -v ON_ERROR_STOP=1 \
+            -f migrations/postgres/001_initial.sql
+          psql -h 127.0.0.1 -U openclawn -d openclawn -v ON_ERROR_STOP=1 -c "\dt"
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Install dependencies (locked)
+        run: uv sync --frozen --extra dev
+
+      - name: PostgreSQL adapter & parity tests
+        run: uv run pytest tests/test_postgres_adapter.py -q

@@ -68,6 +68,10 @@
                     <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6"/><path d="M8 4.5V8l2.5 1.5"/></svg>
                     <span>{{ t('nav.autopilots') }}</span>
                 </a>
+                <a href="/triggers" class="nav-link {{ 'active' if page == 'triggers' else '' }}" {{ 'aria-current="page"'|safe if page == 'triggers' else '' }}>
+                    <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M9 1.5L3 9h4.5L7 14.5 13 7H8.5L9 1.5z"/></svg>
+                    <span>{{ t('nav.triggers') }}</span>
+                </a>
                 <a href="/approvals/center" class="nav-link {{ 'active' if page == 'approvals' else '' }}" {{ 'aria-current="page"'|safe if page == 'approvals' else '' }}>
                     <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M8 1.5l5.5 2.2v4.1c0 3.3-2.3 5.7-5.5 6.7-3.2-1-5.5-3.4-5.5-6.7V3.7L8 1.5z"/><path d="M5.6 8l1.6 1.6 3.2-3.2"/></svg>
                     <span>{{ t('nav.approvals') }}</span>
@@ -90,6 +94,10 @@
                 <a href="/metrics" class="nav-link {{ 'active' if page == 'metrics' else '' }}" {{ 'aria-current="page"'|safe if page == 'metrics' else '' }}>
                     <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="1.5" y="9" width="3" height="5.5" rx=".6"/><rect x="6.5" y="5" width="3" height="9.5" rx=".6"/><rect x="11.5" y="1.5" width="3" height="13" rx=".6"/></svg>
                     <span>{{ t('nav.metrics') }}</span>
+                </a>
+                <a href="/evals" class="nav-link {{ 'active' if page == 'evals' else '' }}" {{ 'aria-current="page"'|safe if page == 'evals' else '' }}>
+                    <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 8.5l3 3 8-7"/><path d="M2.5 13.5h11"/></svg>
+                    <span>{{ t('nav.evals') }}</span>
                 </a>
                 <a href="/skills" class="nav-link {{ 'active' if page == 'skills' else '' }}" {{ 'aria-current="page"'|safe if page == 'skills' else '' }}>
                     <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M8 1.5l6 3-6 3-6-3 6-3z"/><path d="M2 8l6 3 6-3M2 11.5l6 3 6-3"/></svg>

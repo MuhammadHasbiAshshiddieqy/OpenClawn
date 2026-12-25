@@ -12,6 +12,7 @@ from core.audit_chain import (
 from infra.database import DatabaseManager
 from infra.config import AppConfig
 from infra.logging import log
+from infra.tenant import current_tenant_id
 
 
 @dataclass
@@ -38,6 +39,7 @@ class PendingApproval:
     # eksekusi satu subtask DAG. None untuk turn chat biasa.
     task_id: str | None = None
     node_id: str | None = None
+    tenant_id: str = "default"
     future: asyncio.Future = field(default_factory=lambda: asyncio.get_event_loop().create_future())
 
 
@@ -72,6 +74,7 @@ class ApprovalGate:
         agent_identity: str | None = None,
         task_id: str | None = None,
         node_id: str | None = None,
+        tenant_id: str | None = None,
     ) -> bool:
         """`approval_id` opsional — caller (AgentLoop) bisa pre-generate & emit ke UI
         SEBELUM memanggil ini, agar user tahu ID-nya sementara request() masih menunggu
@@ -93,6 +96,7 @@ class ApprovalGate:
         di bawah, bukan `request()` ini — parameter di sini disediakan untuk
         caller masa depan yang mungkin menjalankan subtask non-autopilot."""
         approval_id = approval_id or uuid.uuid4().hex
+        tid = current_tenant_id(tenant_id)
         pending = PendingApproval(
             approval_id=approval_id,
             session_id=session_id,
@@ -102,6 +106,7 @@ class ApprovalGate:
             agent_identity=agent_identity,
             task_id=task_id,
             node_id=node_id,
+            tenant_id=tid,
         )
         self._pending[approval_id] = pending
 
@@ -112,15 +117,16 @@ class ApprovalGate:
         # approval lintas status pending→approved/rejected/timeout.
         cursor = await self.db.execute(
             """INSERT INTO approval_log
-               (session_id, tool_name, tool_input, decision, approval_id, owner_user_id,
-                agent_identity, task_id, node_id)
-               VALUES (?,?,?,?,?,?,?,?,?)""",
+               (session_id, tool_name, tool_input, decision, approval_id, tenant_id,
+                owner_user_id, agent_identity, task_id, node_id)
+               VALUES (?,?,?,?,?,?,?,?,?,?)""",
             (
                 session_id,
                 tool_name,
                 json.dumps(tool_input),
                 "pending",
                 approval_id,
+                tid,
                 owner_user_id,
                 agent_identity,
                 task_id,
@@ -208,7 +214,10 @@ class ApprovalGate:
         return await self._record_decision(approval_id, decision)
 
     async def pending_list_with_orphans(
-        self, session_id: str | None = None, owner_user_id: str | None = None
+        self,
+        session_id: str | None = None,
+        owner_user_id: str | None = None,
+        tenant_id: str | None = None,
     ) -> list[dict]:
         """`pending_list()` (in-memory, live) DIGABUNG baris `approval_log` yang
         masih `decision='pending'` tapi TAK PUNYA Future in-memory lagi — yaitu
@@ -220,13 +229,15 @@ class ApprovalGate:
         (approve/reject approval ini lewat `POST /approve` tetap sama, endpoint
         yang menentukan jalur mana yang dipakai — lihat `web/main.py`).
         """
-        live = self.pending_list(session_id, owner_user_id)
+        tid = current_tenant_id(tenant_id)
+        live = self.pending_list(session_id, owner_user_id, tenant_id=tid)
         live_ids = {p["approval_id"] for p in live}
         query = (
             "SELECT approval_id, session_id, tool_name, tool_input, owner_user_id "
-            "FROM approval_log WHERE decision='pending'"
+            "FROM approval_log WHERE decision='pending' "
+            "AND (tenant_id=? OR (?='default' AND tenant_id IS NULL))"
         )
-        params: list[str] = []
+        params: list[str] = [tid, tid]
         if session_id is not None:
             query += " AND session_id=?"
             params.append(session_id)
@@ -258,6 +269,7 @@ class ApprovalGate:
         agent_identity: str | None = None,
         task_id: str | None = None,
         node_id: str | None = None,
+        tenant_id: str | None = None,
     ) -> bool:
         """Setuju otomatis untuk "Trust mode" per-sesi (§ user request otonomi).
 
@@ -273,15 +285,17 @@ class ApprovalGate:
         approval yang MELEWATI klik manusia adalah tepat jalur yang paling perlu
         bisa dijawab "agent versi mana yang melakukannya".
         """
+        tid = current_tenant_id(tenant_id)
         cursor = await self.db.execute(
             """INSERT INTO approval_log
-               (session_id, tool_name, tool_input, decision, agent_identity, task_id, node_id)
-               VALUES (?,?,?,?,?,?,?)""",
+               (session_id, tool_name, tool_input, decision, tenant_id, agent_identity, task_id, node_id)
+               VALUES (?,?,?,?,?,?,?,?)""",
             (
                 session_id,
                 tool_name,
                 json.dumps(tool_input),
                 "auto:trust_mode",
+                tid,
                 agent_identity,
                 task_id,
                 node_id,
@@ -306,6 +320,7 @@ class ApprovalGate:
         task_id: str | None = None,
         node_id: str | None = None,
         owner_user_id: str | None = None,
+        tenant_id: str | None = None,
     ) -> None:
         """Antri aksi destruktif dari autopilot sebagai PROPOSAL (tanpa Future hidup).
 
@@ -320,17 +335,19 @@ class ApprovalGate:
         subtask dengan `autopilot=True`, jadi tool butuh-approval di dalam
         subtask berakhir di sini, bukan di `request()`/`auto_approve()`.
         """
+        tid = current_tenant_id(tenant_id)
         try:
             await self.db.execute(
                 """INSERT INTO approval_log
-                   (session_id, tool_name, tool_input, decision, task_id, node_id,
+                   (session_id, tool_name, tool_input, decision, tenant_id, task_id, node_id,
                     owner_user_id)
-                   VALUES (?,?,?,?,?,?,?)""",
+                   VALUES (?,?,?,?,?,?,?,?)""",
                 (
                     session_id,
                     tool_name,
                     json.dumps(tool_input),
                     "proposal:pending",
+                    tid,
                     task_id,
                     node_id,
                     owner_user_id,
@@ -361,7 +378,10 @@ class ApprovalGate:
         return self._pending.get(approval_id)
 
     def pending_list(
-        self, session_id: str | None = None, owner_user_id: str | None = None
+        self,
+        session_id: str | None = None,
+        owner_user_id: str | None = None,
+        tenant_id: str | None = None,
     ) -> list[dict]:
         """Daftar approval yang masih menunggu — untuk ditampilkan di Web UI.
 
@@ -370,6 +390,7 @@ class ApprovalGate:
         (`None` — dibuat saat auth nonaktif, tetap terlihat semua secara
         graceful). None (default, dipakai admin/auth nonaktif) = tanpa filter
         kepemilikan sama sekali."""
+        tid = current_tenant_id(tenant_id)
         return [
             {
                 "approval_id": p.approval_id,
@@ -378,7 +399,8 @@ class ApprovalGate:
                 "tool_input": p.tool_input,
             }
             for p in self._pending.values()
-            if (session_id is None or p.session_id == session_id)
+            if p.tenant_id == tid
+            and (session_id is None or p.session_id == session_id)
             and (
                 owner_user_id is None or p.owner_user_id is None or p.owner_user_id == owner_user_id
             )

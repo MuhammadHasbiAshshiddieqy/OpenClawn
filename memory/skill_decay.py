@@ -21,19 +21,52 @@ def _words(text: str) -> set[str]:
     return {w for w in _WORD_RE.findall(text.lower()) if len(w) >= _MIN_WORD_LEN}
 
 
-def trigger_matches(query: str, trigger: str | None) -> bool:
-    """True bila skill dengan `trigger` relevan untuk `query`. Trigger kosong =
-    selalu relevan (perilaku lama `trigger_pattern IS NULL`)."""
+def _clause_score(query_lower: str, query_words: set[str], clause: str) -> float:
+    c = clause.strip().lower()
+    if not c:
+        return 0.0
+    if " " not in c and len(c) >= 2:
+        if re.search(rf"\b{re.escape(c)}\b", query_lower):
+            return 1.0
+        return 0.0
+    if c in query_lower:
+        return 1.0
+    c_words = _words(c)
+    if len(c_words) < 2:
+        return 0.0
+    ratio = len(c_words & query_words) / len(c_words)
+    return ratio if ratio >= TRIGGER_OVERLAP else 0.0
+
+
+def trigger_score(query: str, trigger: str | None) -> float:
+    """Skor relevansi trigger skill terhadap `query` (0.0 = tak cocok, 0.01..1.0 = cocok).
+
+    - Trigger kosong: `0.25` (fallback eligible, diurutkan di bawah match eksplisit).
+    - Trigger daftar keyword dipisah `,` / `|` / `;`: cocok bila salah satu klausa cocok
+      (word-boundary untuk token tunggal, substring/overlap untuk frasa).
+    - Trigger kalimat tunggal: substring literal (1.0) atau tumpang-tindih kata >= TRIGGER_OVERLAP.
+    """
     if not trigger or not trigger.strip():
-        return True
+        return 0.25
     q = query.lower()
     t = trigger.lower().strip()
+    q_words = _words(q)
+    if any(sep in t for sep in (",", "|", ";")):
+        clauses = [part.strip() for part in re.split(r"[,|;]", t) if part.strip()]
+        hits = sum(1 for cl in clauses if _clause_score(q, q_words, cl) > 0.0)
+        return min(1.0, 0.75 + 0.08 * hits) if hits else 0.0
     if t in q:
-        return True
+        return 1.0
     t_words = _words(t)
     if len(t_words) < 2:
-        return False  # satu kata pendek → hanya substring, hindari false positive
-    return len(t_words & _words(q)) / len(t_words) >= TRIGGER_OVERLAP
+        return 0.0
+    ratio = len(t_words & q_words) / len(t_words)
+    return ratio if ratio >= TRIGGER_OVERLAP else 0.0
+
+
+def trigger_matches(query: str, trigger: str | None) -> bool:
+    """True bila skill dengan `trigger` relevan untuk `query`."""
+    return trigger_score(query, trigger) > 0.0
 
 
 class SkillDecayManager:
@@ -72,15 +105,30 @@ class SkillDecayManager:
         relevan). `private` (default) TETAP hanya terlihat role pemiliknya,
         perilaku lama tak berubah untuk skill yang belum di-share sadar.
         """
-        cols = "id, skill_name, skill_content, trigger_pattern, decay_score, status, visibility"
+        cols = "id, skill_name, skill_content, trigger_pattern, decay_score, use_count, status, visibility"
         active_rows = await self.db.fetchall(
             f"""SELECT {cols} FROM skills
                WHERE tenant_id=? AND role=? AND status='active'
                ORDER BY decay_score DESC, use_count DESC LIMIT ?""",
             (self.tenant_id, self.role, _CANDIDATE_LIMIT),
         )
-        active = [r for r in active_rows if trigger_matches(query, r["trigger_pattern"])]
-        active = active[: self.config.max_active_skills]
+        active_scored = [
+            (
+                trigger_score(query, r["trigger_pattern"]),
+                r.get("decay_score") or 0.0,
+                r.get("use_count") or 0,
+                r,
+            )
+            for r in active_rows
+        ]
+        active = [
+            item[3]
+            for item in sorted(
+                (it for it in active_scored if it[0] > 0.0),
+                key=lambda x: (x[0], x[1], x[2]),
+                reverse=True,
+            )
+        ][: self.config.max_active_skills]
         # I2: beri 1 slot percobaan untuk draft yang trigger-nya cocok — satu-satunya
         # cara draft bisa terbukti & dipromosikan. Draft trial TIDAK menggusur active.
         draft_rows = await self.db.fetchall(
@@ -89,7 +137,23 @@ class SkillDecayManager:
                ORDER BY draft_success_count DESC, id DESC LIMIT ?""",
             (self.tenant_id, self.role, _CANDIDATE_LIMIT),
         )
-        trial = [r for r in draft_rows if trigger_matches(query, r["trigger_pattern"])][:1]
+        draft_scored = [
+            (
+                trigger_score(query, r["trigger_pattern"]),
+                r.get("draft_success_count") or 0,
+                r.get("id") or 0,
+                r,
+            )
+            for r in draft_rows
+        ]
+        trial = [
+            item[3]
+            for item in sorted(
+                (it for it in draft_scored if it[0] > 0.0),
+                key=lambda x: (x[0], x[1], x[2]),
+                reverse=True,
+            )
+        ][:1]
         shared_rows = await self.db.fetchall(
             f"""SELECT {cols} FROM skills
                WHERE tenant_id=? AND role!=? AND status='active'
@@ -97,8 +161,23 @@ class SkillDecayManager:
                ORDER BY decay_score DESC, use_count DESC LIMIT ?""",
             (self.tenant_id, self.role, _CANDIDATE_LIMIT),
         )
-        shared = [r for r in shared_rows if trigger_matches(query, r["trigger_pattern"])]
-        shared = shared[: self.config.max_shared_skills]
+        shared_scored = [
+            (
+                trigger_score(query, r["trigger_pattern"]),
+                r.get("decay_score") or 0.0,
+                r.get("use_count") or 0,
+                r,
+            )
+            for r in shared_rows
+        ]
+        shared = [
+            item[3]
+            for item in sorted(
+                (it for it in shared_scored if it[0] > 0.0),
+                key=lambda x: (x[0], x[1], x[2]),
+                reverse=True,
+            )
+        ][: self.config.max_shared_skills]
         return active + trial + shared
 
     async def mark_used(self, skill_id: int) -> None:

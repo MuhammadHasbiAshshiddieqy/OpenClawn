@@ -42,6 +42,11 @@
                     </div>
                     <span class="tag status-pending">LIVE</span>
                 </div>
+                {% if p.diff_preview %}
+                <div class="diff-preview-label muted">{{ t('approvals.diff_preview') }}</div>
+                <pre class="diff-block">{% for line in p.diff_preview.splitlines() %}<span class="diff-line {{ 'diff-add' if line.startswith('+') and not line.startswith('+++') else ('diff-del' if line.startswith('-') and not line.startswith('---') else ('diff-hunk' if line.startswith('@@') else '')) }}">{{ line }}</span>
+{% endfor %}</pre>
+                {% endif %}
                 <pre class="code-preview">{{ p.tool_input|tojson(indent=2) }}</pre>
                 <div class="audit-actions">
                     <form method="post" action="/approve" class="inline-form">
@@ -76,6 +81,11 @@
                     </div>
                     <span class="tag status-draft">ORPHAN</span>
                 </div>
+                {% if p.diff_preview %}
+                <div class="diff-preview-label muted">{{ t('approvals.diff_preview') }}</div>
+                <pre class="diff-block">{% for line in p.diff_preview.splitlines() %}<span class="diff-line {{ 'diff-add' if line.startswith('+') and not line.startswith('+++') else ('diff-del' if line.startswith('-') and not line.startswith('---') else ('diff-hunk' if line.startswith('@@') else '')) }}">{{ line }}</span>
+{% endfor %}</pre>
+                {% endif %}
                 <pre class="code-preview">{{ p.tool_input|tojson(indent=2) }}</pre>
                 <div class="audit-actions">
                     <form method="post" action="/approve" class="inline-form">
@@ -110,6 +120,11 @@
                     </div>
                     <span class="tag status-pending">PROPOSAL</span>
                 </div>
+                {% if p.diff_preview %}
+                <div class="diff-preview-label muted">{{ t('approvals.diff_preview') }}</div>
+                <pre class="diff-block">{% for line in p.diff_preview.splitlines() %}<span class="diff-line {{ 'diff-add' if line.startswith('+') and not line.startswith('+++') else ('diff-del' if line.startswith('-') and not line.startswith('---') else ('diff-hunk' if line.startswith('@@') else '')) }}">{{ line }}</span>
+{% endfor %}</pre>
+                {% endif %}
                 <pre class="code-preview">{{ p.tool_input }}</pre>
                 <div class="audit-actions">
                     <form method="post" action="/proposals/resolve" class="inline-form">

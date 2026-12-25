@@ -256,6 +256,7 @@ CREATE TABLE IF NOT EXISTS tool_invocations (
     role TEXT NOT NULL,
     user_id TEXT DEFAULT 'default',
     actor_is_agent INTEGER DEFAULT 1,
+    tenant_id TEXT DEFAULT 'default',
     tool_name TEXT NOT NULL,
     outcome TEXT NOT NULL,
     latency_ms INTEGER,
@@ -470,8 +471,89 @@ CREATE TABLE IF NOT EXISTS custom_tools (
 );
 
 CREATE TABLE IF NOT EXISTS vault_secrets (
-    key_name TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL DEFAULT 'default',
+    key_name TEXT NOT NULL,
     ciphertext TEXT NOT NULL,
     description TEXT DEFAULT '',
+    updated_at TIMESTAMPTZ DEFAULT NOW(),
+    PRIMARY KEY (tenant_id, key_name)
+);
+
+-- ===================== TRAJECTORY EVAL RUNS (Q1 2027) =====================
+CREATE TABLE IF NOT EXISTS eval_runs (
+    id BIGSERIAL PRIMARY KEY,
+    tenant_id TEXT NOT NULL DEFAULT 'default',
+    suite_name TEXT NOT NULL,
+    total_cases INTEGER NOT NULL DEFAULT 0,
+    passed_cases INTEGER NOT NULL DEFAULT 0,
+    pass_rate DOUBLE PRECISION NOT NULL DEFAULT 0.0,
+    avg_latency_ms DOUBLE PRECISION NOT NULL DEFAULT 0.0,
+    total_cost_usd DOUBLE PRECISION NOT NULL DEFAULT 0.0,
+    results_json TEXT NOT NULL,
+    created_at TIMESTAMPTZ DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_eval_runs_tenant ON eval_runs(tenant_id, id DESC);
+
+-- ===================== DURABLE RUN CHECKPOINTS (Q2 2027) =====================
+CREATE TABLE IF NOT EXISTS run_checkpoints (
+    run_id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL,
+    role TEXT NOT NULL,
+    tenant_id TEXT NOT NULL DEFAULT 'default',
+    user_id TEXT NOT NULL DEFAULT 'default',
+    prompt TEXT NOT NULL,
+    hop_index INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'running',
+    messages_json TEXT NOT NULL DEFAULT '[]',
+    idempotency_keys_json TEXT NOT NULL DEFAULT '{}',
+    turn_json TEXT NOT NULL DEFAULT '{}',
+    error TEXT,
+    created_at TIMESTAMPTZ DEFAULT NOW(),
     updated_at TIMESTAMPTZ DEFAULT NOW()
 );
+CREATE INDEX IF NOT EXISTS idx_run_checkpoints_status ON run_checkpoints(tenant_id, status, updated_at DESC);
+
+-- ===================== SIGNED WEBHOOK TRIGGERS (Q2 2027) =====================
+CREATE TABLE IF NOT EXISTS webhook_triggers (
+    id BIGSERIAL PRIMARY KEY,
+    tenant_id TEXT NOT NULL DEFAULT 'default',
+    slug TEXT NOT NULL UNIQUE,
+    name TEXT NOT NULL,
+    source_type TEXT NOT NULL DEFAULT 'generic',
+    role TEXT NOT NULL,
+    prompt_template TEXT NOT NULL,
+    secret_vault_key TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    last_triggered_at TIMESTAMPTZ,
+    created_at TIMESTAMPTZ DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_webhook_triggers_tenant ON webhook_triggers(tenant_id, enabled);
+
+CREATE TABLE IF NOT EXISTS webhook_events (
+    id BIGSERIAL PRIMARY KEY,
+    trigger_id BIGINT NOT NULL REFERENCES webhook_triggers(id),
+    tenant_id TEXT NOT NULL DEFAULT 'default',
+    delivery_id TEXT NOT NULL,
+    event_type TEXT NOT NULL,
+    status TEXT NOT NULL,
+    session_id TEXT,
+    proposals INTEGER NOT NULL DEFAULT 0,
+    error TEXT,
+    created_at TIMESTAMPTZ DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_webhook_events_trigger ON webhook_events(trigger_id, id DESC);
+
+-- ===================== HYBRID LOCAL MEMORY EMBEDDINGS (Q4 2027) =====================
+CREATE TABLE IF NOT EXISTS memory_embeddings (
+    id BIGSERIAL PRIMARY KEY,
+    tenant_id TEXT NOT NULL DEFAULT 'default',
+    role TEXT NOT NULL,
+    source_kind TEXT NOT NULL,
+    source_id TEXT NOT NULL,
+    content_hash TEXT NOT NULL,
+    text_preview TEXT NOT NULL,
+    vector_json TEXT NOT NULL,
+    created_at TIMESTAMPTZ DEFAULT NOW(),
+    UNIQUE(tenant_id, role, source_kind, source_id)
+);
+CREATE INDEX IF NOT EXISTS idx_memory_embeddings_lookup ON memory_embeddings(tenant_id, role, source_kind);

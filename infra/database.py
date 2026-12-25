@@ -79,6 +79,7 @@ _ADDED_COLUMNS: dict[str, list[tuple[str, str]]] = {
         # routing_events, lihat komentar di atas.
         ("user_id", "TEXT DEFAULT 'default'"),
         ("actor_is_agent", "INTEGER DEFAULT 1"),
+        ("tenant_id", "TEXT DEFAULT 'default'"),
         # § Task Graph — sama kolom & alasan seperti routing_events di atas.
         ("task_id", "TEXT"),
         ("node_id", "TEXT"),
@@ -229,6 +230,17 @@ class DatabaseManager:
             "CREATE INDEX IF NOT EXISTS idx_user_model_role_user "
             "ON user_model(role, user_id, active, version DESC)"
         )
+        await db.execute(
+            "CREATE INDEX IF NOT EXISTS idx_tool_invocations_tenant "
+            "ON tool_invocations(tenant_id, tool_name)"
+        )
+        await db.execute(
+            "CREATE INDEX IF NOT EXISTS idx_routing_tenant "
+            "ON routing_events(tenant_id, created_at DESC)"
+        )
+        await db.execute(
+            "CREATE INDEX IF NOT EXISTS idx_approval_tenant ON approval_log(tenant_id, decision)"
+        )
         await db.commit()
         # Rebuild tabel (skills, memory_l1) — DILAKUKAN SETELAH semua ALTER TABLE
         # & index di atas, karena rebuild adalah operasi paling berat (CREATE+COPY+
@@ -329,6 +341,28 @@ class DatabaseManager:
                 ALTER TABLE skills_new RENAME TO skills;
                 CREATE INDEX IF NOT EXISTS idx_skills_active
                     ON skills(tenant_id, role, status, decay_score DESC);
+                """
+            )
+
+        async with db.execute("PRAGMA table_info(vault_secrets)") as cursor:
+            vault_cols = {row[1] async for row in cursor}
+        if vault_cols and "tenant_id" not in vault_cols:
+            await db.executescript(
+                """
+                CREATE TABLE vault_secrets_new (
+                    tenant_id TEXT NOT NULL DEFAULT 'default',
+                    key_name TEXT NOT NULL,
+                    ciphertext TEXT NOT NULL,
+                    description TEXT DEFAULT '',
+                    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    PRIMARY KEY (tenant_id, key_name)
+                );
+                INSERT INTO vault_secrets_new
+                    (tenant_id, key_name, ciphertext, description, updated_at)
+                    SELECT 'default', key_name, ciphertext, description, updated_at
+                    FROM vault_secrets;
+                DROP TABLE vault_secrets;
+                ALTER TABLE vault_secrets_new RENAME TO vault_secrets;
                 """
             )
 

@@ -13,6 +13,7 @@ from core.audit_anchor import verify_against_anchors, write_anchor
 from core.audit_chain import AuditChain
 from core.budget import CostBudgetGuard
 from core.calibration import CalibrationStore, RoutingCalibrator
+from core.compliance import ComplianceReporter
 from core.otel_adapter import build_otel_genai_snapshot
 from core.prometheus_metrics import render_prometheus_metrics
 from core.tool_audit import ToolAudit
@@ -190,6 +191,29 @@ async def audit_anchor_now(request: Request):
     m._require_role(request, "admin")
     entry = await write_anchor(m.db, m.CONFIG.audit_anchor_path)
     return {"written": entry is not None, "anchor": entry}
+
+
+@router.get("/compliance/agbom")
+async def compliance_agbom_export(request: Request):
+    m = get_main()
+    m._require_role(request, "admin")
+    bundle = await ComplianceReporter(m.db, m.CONFIG).build_agbom()
+    return JSONResponse(
+        bundle,
+        headers={"Content-Disposition": 'attachment; filename="openclawn-agbom.json"'},
+    )
+
+
+@router.get("/compliance/report")
+async def compliance_report_export(request: Request):
+    m = get_main()
+    m._require_role(request, "admin")
+    md = await ComplianceReporter(m.db, m.CONFIG).render_eu_ai_act_markdown()
+    return PlainTextResponse(
+        md,
+        media_type="text/markdown; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="openclawn-eu-ai-act-report.md"'},
+    )
 
 
 @router.post("/calibration/apply")

@@ -2,6 +2,7 @@ import json
 import re
 
 from infra.database import DatabaseManager
+from infra.tenant import current_tenant_id
 from core.audit_chain import (
     ENTRY_HUMAN_FEEDBACK,
     ENTRY_ROUTING_CORRECTED,
@@ -77,6 +78,7 @@ class RoutingAuditor:
         agent_identity: str | None = None,
         task_id: str | None = None,
         node_id: str | None = None,
+        tenant_id: str | None = None,
     ) -> int:
         """`user_id` (§ Audit log format actor_is_agent, TODO.md Prioritas 2):
         AgentConfig.user_id — default 'default' selaras single-user design saat
@@ -96,22 +98,24 @@ class RoutingAuditor:
         `finalize()` TIDAK butuh parameter yang sama karena UPDATE-nya dikunci
         `event_id`, baris yang sama sudah membawa kolom ini dari INSERT ini."""
         d = route.dimensions
+        tid = current_tenant_id(tenant_id)
         cursor = await self.db.execute(
             """
             INSERT INTO routing_events (
-                session_id, role, user_id, agent_identity, query_text,
+                session_id, role, user_id, tenant_id, agent_identity, query_text,
                 dim_query_tokens, dim_has_tech_kw, dim_needs_multistep,
                 dim_history_len, dim_role, dim_has_urgency,
                 dim_needs_stream, dim_is_continuation, dim_soul_upgrade_hit,
                 dim_has_code_signal, dim_query_script, dim_language_bumped,
                 complexity_score, complexity_label,
                 model_chosen, provider, routing_reason, task_id, node_id
-            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             """,
             (
                 session_id,
                 role,
                 user_id,
+                tid,
                 agent_identity,
                 query,
                 d["query_tokens"],
@@ -204,7 +208,9 @@ class RoutingAuditor:
             ref_id=event_id,
         )
 
-    async def check_correction(self, user_message: str, session_id: str) -> bool:
+    async def check_correction(
+        self, user_message: str, session_id: str, tenant_id: str | None = None
+    ) -> bool:
         """
         Dipanggil di AWAL turn berikutnya. Deteksi apakah turn sebelumnya dikoreksi user.
 
@@ -216,9 +222,10 @@ class RoutingAuditor:
         """
         if not is_correction(user_message):
             return False
+        tid = current_tenant_id(tenant_id)
         row = await self.db.fetchone(
-            "SELECT id FROM routing_events WHERE session_id=? ORDER BY id DESC LIMIT 1",
-            (session_id,),
+            "SELECT id FROM routing_events WHERE session_id=? AND (tenant_id=? OR (?='default' AND tenant_id IS NULL)) ORDER BY id DESC LIMIT 1",
+            (session_id, tid, tid),
         )
         if row is not None:
             event_id = row["id"]
@@ -237,11 +244,16 @@ class RoutingAuditor:
             )
         return True
 
-    async def _estimate_costs_by_key(self, key_col: str) -> dict[str, tuple[float, float]]:
+    async def _estimate_costs_by_key(
+        self, key_col: str, tenant_id: str | None = None
+    ) -> dict[str, tuple[float, float]]:
         """Hitung `(total_est_usd, avg_est_usd)` per nilai `key_col` dari tarif publik."""
+        tid = current_tenant_id(tenant_id)
         rows = await self.db.fetchall(
             f"SELECT {key_col} AS grp, model_chosen, tokens_in, tokens_out "
-            "FROM routing_events WHERE tokens_in IS NOT NULL AND tokens_out IS NOT NULL"
+            "FROM routing_events WHERE tokens_in IS NOT NULL AND tokens_out IS NOT NULL "
+            "AND (tenant_id=? OR (?='default' AND tenant_id IS NULL))",
+            (tid, tid),
         )
         totals: dict[str, float] = {}
         counts: dict[str, int] = {}
@@ -258,8 +270,9 @@ class RoutingAuditor:
             out[grp] = (round(tot, 6), round(tot / cnt, 6) if cnt else 0.0)
         return out
 
-    async def calibration_report(self) -> list[dict]:
+    async def calibration_report(self, tenant_id: str | None = None) -> list[dict]:
         """Complexity label mana yang sering memicu koreksi → router under-provisioned."""
+        tid = current_tenant_id(tenant_id)
         rows = await self.db.fetchall(
             """
             SELECT complexity_label,
@@ -268,18 +281,20 @@ class RoutingAuditor:
                    ROUND(100.0 * SUM(had_correction) / COUNT(*), 1) as correction_rate,
                    ROUND(AVG(cost_usd), 5) as avg_cost
             FROM routing_events
+            WHERE tenant_id=? OR (?='default' AND tenant_id IS NULL)
             GROUP BY complexity_label
             ORDER BY correction_rate DESC
-            """
+            """,
+            (tid, tid),
         )
-        estimates = await self._estimate_costs_by_key("complexity_label")
+        estimates = await self._estimate_costs_by_key("complexity_label", tenant_id=tid)
         for r in rows:
             tot, avg = estimates.get(r["complexity_label"], (0.0, 0.0))
             r["estimated_cost_usd"] = tot
             r["estimated_avg_cost"] = avg
         return rows
 
-    async def role_report(self) -> list[dict]:
+    async def role_report(self, tenant_id: str | None = None) -> list[dict]:
         """Runtime Evaluation Engine (TODO.md § Prioritas 2): KPI per-role/agent —
         buyer enterprise cari dashboard "agent mana yang paling akurat/mahal/lambat",
         bukan cuma agregat per complexity_label (`calibration_report`). Dipakai `/metrics`.
@@ -288,6 +303,7 @@ class RoutingAuditor:
         otomatis mengabaikan NULL) — NULL di sini berarti "belum ada yang menilai",
         beda dari 0 yang berarti "dinilai buruk".
         """
+        tid = current_tenant_id(tenant_id)
         rows = await self.db.fetchall(
             """
             SELECT role,
@@ -298,11 +314,13 @@ class RoutingAuditor:
                    ROUND(AVG(latency_ms)) as avg_latency_ms,
                    ROUND(AVG(human_feedback), 2) as avg_human_feedback
             FROM routing_events
+            WHERE tenant_id=? OR (?='default' AND tenant_id IS NULL)
             GROUP BY role
             ORDER BY correction_rate DESC
-            """
+            """,
+            (tid, tid),
         )
-        estimates = await self._estimate_costs_by_key("role")
+        estimates = await self._estimate_costs_by_key("role", tenant_id=tid)
         for r in rows:
             tot, avg = estimates.get(r["role"], (0.0, 0.0))
             r["estimated_cost_usd"] = tot
@@ -334,7 +352,7 @@ class RoutingAuditor:
         )
         return True
 
-    async def cost_savings_report(self) -> dict:
+    async def cost_savings_report(self, tenant_id: str | None = None) -> dict:
         """Estimasi penghematan dari hybrid routing (§ Prioritas 9.4).
 
         TIDAK memakai kolom `routing_events.cost_usd` — kolom itu SELALU 0.0
@@ -354,9 +372,12 @@ class RoutingAuditor:
         agregat (`turns_unpriced`), bukan dianggap gratis — konsisten prinsip
         "jangan tebak" yang sama.
         """
+        tid = current_tenant_id(tenant_id)
         rows = await self.db.fetchall(
             "SELECT model_chosen, tokens_in, tokens_out FROM routing_events "
-            "WHERE tokens_in IS NOT NULL AND tokens_out IS NOT NULL"
+            "WHERE tokens_in IS NOT NULL AND tokens_out IS NOT NULL "
+            "AND (tenant_id=? OR (?='default' AND tenant_id IS NULL))",
+            (tid, tid),
         )
         baseline_model = SmartRouter.MODELS[Complexity.CRITICAL][0]
 
@@ -389,7 +410,7 @@ class RoutingAuditor:
             "pricing_verified_on": PRICING_VERIFIED_ON.isoformat(),
         }
 
-    async def identity_report(self) -> list[dict]:
+    async def identity_report(self, tenant_id: str | None = None) -> list[dict]:
         """Non-Human Identity (§ Prioritas 9.2): daftar `(role, agent_identity)`
         yang pernah aktif, dengan rentang waktu masing-masing.
 
@@ -405,6 +426,7 @@ class RoutingAuditor:
         tersebut baru saja diubah — persis pertanyaan yang ingin dijawab
         fitur ini.
         """
+        tid = current_tenant_id(tenant_id)
         return await self.db.fetchall(
             """
             SELECT role, agent_identity,
@@ -413,7 +435,9 @@ class RoutingAuditor:
                    MAX(created_at) as last_seen
             FROM routing_events
             WHERE agent_identity IS NOT NULL
+              AND (tenant_id=? OR (?='default' AND tenant_id IS NULL))
             GROUP BY role, agent_identity
             ORDER BY last_seen DESC
-            """
+            """,
+            (tid, tid),
         )

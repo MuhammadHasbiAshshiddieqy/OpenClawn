@@ -3,10 +3,11 @@
 import json
 
 from fastapi import APIRouter, Request
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
 from core.activity import OWNED_SESSIONS_SQL, ActivityTimeline
 from core.mcp_registry import MCPRegistry
+from core.runtime_control import RUNTIME_CONTROL
 from infra.logging import log
 from web.runtime import get_main
 
@@ -64,9 +65,72 @@ async def activity_page(request: Request, role: str | None = None):
             "roles": roles,
             "active_role": active_role,
             "open_blockers": open_blockers,
+            "control": await RUNTIME_CONTROL.snapshot(m.db),
             **await m._ui_ctx("activity", request),
         },
     )
+
+
+@router.get("/control/status")
+async def control_status():
+    m = get_main()
+    return await RUNTIME_CONTROL.snapshot(m.db)
+
+
+@router.post("/control/kill-switch")
+async def control_kill_switch(request: Request):
+    m = get_main()
+    m._require_role(request, "admin")
+    want_json = "application/json" in (request.headers.get("accept") or "")
+    ctype = (request.headers.get("content-type") or "").lower()
+    raw_enabled: str | bool | None = None
+    toggle = False
+    if "application/json" in ctype:
+        try:
+            body = await request.json()
+        except Exception:  # noqa: BLE001
+            return JSONResponse({"ok": False, "error": "invalid json"}, status_code=400)
+        if isinstance(body, dict):
+            if body.get("toggle"):
+                toggle = True
+            elif "enabled" in body:
+                raw_enabled = body.get("enabled")
+    else:
+        form = await request.form()
+        if str(form.get("toggle") or "") == "1":
+            toggle = True
+        elif "enabled" in form:
+            raw_enabled = str(form.get("enabled") or "")
+    if toggle:
+        active = not (await RUNTIME_CONTROL.is_kill_switch_active(m.db))
+    elif isinstance(raw_enabled, bool):
+        active = raw_enabled
+    else:
+        active = str(raw_enabled or "").strip().lower() in ("1", "true", "yes", "on")
+    res = await RUNTIME_CONTROL.set_kill_switch(m.db, active)
+    if want_json or "application/json" in ctype:
+        return JSONResponse({"ok": True, **res})
+    return RedirectResponse(url="/activity", status_code=303)
+
+
+@router.post("/control/runs/{run_id}/{action}")
+async def control_run_action(request: Request, run_id: str, action: str):
+    m = get_main()
+    m._require_role(request, "admin")
+    want_json = "application/json" in (request.headers.get("accept") or "")
+    if action == "pause":
+        ok = RUNTIME_CONTROL.pause_run(run_id)
+    elif action == "resume":
+        ok = RUNTIME_CONTROL.resume_run(run_id)
+    elif action == "abort":
+        ok = RUNTIME_CONTROL.abort_run(run_id)
+    else:
+        return JSONResponse({"ok": False, "error": "invalid action"}, status_code=400)
+    if want_json:
+        return JSONResponse(
+            {"ok": ok, "run_id": run_id, "action": action}, status_code=200 if ok else 404
+        )
+    return RedirectResponse(url="/activity", status_code=303)
 
 
 @router.post("/blockers/resolve")

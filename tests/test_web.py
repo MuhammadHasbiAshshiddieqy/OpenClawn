@@ -194,6 +194,14 @@ def test_calibration_apply_zero_delta_is_noop(client):
 
 def test_skills_page_renders_empty(client):
     """/skills tanpa skill harus render 200 + pesan kosong + count chip nol."""
+    import os
+    import sqlite3
+
+    conn = sqlite3.connect(os.environ["OPENCLAWN_DB"])
+    conn.execute("DELETE FROM skills")
+    conn.commit()
+    conn.close()
+
     resp = client.get("/skills")
     assert resp.status_code == 200
     assert "Skill Decay" in resp.text

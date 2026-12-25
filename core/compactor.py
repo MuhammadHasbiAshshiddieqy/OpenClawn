@@ -149,6 +149,9 @@ class ContextCompactor:
         if memory.get("user_model"):
             parts.append(f"\n## User\n{memory['user_model']}")
 
+        if memory.get("workspace_knowledge"):
+            parts.append(f"\n## Workspace Knowledge (reference)\n{memory['workspace_knowledge']}")
+
         if memory.get("l1"):
             facts = "\n".join(f"- {k}: {v}" for k, v in memory["l1"].items())
             parts.append(f"\n## State\n{facts}")

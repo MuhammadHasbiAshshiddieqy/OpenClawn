@@ -30,14 +30,18 @@ from core.conversation import (  # noqa: F401 — ConversationOrchestrator diaks
 from core.llm_client import check_ollama_reachable, close_shared_http_client
 from core.custom_tool_registry import CustomToolRegistry
 from core.mcp_registry import MCPRegistry
+from core.runtime_control import RUNTIME_CONTROL
+from core.starter_skills import ensure_starter_skills
 from core.sandbox_reaper import SandboxReaper
 from infra.config import CONFIG
 from infra.database import DatabaseManager
 from infra.i18n import translator
 from infra.logging import log, setup_logging
 from infra.settings import SettingsStore
+from infra.tenant import CURRENT_TENANT_ID
 from infra.users import UserStore, role_at_least
 from infra.workspace import default_workdir_roots
+from security.agent_token import verify_agent_token
 from security.approval import ApprovalGate
 from security.auth import (
     SESSION_COOKIE,
@@ -56,12 +60,14 @@ from web.routers import (
     auth,
     bots,
     chat,
+    evals,
     metrics,
     ops,
     skills,
     studio,
     tasks,
     tools_ui,
+    triggers,
 )
 
 CSRF_COOKIE = "openclawn_csrf"
@@ -233,6 +239,7 @@ async def _ui_ctx(page: str = "", request: Request | None = None) -> dict:
         "connector_url": CONFIG.connector_url,
         "asset_v": _build_css_bundle()[0].strip('"'),
         "cmd_roles": cmd_roles,
+        "kill_switch_active": await RUNTIME_CONTROL.is_kill_switch_active(db),
     }
 
 
@@ -240,6 +247,11 @@ async def _ui_ctx(page: str = "", request: Request | None = None) -> dict:
 async def lifespan(app: FastAPI):
     setup_logging()
     await db.run_migration("migrations/001_initial.sql")
+    if CONFIG.seed_starter_skills:
+        try:
+            await ensure_starter_skills(db)
+        except Exception as e:  # noqa: BLE001 — seeding gagal jangan jatuhkan startup
+            log.warning("starter_skills_seed_failed", error=str(e))
     ollama_ok = await check_ollama_reachable(CONFIG.ollama_base, timeout=1.5)
     log.info(
         "startup_health",
@@ -462,17 +474,29 @@ async def auth_and_csrf_middleware(request: Request, call_next):
     session_user_id: int | None = None
     request.state.user = None
     request.state.a2a_authenticated = False
+    request.state.agent_token_claims = None
 
-    # Dukungan Bearer token opsional khusus klien A2A eksternal (/a2a/*).
-    if path.startswith("/a2a/") and CONFIG.a2a_token:
+    # Dukungan Bearer token opsional atau Scoped NHI Agent Token (agt_...) di /a2a/*.
+    if path.startswith("/a2a/"):
         supplied = request.headers.get("authorization", "")
-        expected = f"Bearer {CONFIG.a2a_token}"
-        if supplied and hmac.compare_digest(supplied.encode(), expected.encode()):
-            request.state.a2a_authenticated = True
+        if supplied.startswith("Bearer agt_"):
+            claims = verify_agent_token(supplied[7:].strip(), CONFIG.session_secret)
+            if claims is not None:
+                request.state.a2a_authenticated = True
+                request.state.agent_token_claims = claims
+        elif CONFIG.a2a_token:
+            expected = f"Bearer {CONFIG.a2a_token}"
+            if supplied and hmac.compare_digest(supplied.encode(), expected.encode()):
+                request.state.a2a_authenticated = True
 
-    if not CONFIG.auth_active and _request_host(request) not in _allowed_hosts():
+    is_hook_path = path.startswith("/hooks/")
+    if (
+        not CONFIG.auth_active
+        and not is_hook_path
+        and _request_host(request) not in _allowed_hosts()
+    ):
         return JSONResponse({"ok": False, "error": "host_not_allowed"}, status_code=403)
-    if request.method not in _SAFE_METHODS and _is_cross_origin(request):
+    if request.method not in _SAFE_METHODS and not is_hook_path and _is_cross_origin(request):
         log.warning("cross_origin_request_blocked", path=path)
         return JSONResponse({"ok": False, "error": "cross_origin_blocked"}, status_code=403)
 
@@ -518,11 +542,13 @@ async def auth_and_csrf_middleware(request: Request, call_next):
             ):
                 return JSONResponse({"ok": False, "error": "csrf_failed"}, status_code=403)
 
-    if path in _RATE_LIMITED_PATHS:
+    if path in _RATE_LIMITED_PATHS or is_hook_path:
         if session_user_id is not None:
             key = f"user:{session_user_id}"
         elif request.state.a2a_authenticated:
             key = "a2a:token"
+        elif is_hook_path:
+            key = f"hook:{path}"
         else:
             key = request.client.host if request.client else "unknown"
         if not _rate_limiter.allow(key):
@@ -532,7 +558,18 @@ async def auth_and_csrf_middleware(request: Request, call_next):
                 headers={"Retry-After": "60"},
             )
 
-    response = await call_next(request)
+    tenant_claims = getattr(request.state, "agent_token_claims", None)
+    user_obj = getattr(request.state, "user", None)
+    resolved_tenant = (
+        tenant_claims.tenant_id
+        if tenant_claims is not None
+        else (getattr(user_obj, "tenant_id", None) or "default")
+    )
+    tenant_tok = CURRENT_TENANT_ID.set(resolved_tenant)
+    try:
+        response = await call_next(request)
+    finally:
+        CURRENT_TENANT_ID.reset(tenant_tok)
 
     if refresh_session_cookie:
         response.set_cookie(
@@ -677,3 +714,5 @@ app.include_router(studio.router)
 app.include_router(bots.router)
 app.include_router(tools_ui.router)
 app.include_router(a2a.router)
+app.include_router(evals.router)
+app.include_router(triggers.router)

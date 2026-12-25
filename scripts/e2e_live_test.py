@@ -50,6 +50,14 @@ GET_200_ROUTES = (
     "/memory/facts",
     "/skills",
     "/skills/export?role=dev",
+    "/skills/export?role=dev&format=skillmd",
+    "/evals",
+    "/evals/runs",
+    "/triggers",
+    "/control/status",
+    "/tasks/checkpoints",
+    "/compliance/agbom",
+    "/compliance/report",
     "/autopilots",
     "/activity",
     "/conversations",
@@ -66,7 +74,7 @@ GET_200_ROUTES = (
 )
 
 RAW_I18N_KEY_RE = re.compile(
-    r">\s*(?:bots|policy|nav|tasks|approvals|index|metrics|settings|studio|memory|skills|autopilots|activity|conversations|router|login|error|tools|vault|models|guardrails|budget|cmd)\.[a-z0-9_]+\s*<"
+    r">\s*(?:bots|policy|nav|tasks|approvals|index|metrics|settings|studio|memory|skills|autopilots|activity|conversations|router|login|error|tools|vault|models|guardrails|budget|cmd|evals|triggers|control|compliance)\.[a-z0-9_]+\s*<"
 )
 
 
@@ -404,6 +412,24 @@ async def run_scenario_a(tmp_dir: str) -> None:
                 data={"action": "reset"},
                 headers={"Accept": "application/json"},
             )
+
+            # 7c. Q1-Q4 2027 roadmap live smoke checks
+            ev_run = await client.post(
+                "/evals/run", json={}, headers={"Accept": "application/json"}
+            )
+            assert ev_run.status_code == 200 and ev_run.json()["ok"] is True
+
+            sm = await client.get("/skills/export?role=dev&format=skillmd")
+            assert sm.status_code == 200 and sm.text.startswith("---\n")
+
+            ks_on = await client.post("/control/kill-switch", json={"enabled": True})
+            assert ks_on.status_code == 200 and ks_on.json()["kill_switch"] is True
+            ks_off = await client.post("/control/kill-switch", json={"enabled": False})
+            assert ks_off.status_code == 200 and ks_off.json()["kill_switch"] is False
+
+            agbom = await client.get("/compliance/agbom")
+            assert agbom.status_code == 200
+            assert agbom.json()["signature"]["alg"] == "HMAC-SHA256"
 
             # 8. 30-request concurrent burst
             burst_routes = ["/", "/bots/list", "/tasks/list", "/health", "/bundle.css", "/metrics"]

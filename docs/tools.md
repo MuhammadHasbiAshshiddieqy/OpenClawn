@@ -23,7 +23,7 @@ Base class untuk semua tool.
 
 ### `TOOL_REGISTRY`
 
-Registry global **40 tool** yang tersedia:
+Registry global **41 built-in tool** (termasuk `spawn_subagent`) + **Custom HTTP Tools (`custom__*`)** + **MCP Tools (`mcp__*` melalui Inline MCP Policy Gateway `core/mcp_gateway.py`)** yang tersedia. Sandbox mendukung profile `docker` (default), `gvisor` (`--runtime=runsc`), dan `wasm` (`WasmSandbox`, fail-safe tanpa fallback Python host).
 
 ```python
 TOOL_REGISTRY = {

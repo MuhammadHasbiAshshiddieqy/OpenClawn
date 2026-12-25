@@ -26,9 +26,12 @@ from core.calibration import CalibrationStore
 from core.router_config import RouterConfigStore
 from core.tool_audit import ToolAudit
 from core.compactor import ContextCompactor
+from core.checkpoint import RunCheckpointer, make_idempotency_key
 from core.crystallizer import ConfidenceCrystallizer
 from core.llm_client import LLMClient
-from memory.layers import MemoryManager
+from core.runtime_control import RUNTIME_CONTROL
+from infra.tenant import current_tenant_id
+from memory.layers import MemoryManager, load_workspace_knowledge
 from memory.skill_decay import SkillDecayManager
 from memory.skill_feedback import SkillFeedback
 from memory.curator import SkillCuratorManager
@@ -109,6 +112,9 @@ class AgentConfig:
     # pembatasan allow-list eksplisit (mis. read_only=True).
     subagent_depth: int = 0
     allowed_tools_override: frozenset[str] | None = None
+    # § Durable checkpoints (Q2 2027): ID eksekusi opsional + resume dari checkpoint.
+    run_id: str | None = None
+    resume_from_run_id: str | None = None
 
 
 @dataclass
@@ -214,7 +220,11 @@ class AgentLoop:
         self.vault = Vault(db=self.db)
         self.llm = LLMClient(self.vault, config, db=self.db)
         self.memory = MemoryManager(
-            agent_cfg.role, agent_cfg.session_id, db, user_id=agent_cfg.user_id
+            agent_cfg.role,
+            agent_cfg.session_id,
+            db,
+            user_id=agent_cfg.user_id,
+            config=config,
         )
         self.decay = SkillDecayManager(agent_cfg.role, db, config)
         self.router = SmartRouter(role=agent_cfg.role)
@@ -245,6 +255,10 @@ class AgentLoop:
         # Guardrails (ala NeMo): config on/off per rail dari app_settings; engine
         # dibangun per-turn agar perubahan UI langsung berlaku tanpa restart.
         self.guardrails_config = GuardrailConfigStore(db)
+        self.checkpointer = RunCheckpointer(db)
+        self._active_run_id: str | None = None
+        self._resumed_hop: int = 0
+        self._idempotency_results: dict[str, dict] = {}
         # Metadata sidebar riwayat chat (§ user report: chat selalu ke-reset, tak
         # ada cara buka chat baru/lanjutkan/hapus riwayat). Hanya relevan single-agent
         # (persist_history) — lihat _post_turn untuk generate judul.
@@ -441,6 +455,71 @@ class AgentLoop:
         start = time.monotonic()
         self._private_data_read = False
 
+        # Q2 2027: Global Kill-Switch check before any LLM or tool work.
+        if await RUNTIME_CONTROL.is_kill_switch_active(self.db):
+            yield AgentEvent(
+                type="status", text="kill_switch", detail="Global kill-switch is active"
+            )
+            yield AgentEvent(type="token", text="Execution halted: global kill-switch is active.")
+            return
+
+        run_id = self.cfg.run_id or self.cfg.resume_from_run_id or f"run-{uuid.uuid4().hex[:16]}"
+        self._active_run_id = run_id
+        self._resumed_hop = 0
+        self._idempotency_results = {}
+        resumed_messages: list | None = None
+        resumed_turn_meta: dict = {}
+        if self.cfg.resume_from_run_id:
+            cp = await self.checkpointer.load(self.cfg.resume_from_run_id)
+            if cp is not None:
+                resumed_messages = list(cp.get("messages") or []) or None
+                self._resumed_hop = int(cp.get("hop_index") or 0)
+                self._idempotency_results = dict(cp.get("idempotency_results") or {})
+                resumed_turn_meta = dict(cp.get("turn") or {})
+
+        RUNTIME_CONTROL.register_run(
+            run_id,
+            self.cfg.session_id,
+            self.cfg.role,
+            user_id=self.cfg.user_id,
+            tenant_id=current_tenant_id(),
+        )
+        checkpoint_enabled = bool(
+            self.cfg.persist_history or self.cfg.run_id or self.cfg.resume_from_run_id
+        )
+        if checkpoint_enabled:
+            await self.checkpointer.start_run(
+                run_id,
+                self.cfg.session_id,
+                self.cfg.role,
+                user_message,
+                user_id=self.cfg.user_id,
+            )
+
+        try:
+            async for ev in self._run_inner(
+                user_message,
+                start,
+                run_id=run_id,
+                checkpoint_enabled=checkpoint_enabled,
+                resumed_messages=resumed_messages,
+                resumed_turn_meta=resumed_turn_meta,
+            ):
+                yield ev
+        finally:
+            RUNTIME_CONTROL.unregister_run(run_id)
+
+    async def _run_inner(
+        self,
+        user_message: str,
+        start: float,
+        *,
+        run_id: str,
+        checkpoint_enabled: bool,
+        resumed_messages: list | None = None,
+        resumed_turn_meta: dict | None = None,
+    ) -> AsyncGenerator[AgentEvent, None]:
+
         # 0. Guardrails — INPUT rails (ala NeMo). Lapisan kosmetik, BUKAN pertahanan
         # utama (container isolation tetap utama, §17). Engine dibangun per-turn dari
         # config app_settings agar perubahan on/off di UI langsung berlaku.
@@ -500,21 +579,28 @@ class AgentLoop:
         if need_turns:
             self.history = [Turn(role=t["role"], content=t["content"]) for t in past]
 
-        # 3. Memory context (+ profil user I5 bila diaktifkan)
+        # 3. Memory context (+ profil user I5 & .openclawn/context.md bila tersedia)
         memory_ctx = await self.memory.load_context(user_message, active_skills)
         if profile:
             memory_ctx["user_model"] = profile
+        active_ws = CURRENT_WORKSPACE_ROOT.get() or self.config.workspace_root
+        ws_knowledge = load_workspace_knowledge(active_ws)
+        if ws_knowledge:
+            memory_ctx["workspace_knowledge"] = ws_knowledge
 
         # 4. Compaction headroom (opt-in /settings, default OFF)
         history_for_build = await self._maybe_compact(memory_ctx, user_message)
 
-        # 4b. Build messages
-        messages = self.compactor.build(
-            soul=self._soul["system_prompt"]["content"],
-            memory=memory_ctx,
-            history=history_for_build,
-            user_message=user_message,
-        )
+        # 4b. Build messages (or resume from saved durable checkpoint messages)
+        if resumed_messages:
+            messages = resumed_messages
+        else:
+            messages = self.compactor.build(
+                soul=self._soul["system_prompt"]["content"],
+                memory=memory_ctx,
+                history=history_for_build,
+                user_message=user_message,
+            )
         # Token-first (§1.4): ukur context window terpakai untuk meter budget di UI.
         context_tokens = self.compactor.estimate_context_tokens(messages)
 
@@ -571,11 +657,36 @@ class AgentLoop:
         yield AgentEvent(type="status", text="routing", detail=f"{route.provider}:{route.model}")
 
         # 6. Iterative tool loop (audit #10: bukan rekursif)
-        turn = Turn(role="assistant", model_used=route.model)
+        rt = resumed_turn_meta or {}
+        turn = Turn(
+            role="assistant",
+            model_used=str(rt.get("model_used") or route.model),
+            content=str(rt.get("content") or ""),
+            tokens_in=int(rt.get("tokens_in") or 0),
+            tokens_out=int(rt.get("tokens_out") or 0),
+        )
         tools_schema = self._tools_for_role()
 
-        async for event in self._run_tool_loop(messages, route, tools_schema, turn):
+        aborted = False
+        async for event in self._run_tool_loop(
+            messages,
+            route,
+            tools_schema,
+            turn,
+            run_id=run_id,
+            checkpoint_enabled=checkpoint_enabled,
+            start_hop=self._resumed_hop,
+        ):
+            if event.type == "status" and event.text == "aborted":
+                aborted = True
             yield event
+
+        if checkpoint_enabled:
+            await self.checkpointer.mark_finished(
+                run_id, status="aborted" if aborted else "completed"
+            )
+        if aborted:
+            return
 
         # 6b. Guardrails — OUTPUT rails (ala NeMo). Gap terbesar OpenCLAWN sebelumnya:
         # tak ada yang memeriksa respons LLM. Catatan jujur: token sudah di-stream ke
@@ -673,10 +784,18 @@ class AgentLoop:
             log.error("post_turn_failed", error=str(exc), session=self.cfg.session_id)
 
     async def _run_tool_loop(
-        self, messages: list, route, tools_schema: list, turn: Turn
+        self,
+        messages: list,
+        route,
+        tools_schema: list,
+        turn: Turn,
+        *,
+        run_id: str | None = None,
+        checkpoint_enabled: bool = False,
+        start_hop: int = 0,
     ) -> AsyncGenerator[AgentEvent, None]:
         """Audit #10: iterative, bukan rekursif."""
-        hop = 0
+        hop = start_hop
         loop_detector = ToolLoopDetector()
 
         # Cap output lebih longgar saat tool tersedia (§ user report: "No answer"
@@ -690,6 +809,23 @@ class AgentLoop:
         )
 
         while hop <= self.config.max_tool_hops:
+            if run_id and await RUNTIME_CONTROL.check_gate(run_id, self.db) == "aborted":
+                if checkpoint_enabled:
+                    await self.checkpointer.save_hop(
+                        run_id,
+                        hop,
+                        messages,
+                        self._idempotency_results,
+                        {
+                            "content": turn.content,
+                            "tokens_in": turn.tokens_in,
+                            "tokens_out": turn.tokens_out,
+                            "model_used": turn.model_used,
+                        },
+                        status="aborted",
+                    )
+                yield AgentEvent(type="status", text="aborted", detail=run_id)
+                return
             # Audit 2026-09-25: SEMUA tool call dalam satu hop dieksekusi (dulu
             # hanya yang TERAKHIR — panggilan paralel dari Claude/Gemini dibuang
             # diam-diam, dan Anthropic menolak giliran berikut karena tool_use
@@ -727,6 +863,8 @@ class AgentLoop:
             turn.tokens_out += hop_usage.get("output_tokens", 0) or 0
             turn.model_used = hop_model
             turn.models_used.append(hop_model)
+            if run_id:
+                RUNTIME_CONTROL.update_tokens(run_id, turn.tokens_in, turn.tokens_out)
 
             if not pending_tools:
                 break  # tidak ada tool call → selesai
@@ -734,6 +872,23 @@ class AgentLoop:
             executed: list[tuple] = []  # (chunk, call_id, result)
             stop = False
             for pending_tool in pending_tools:
+                if run_id and await RUNTIME_CONTROL.check_gate(run_id, self.db) == "aborted":
+                    if checkpoint_enabled:
+                        await self.checkpointer.save_hop(
+                            run_id,
+                            hop,
+                            messages,
+                            self._idempotency_results,
+                            {
+                                "content": turn.content,
+                                "tokens_in": turn.tokens_in,
+                                "tokens_out": turn.tokens_out,
+                                "model_used": turn.model_used,
+                            },
+                            status="aborted",
+                        )
+                    yield AgentEvent(type="status", text="aborted", detail=run_id)
+                    return
                 loop_reason, loop_count = loop_detector.check(
                     pending_tool.tool_name, pending_tool.tool_input
                 )
@@ -811,7 +966,12 @@ class AgentLoop:
                         text="approval",
                         detail=param_preview,
                         approval_id=approval_id,
-                        preview=approval_preview(pending_tool.tool_input),
+                        preview=approval_preview(
+                            pending_tool.tool_input,
+                            tool_name=pending_tool.tool_name,
+                            workspace_root=CURRENT_WORKSPACE_ROOT.get()
+                            or self.config.workspace_root,
+                        ),
                     )
                 elif pending_tool.tool_name == "spawn_subagent":
                     sub_label = str(
@@ -835,12 +995,27 @@ class AgentLoop:
                         pending_tool.tool_name, pending_tool.tool_input
                     )
                     yield AgentEvent(type="status", text="tool", detail=param_preview)
-                result = await self._execute_tool(
-                    pending_tool.tool_name,
-                    pending_tool.tool_input,
-                    approval_id=approval_id,
-                    bypass_approval=bypass_approval,
+                idem_key = make_idempotency_key(
+                    hop, pending_tool.tool_name, pending_tool.tool_input
                 )
+                if self.cfg.resume_from_run_id and idem_key in self._idempotency_results:
+                    result = self._idempotency_results[idem_key]
+                    yield AgentEvent(
+                        type="status",
+                        text="tool",
+                        detail=f"{pending_tool.tool_name}(replayed)",
+                    )
+                else:
+                    result = await self._execute_tool(
+                        pending_tool.tool_name,
+                        pending_tool.tool_input,
+                        approval_id=approval_id,
+                        bypass_approval=bypass_approval,
+                    )
+                    if checkpoint_enabled:
+                        self._idempotency_results[idem_key] = (
+                            result if isinstance(result, dict) else {"result": str(result)}
+                        )
                 if pending_tool.tool_name == "spawn_subagent":
                     yield AgentEvent(
                         type="subagent",
@@ -914,6 +1089,20 @@ class AgentLoop:
             if stop:
                 break
             hop += 1
+            if checkpoint_enabled and run_id:
+                await self.checkpointer.save_hop(
+                    run_id,
+                    hop,
+                    messages,
+                    self._idempotency_results,
+                    {
+                        "content": turn.content,
+                        "tokens_in": turn.tokens_in,
+                        "tokens_out": turn.tokens_out,
+                        "model_used": turn.model_used,
+                    },
+                    status="running",
+                )
 
     async def _execute_tool(
         self,
@@ -993,6 +1182,13 @@ class AgentLoop:
         # nilai dari model ditimpa di sini.
         if name == "db_query":
             input_data = {**input_data, "_access_role": self.cfg.access_role}
+        # Q3 2027: Inline MCP Policy Gateway metadata (dibuang sebelum call remote).
+        if name.startswith("mcp__"):
+            input_data = {
+                **input_data,
+                "_role": self.cfg.role,
+                "_policy_engine": self.policy_engine,
+            }
 
         if tool.requires_approval or policy_forces_approval or self._taint_requires_approval(name):
             # Autopilot (§1, §17): tidak ada manusia untuk approve → JANGAN eksekusi.

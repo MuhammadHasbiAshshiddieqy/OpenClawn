@@ -1,10 +1,83 @@
 import asyncio
+import re
+from pathlib import Path
 
+from infra.config import CONFIG, AppConfig
 from infra.database import DatabaseManager
 from infra.logging import log
+from infra.tenant import current_tenant_id
+from memory.hybrid_search import HybridMemoryIndex, rrf_fuse
 from memory.search import fts5_query
+from security.shield import Shield
 
-SPECIFIC_TERMS = ["bug", "error", "oauth", "api", "deploy", "fix", "crash"]
+SPECIFIC_TERMS = [
+    "bug",
+    "error",
+    "oauth",
+    "api",
+    "deploy",
+    "fix",
+    "crash",
+    "sql",
+    "auth",
+    "test",
+    "schema",
+    "policy",
+    "docker",
+    "perf",
+    "config",
+    "migration",
+    "budget",
+    "skill",
+    "vault",
+    "mcp",
+    "csv",
+    "pdf",
+    "git",
+]
+_L2_WORD_RE = re.compile(r"\w+", re.UNICODE)
+MAX_WORKSPACE_CONTEXT_CHARS = 1500
+
+
+def _rank_l2_facts(rows: list[dict], query: str) -> list[str]:
+    """Urutkan fakta L2 berdasarkan (importance + 2 * keyword_overlap_hits)."""
+    q_words = {w for w in _L2_WORD_RE.findall((query or "").lower()) if len(w) >= 3}
+
+    def _score(row: dict) -> tuple[float, int]:
+        fact = str(row.get("fact") or "")
+        imp = float(row.get("importance") or 1)
+        if not q_words:
+            return (imp, 0)
+        f_words = {w for w in _L2_WORD_RE.findall(fact.lower()) if len(w) >= 3}
+        hits = len(q_words & f_words)
+        return (imp + 2.0 * hits, hits)
+
+    ranked = sorted(rows, key=_score, reverse=True)
+    return [str(r["fact"]) for r in ranked if r.get("fact")]
+
+
+def load_workspace_knowledge(workspace_root: str) -> str:
+    """Muat `.openclawn/context.md` bila ada, aman di dalam workspace, dan lolos Shield."""
+    if not workspace_root:
+        return ""
+    try:
+        root = Path(workspace_root).resolve()
+        candidate = (root / ".openclawn" / "context.md").resolve()
+        candidate.relative_to(root)
+        if not candidate.is_file():
+            return ""
+        text = candidate.read_text(encoding="utf-8", errors="ignore").strip()
+    except (OSError, ValueError):
+        return ""
+    if not text:
+        return ""
+    text = text[:MAX_WORKSPACE_CONTEXT_CHARS]
+    safe, reason = Shield.scan_input(text)
+    if not safe:
+        log.warning("workspace_knowledge_blocked", path=str(candidate), reason=reason)
+        return ""
+    return text
+
 
 # Audit 2026-09-25 (#2, kritis): checkpoint L1 SEBELUMNYA satu baris per ROLE
 # (`key='last_summary'`) — 500 char jawaban terakhir user A disuntik ke prompt
@@ -44,33 +117,51 @@ def l4_owner_filter(user_id: str) -> tuple[str, tuple]:
 class MemoryManager:
     """L0-L4 memory management. L4 pakai FTS5 untuk cross-session search."""
 
-    def __init__(self, role: str, session_id: str, db: DatabaseManager, user_id: str = "default"):
+    def __init__(
+        self,
+        role: str,
+        session_id: str,
+        db: DatabaseManager,
+        user_id: str = "default",
+        tenant_id: str | None = None,
+        config: AppConfig = CONFIG,
+    ):
         self.role = role
         self.session_id = session_id
         self.db = db
         self.user_id = user_id
+        self._tenant_id = tenant_id
+        self.config = config
+
+    def _tid(self) -> str:
+        return current_tenant_id(self._tenant_id)
 
     async def load_context(self, query: str, skills: list) -> dict:
         own_key = checkpoint_key(self.session_id)
         uid = self.user_id or "default"
+        tid = self._tid()
 
         async def _load_l1() -> list[dict]:
             return await self.db.fetchall(
-                f"SELECT key, value FROM memory_l1 WHERE role=? AND {L1_VISIBLE_SQL} LIMIT 20",
-                (self.role, own_key),
+                f"SELECT key, value FROM memory_l1 WHERE role=? "
+                f"AND (tenant_id=? OR (?='default' AND tenant_id IS NULL)) AND {L1_VISIBLE_SQL} LIMIT 20",
+                (self.role, tid, tid, own_key),
             )
 
         async def _load_l2() -> list[dict]:
             if uid == "default":
                 return await self.db.fetchall(
-                    "SELECT fact FROM memory_l2 WHERE role=? AND (user_id='default' OR user_id IS NULL) "
-                    "ORDER BY importance DESC LIMIT 30",
-                    (self.role,),
+                    "SELECT id, fact, importance FROM memory_l2 WHERE role=? "
+                    "AND (tenant_id=? OR (?='default' AND tenant_id IS NULL)) "
+                    "AND (user_id='default' OR user_id IS NULL) "
+                    "ORDER BY importance DESC, id DESC LIMIT 30",
+                    (self.role, tid, tid),
                 )
             return await self.db.fetchall(
-                "SELECT fact FROM memory_l2 WHERE role=? AND user_id=? "
-                "ORDER BY importance DESC LIMIT 30",
-                (self.role, uid),
+                "SELECT id, fact, importance FROM memory_l2 WHERE role=? "
+                "AND (tenant_id=? OR (?='default' AND tenant_id IS NULL)) AND user_id=? "
+                "ORDER BY importance DESC, id DESC LIMIT 30",
+                (self.role, tid, tid, uid),
             )
 
         match = fts5_query(query)
@@ -94,7 +185,24 @@ class MemoryManager:
 
         l1_rows, l2_rows, l4 = await asyncio.gather(_load_l1(), _load_l2(), _load_l4())
         l1 = {(CHECKPOINT_KEY if r["key"] == own_key else r["key"]): r["value"] for r in l1_rows}
-        l2 = [r["fact"] for r in l2_rows]
+        l2 = _rank_l2_facts(l2_rows, query)
+        if self.config.hybrid_retrieval_enabled and query and l2_rows:
+            try:
+                vec_hits = await HybridMemoryIndex(self.db, self.config).search(
+                    self.role, query, top_k=10, source_kind="l2", tenant_id=tid
+                )
+                id_to_fact = {
+                    str(r["id"]): str(r["fact"])
+                    for r in l2_rows
+                    if r.get("id") is not None and r.get("fact")
+                }
+                vec_ranked = [
+                    id_to_fact[h["source_id"]] for h in vec_hits if h["source_id"] in id_to_fact
+                ]
+                if vec_ranked:
+                    l2 = rrf_fuse([l2, vec_ranked])
+            except Exception as exc:  # noqa: BLE001 — hybrid search fail-safe
+                log.debug("hybrid_search_skipped", role=self.role, error=str(exc))
         return {"l1": l1, "l2": l2, "l3": skills, "l4": l4}
 
     def _has_specific_term(self, query: str) -> bool:
@@ -127,68 +235,83 @@ class MemoryManager:
         )
 
     async def update_checkpoint(self, summary: str) -> None:
+        tid = self._tid()
         await self.db.execute(
-            """INSERT INTO memory_l1 (role, key, value) VALUES (?, ?, ?)
+            """INSERT INTO memory_l1 (tenant_id, role, key, value) VALUES (?, ?, ?, ?)
                ON CONFLICT(tenant_id, role, key) DO UPDATE SET value=excluded.value,
                updated_at=CURRENT_TIMESTAMP""",
-            (self.role, checkpoint_key(self.session_id), summary[:500]),
+            (tid, self.role, checkpoint_key(self.session_id), summary[:500]),
         )
 
     async def add_fact(self, fact: str, importance: int = 1, locale: str = "neutral") -> None:
         uid = self.user_id or "default"
-        await self.db.execute(
-            "INSERT INTO memory_l2 (role, user_id, fact, importance, locale) VALUES (?,?,?,?,?)",
-            (self.role, uid, fact, importance, locale),
+        tid = self._tid()
+        cur = await self.db.execute(
+            "INSERT INTO memory_l2 (tenant_id, role, user_id, fact, importance, locale) VALUES (?,?,?,?,?,?)",
+            (tid, self.role, uid, fact, importance, locale),
         )
+        if self.config.hybrid_retrieval_enabled and cur.lastrowid is not None:
+            try:
+                await HybridMemoryIndex(self.db, self.config).upsert(
+                    self.role, "l2", str(cur.lastrowid), fact, tenant_id=tid
+                )
+            except Exception as exc:  # noqa: BLE001 — embedding fail-safe
+                log.debug("hybrid_upsert_skipped", role=self.role, error=str(exc))
 
     async def list_facts(self, role: str | None = None, limit: int = 100) -> list[dict]:
-        """Daftar fakta L2 milik user saat ini (opsional filter role)."""
+        """Daftar fakta L2 milik user & tenant saat ini (opsional filter role)."""
         uid = self.user_id or "default"
+        tid = self._tid()
+        t_clause = "(tenant_id=? OR (?='default' AND tenant_id IS NULL))"
         if role:
             if uid == "default":
                 rows = await self.db.fetchall(
-                    "SELECT id, role, user_id, fact, importance, locale, created_at "
-                    "FROM memory_l2 WHERE role=? AND (user_id='default' OR user_id IS NULL) "
+                    f"SELECT id, role, user_id, fact, importance, locale, created_at "
+                    f"FROM memory_l2 WHERE role=? AND {t_clause} AND (user_id='default' OR user_id IS NULL) "
                     "ORDER BY importance DESC, id DESC LIMIT ?",
-                    (role, limit),
+                    (role, tid, tid, limit),
                 )
             else:
                 rows = await self.db.fetchall(
-                    "SELECT id, role, user_id, fact, importance, locale, created_at "
-                    "FROM memory_l2 WHERE role=? AND user_id=? "
+                    f"SELECT id, role, user_id, fact, importance, locale, created_at "
+                    f"FROM memory_l2 WHERE role=? AND {t_clause} AND user_id=? "
                     "ORDER BY importance DESC, id DESC LIMIT ?",
-                    (role, uid, limit),
+                    (role, tid, tid, uid, limit),
                 )
         elif uid == "default":
             rows = await self.db.fetchall(
-                "SELECT id, role, user_id, fact, importance, locale, created_at "
-                "FROM memory_l2 WHERE (user_id='default' OR user_id IS NULL) "
+                f"SELECT id, role, user_id, fact, importance, locale, created_at "
+                f"FROM memory_l2 WHERE {t_clause} AND (user_id='default' OR user_id IS NULL) "
                 "ORDER BY role, importance DESC, id DESC LIMIT ?",
-                (limit,),
+                (tid, tid, limit),
             )
         else:
             rows = await self.db.fetchall(
-                "SELECT id, role, user_id, fact, importance, locale, created_at "
-                "FROM memory_l2 WHERE user_id=? "
+                f"SELECT id, role, user_id, fact, importance, locale, created_at "
+                f"FROM memory_l2 WHERE {t_clause} AND user_id=? "
                 "ORDER BY role, importance DESC, id DESC LIMIT ?",
-                (uid, limit),
+                (tid, tid, uid, limit),
             )
         return [dict(r) for r in rows]
 
     async def delete_fact(self, fact_id: int, allow_any_owner: bool = False) -> bool:
-        """Hapus satu fakta L2. Non-admin hanya boleh menghapus fakta miliknya."""
+        """Hapus satu fakta L2. Non-admin hanya boleh menghapus fakta miliknya dalam tenant sama."""
         uid = self.user_id or "default"
+        tid = self._tid()
+        t_clause = "(tenant_id=? OR (?='default' AND tenant_id IS NULL))"
         if allow_any_owner:
-            cur = await self.db.execute("DELETE FROM memory_l2 WHERE id=?", (fact_id,))
+            cur = await self.db.execute(
+                f"DELETE FROM memory_l2 WHERE id=? AND {t_clause}", (fact_id, tid, tid)
+            )
         elif uid == "default":
             cur = await self.db.execute(
-                "DELETE FROM memory_l2 WHERE id=? AND (user_id='default' OR user_id IS NULL)",
-                (fact_id,),
+                f"DELETE FROM memory_l2 WHERE id=? AND {t_clause} AND (user_id='default' OR user_id IS NULL)",
+                (fact_id, tid, tid),
             )
         else:
             cur = await self.db.execute(
-                "DELETE FROM memory_l2 WHERE id=? AND user_id=?",
-                (fact_id, uid),
+                f"DELETE FROM memory_l2 WHERE id=? AND {t_clause} AND user_id=?",
+                (fact_id, tid, tid, uid),
             )
         return cur.rowcount > 0
 

@@ -54,7 +54,7 @@ PUBLIC_PATHS = {
     "/metrics/otel",
     "/.well-known/agent.json",
 }
-PUBLIC_PREFIXES = ("/static/",)
+PUBLIC_PREFIXES = ("/static/", "/hooks/")
 
 
 def is_public_path(path: str) -> bool:

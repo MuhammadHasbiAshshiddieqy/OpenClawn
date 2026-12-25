@@ -138,6 +138,7 @@ CREATE TABLE IF NOT EXISTS routing_events (
     id INTEGER PRIMARY KEY, session_id TEXT NOT NULL, role TEXT NOT NULL,
     user_id TEXT DEFAULT 'default',        -- [Audit log format actor_is_agent, § Prioritas 2] AgentConfig.user_id, query-able terpisah dari session_id (integrasi SIEM eksternal)
     actor_is_agent INTEGER DEFAULT 1,      -- selalu 1 di sini (baris ini SELALU tindakan agent) — eksplisit karena pola GitHub control plane mengharapkan field ini, bukan diasumsikan
+    tenant_id TEXT DEFAULT 'default',      -- [Multi-Tenant] isolasi tenant penuh
     query_text TEXT NOT NULL,
     dim_query_tokens INTEGER, dim_has_tech_kw INTEGER, dim_needs_multistep INTEGER,
     dim_history_len INTEGER, dim_role TEXT, dim_has_urgency INTEGER,
@@ -205,6 +206,7 @@ CREATE TABLE IF NOT EXISTS approval_log (
     tool_name TEXT NOT NULL, tool_input TEXT,
     decision TEXT,                          -- pending | approved | rejected | timeout | auto:trust_mode | proposal:pending
     approval_id TEXT,                       -- [Human Approval Pipeline] kolom eksplisit — SEBELUMNYA hanya tersirat sebagai substring "pending:{id}" di decision, hilang setelah resolve. Query-able via GET /approval/{approval_id}
+    tenant_id TEXT DEFAULT 'default',       -- [Multi-Tenant] isolasi tenant penuh
     owner_user_id TEXT,                     -- [Audit produksi 2026-07-29] user yang memicu approval ini — GET /approvals & POST /approve digerbangi ini agar user lain tak bisa lihat/putuskan approval milik orang lain. NULL = tak tercatat (auth nonaktif).
     agent_identity TEXT,                    -- [§ Prioritas 9.2, Non-Human Identity] lihat routing_events — sama kolom, sama makna, di tabel checkpoint manusia. NULL = dibuat sebelum kolom ini ada.
     task_id TEXT,                           -- [§ Task Graph] lihat routing_events — sama kolom, sama makna. NULL = bukan approval dari subtask DAG.
@@ -306,6 +308,7 @@ CREATE TABLE IF NOT EXISTS tool_invocations (
     role TEXT NOT NULL,
     user_id TEXT DEFAULT 'default',        -- [Audit log format actor_is_agent, § Prioritas 2] lihat routing_events
     actor_is_agent INTEGER DEFAULT 1,
+    tenant_id TEXT DEFAULT 'default',      -- [Multi-Tenant] isolasi tenant penuh
     tool_name TEXT NOT NULL,
     outcome TEXT NOT NULL,                  -- ok | error | timeout
     latency_ms INTEGER,
@@ -596,8 +599,89 @@ CREATE TABLE IF NOT EXISTS custom_tools (
 
 -- ===================== VAULT SECRETS (encrypted-at-rest via Fernet) =====================
 CREATE TABLE IF NOT EXISTS vault_secrets (
-    key_name TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL DEFAULT 'default',
+    key_name TEXT NOT NULL,
     ciphertext TEXT NOT NULL,
     description TEXT DEFAULT '',
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (tenant_id, key_name)
+);
+
+-- ===================== TRAJECTORY EVAL RUNS (Q1 2027) =====================
+CREATE TABLE IF NOT EXISTS eval_runs (
+    id INTEGER PRIMARY KEY,
+    tenant_id TEXT NOT NULL DEFAULT 'default',
+    suite_name TEXT NOT NULL,
+    total_cases INTEGER NOT NULL DEFAULT 0,
+    passed_cases INTEGER NOT NULL DEFAULT 0,
+    pass_rate REAL NOT NULL DEFAULT 0.0,
+    avg_latency_ms REAL NOT NULL DEFAULT 0.0,
+    total_cost_usd REAL NOT NULL DEFAULT 0.0,
+    results_json TEXT NOT NULL,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_eval_runs_tenant ON eval_runs(tenant_id, id DESC);
+
+-- ===================== DURABLE RUN CHECKPOINTS (Q2 2027) =====================
+CREATE TABLE IF NOT EXISTS run_checkpoints (
+    run_id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL,
+    role TEXT NOT NULL,
+    tenant_id TEXT NOT NULL DEFAULT 'default',
+    user_id TEXT NOT NULL DEFAULT 'default',
+    prompt TEXT NOT NULL,
+    hop_index INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'running',
+    messages_json TEXT NOT NULL DEFAULT '[]',
+    idempotency_keys_json TEXT NOT NULL DEFAULT '{}',
+    turn_json TEXT NOT NULL DEFAULT '{}',
+    error TEXT,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
+CREATE INDEX IF NOT EXISTS idx_run_checkpoints_status ON run_checkpoints(tenant_id, status, updated_at DESC);
+
+-- ===================== SIGNED WEBHOOK TRIGGERS (Q2 2027) =====================
+CREATE TABLE IF NOT EXISTS webhook_triggers (
+    id INTEGER PRIMARY KEY,
+    tenant_id TEXT NOT NULL DEFAULT 'default',
+    slug TEXT NOT NULL UNIQUE,
+    name TEXT NOT NULL,
+    source_type TEXT NOT NULL DEFAULT 'generic',
+    role TEXT NOT NULL,
+    prompt_template TEXT NOT NULL,
+    secret_vault_key TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    last_triggered_at TIMESTAMP,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_webhook_triggers_tenant ON webhook_triggers(tenant_id, enabled);
+
+CREATE TABLE IF NOT EXISTS webhook_events (
+    id INTEGER PRIMARY KEY,
+    trigger_id INTEGER NOT NULL REFERENCES webhook_triggers(id),
+    tenant_id TEXT NOT NULL DEFAULT 'default',
+    delivery_id TEXT NOT NULL,
+    event_type TEXT NOT NULL,
+    status TEXT NOT NULL,
+    session_id TEXT,
+    proposals INTEGER NOT NULL DEFAULT 0,
+    error TEXT,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_webhook_events_trigger ON webhook_events(trigger_id, id DESC);
+
+-- ===================== HYBRID LOCAL MEMORY EMBEDDINGS (Q4 2027) =====================
+CREATE TABLE IF NOT EXISTS memory_embeddings (
+    id INTEGER PRIMARY KEY,
+    tenant_id TEXT NOT NULL DEFAULT 'default',
+    role TEXT NOT NULL,
+    source_kind TEXT NOT NULL,
+    source_id TEXT NOT NULL,
+    content_hash TEXT NOT NULL,
+    text_preview TEXT NOT NULL,
+    vector_json TEXT NOT NULL,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(tenant_id, role, source_kind, source_id)
+);
+CREATE INDEX IF NOT EXISTS idx_memory_embeddings_lookup ON memory_embeddings(tenant_id, role, source_kind);

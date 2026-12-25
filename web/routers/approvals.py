@@ -8,6 +8,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from core.late_execute import execute_orphan_approval
+from core.tool_dispatch import build_approval_diff
 from web.runtime import get_main
 
 router = APIRouter()
@@ -105,9 +106,26 @@ async def approvals_summary(request: Request):
 async def approvals_center_page(request: Request):
     m = get_main()
     pending = await _collect_pending(m, request)
-    live_pending = [p for p in pending if not p.get("orphan")]
-    orphan_pending = [p for p in pending if p.get("orphan")]
-    proposals = await _query_proposals(m, request)
+    ws_root = m.CONFIG.workspace_root
+
+    def _attach_diff(item: dict) -> dict:
+        raw_input = item.get("tool_input")
+        parsed_input = raw_input
+        if isinstance(raw_input, str):
+            try:
+                parsed_input = json.loads(raw_input)
+            except (json.JSONDecodeError, TypeError):
+                parsed_input = {}
+        diff_text = (
+            build_approval_diff(item.get("tool_name", ""), parsed_input, ws_root)
+            if isinstance(parsed_input, dict)
+            else ""
+        )
+        return {**item, "diff_preview": diff_text}
+
+    live_pending = [_attach_diff(p) for p in pending if not p.get("orphan")]
+    orphan_pending = [_attach_diff(p) for p in pending if p.get("orphan")]
+    proposals = [_attach_diff(p) for p in await _query_proposals(m, request)]
     history = await _query_history(m, request)
     raw_notice = request.query_params.get("notice", "")
     notice = (

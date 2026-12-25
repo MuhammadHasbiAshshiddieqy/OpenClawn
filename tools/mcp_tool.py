@@ -12,6 +12,7 @@ asalnya bagi user yang meng-approve.
 """
 
 from core.mcp_client import MCPClient, MCPToolSpec
+from core.mcp_gateway import MCP_GATEWAY
 from tools.base import Tool
 
 # Prefix nama agar tool MCP selalu dapat dibedakan dari 40 tool bawaan.
@@ -37,8 +38,18 @@ class MCPTool(Tool):
     async def execute(self, input_data: dict, vault, db=None) -> dict:
         # Buang field internal (mis. _session_id) yang mungkin disuntik AgentLoop —
         # tool MCP hanya menerima argumen yang dideklarasikan server.
+        role = input_data.get("_role")
+        policy_engine = input_data.get("_policy_engine")
         args = {k: v for k, v in input_data.items() if not k.startswith("_")}
-        return await self._client.call_tool(self._spec.name, args)
+        return await MCP_GATEWAY.call(
+            self._spec.server,
+            self.name,
+            self._spec.name,
+            args,
+            self._client,
+            role=role,
+            policy_engine=policy_engine,
+        )
 
     def schema(self) -> dict:
         # Schema dari server MCP, dipakai LLM untuk memanggil + divalidasi AgentLoop.

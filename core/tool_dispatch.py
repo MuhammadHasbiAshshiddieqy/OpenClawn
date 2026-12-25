@@ -6,8 +6,10 @@ detektor loop panggilan tool berulang. Semua simbol dire-export oleh
 `core/agent_loop.py` untuk kompatibilitas mundur penuh.
 """
 
+import difflib
 import json
 
+from infra.workspace import WorkspaceViolation, is_sensitive_name, resolve_in_workspace
 from tools.web import uses_vault_credential
 
 # Tool yang menulis/menimpa file di workspace — sukses dari salah satu ini memicu
@@ -97,12 +99,86 @@ def _format_tool_params(tool_name: str, params: dict) -> str:
     return tool_name
 
 
-def approval_preview(tool_input: dict) -> str:
-    """Input tool lengkap (JSON rapi) untuk ditampilkan di kartu approval HITL.
+def build_approval_diff(tool_name: str, tool_input: dict, workspace_root: str | None = None) -> str:
+    """Bangun unified diff aman untuk tool penulis file di kartu approval HITL."""
+    if not isinstance(tool_input, dict):
+        return ""
+    if tool_name == "apply_patch":
+        patch = str(tool_input.get("patch") or "").strip()
+        if not patch:
+            return ""
+        return patch[:APPROVAL_PREVIEW_MAX_CHARS]
+    if tool_name not in ("file_edit", "file_write", "file_append", "file_delete"):
+        return ""
+    rel_path = str(tool_input.get("path") or "").strip()
+    if not rel_path or is_sensitive_name(rel_path):
+        return ""
+    if not workspace_root:
+        from infra.config import CONFIG
+
+        workspace_root = CONFIG.workspace_root
+    try:
+        resolved = resolve_in_workspace(rel_path, workspace_root)
+    except (WorkspaceViolation, ValueError, OSError):
+        return ""
+    if is_sensitive_name(resolved.name):
+        return ""
+
+    old_text = ""
+    if resolved.is_file():
+        try:
+            raw = resolved.read_bytes()
+            if b"\x00" in raw[:1024]:
+                return ""
+            old_text = raw.decode("utf-8", errors="replace")
+        except OSError:
+            return ""
+
+    if tool_name == "file_edit":
+        needle = str(tool_input.get("old_text") or tool_input.get("old_string") or "")
+        repl = str(tool_input.get("new_text") or tool_input.get("new_string") or "")
+        if not needle or needle not in old_text:
+            return ""
+        new_text = old_text.replace(needle, repl, 1)
+    elif tool_name == "file_write":
+        new_text = str(tool_input.get("content") or "")
+    elif tool_name == "file_append":
+        new_text = old_text + str(tool_input.get("content") or "")
+    elif tool_name == "file_delete":
+        if not resolved.is_file():
+            return ""
+        new_text = ""
+    else:
+        return ""
+
+    diff_lines = list(
+        difflib.unified_diff(
+            old_text.splitlines(),
+            new_text.splitlines(),
+            fromfile=f"a/{rel_path}",
+            tofile=f"b/{rel_path}",
+            lineterm="",
+        )
+    )
+    if not diff_lines:
+        return ""
+    text = "\n".join(diff_lines)
+    if len(text) > APPROVAL_PREVIEW_MAX_CHARS:
+        extra = len(text) - APPROVAL_PREVIEW_MAX_CHARS
+        text = text[:APPROVAL_PREVIEW_MAX_CHARS] + f"\n…[dipotong, {extra} char lagi]"
+    return text
+
+
+def approval_preview(
+    tool_input: dict, tool_name: str = "", workspace_root: str | None = None
+) -> str:
+    """Input tool lengkap (diff + JSON rapi) untuk ditampilkan di kartu approval HITL.
 
     Field internal berawalan `_` (disuntik AgentLoop) dibuang."""
     visible = {k: v for k, v in (tool_input or {}).items() if not str(k).startswith("_")}
-    text = json.dumps(visible, ensure_ascii=False, indent=2, default=str)
+    diff_text = build_approval_diff(tool_name, visible, workspace_root) if tool_name else ""
+    body = json.dumps(visible, ensure_ascii=False, indent=2, default=str)
+    text = f"--- DIFF PREVIEW ---\n{diff_text}\n\n{body}" if diff_text else body
     if len(text) > APPROVAL_PREVIEW_MAX_CHARS:
         extra = len(text) - APPROVAL_PREVIEW_MAX_CHARS
         text = text[:APPROVAL_PREVIEW_MAX_CHARS] + f"\n…[dipotong, {extra} char lagi]"

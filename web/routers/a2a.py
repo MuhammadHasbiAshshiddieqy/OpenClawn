@@ -54,10 +54,22 @@ async def a2a_send_task(request: Request):
     if not prompt:
         return JSONResponse({"ok": False, "error": "prompt is required"}, status_code=400)
 
+    claims = getattr(request.state, "agent_token_claims", None)
+    if claims is not None and claims.role and claims.role != role:
+        return JSONResponse(
+            {"ok": False, "error": f"agent token scoped to role '{claims.role}', not '{role}'"},
+            status_code=403,
+        )
+
     task_id = req_task_id or f"a2a-{uuid.uuid4().hex[:12]}"
     session_id = f"a2a-{task_id}"
     current_user = getattr(request.state, "user", None)
-    owner_user_id = str(current_user.id) if current_user else None
+    owner_user_id = (
+        claims.user_id if claims is not None else (str(current_user.id) if current_user else None)
+    )
+    allowed_override = (
+        frozenset(claims.allowed_tools) if (claims is not None and claims.allowed_tools) else None
+    )
 
     await m.db.execute(
         """INSERT INTO task_graphs (id, goal, owner_user_id, session_id, status)
@@ -80,6 +92,7 @@ async def a2a_send_task(request: Request):
             access_role=m._access_role_of(request),
             task_id=task_id,
             node_id="a2a",
+            allowed_tools_override=allowed_override,
         ),
         db=m.db,
         approval=m.approval_gate,

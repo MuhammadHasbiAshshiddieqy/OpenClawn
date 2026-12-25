@@ -71,6 +71,47 @@
         </section>
     </div>
     {% endif %}
+
+    <section class="page-section" id="durable-checkpoints">
+        <h2>{{ t('tasks.checkpoints_title') }}</h2>
+        {% if not checkpoints %}
+        <div class="empty-state muted">{{ t('tasks.checkpoints_empty') }}</div>
+        {% else %}
+        <div class="table-wrap">
+            <table>
+                <thead>
+                    <tr>
+                        <th>Run</th>
+                        <th>Role</th>
+                        <th>Status</th>
+                        <th>{{ t('tasks.checkpoints_hops') }}</th>
+                        <th>{{ t('tasks.checkpoints_replayed') }}</th>
+                        <th></th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for cp in checkpoints %}
+                    <tr>
+                        <td><code>{{ cp.run_id[:16] }}</code><div class="muted" style="font-size:.76rem;">{{ cp.prompt[:72] }}</div></td>
+                        <td><span class="role-dot role-{{ cp.role }}"></span>{{ cp.role|upper }}</td>
+                        <td><span class="tag status-{{ cp.status }}">{{ cp.status }}</span></td>
+                        <td class="num-cell">{{ cp.hop_index }}</td>
+                        <td class="num-cell">{{ cp.idempotency_count }}</td>
+                        <td class="action-cell">
+                            {% if cp.status in ('running', 'paused', 'aborted', 'failed') %}
+                            <form method="post" action="/tasks/checkpoints/{{ cp.run_id }}/resume" class="inline-form">
+                                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                                <button type="submit" class="btn-ghost btn-sm">{{ t('tasks.resume_btn') }}</button>
+                            </form>
+                            {% endif %}
+                        </td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% endif %}
+    </section>
 </div>
 {% endblock %}
 

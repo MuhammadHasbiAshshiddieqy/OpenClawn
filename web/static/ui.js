@@ -271,14 +271,22 @@
             { group: L.actions || 'Actions', title: L.actNewSkill || 'Create a new Skill', hint: '/skills', href: '/skills#create-skill' },
             { group: L.actions || 'Actions', title: L.actVault || 'Open Vault & Secrets', hint: '/settings#vault', href: '/settings#vault' },
             { group: L.actions || 'Actions', title: L.actPolicy || 'Simulate Tool Policy', hint: '/policy', href: '/policy' },
+            { group: L.actions || 'Actions', title: L.actKillSwitch || 'Toggle Global Kill-Switch', hint: cmdData.killSwitchActive ? 'ON' : 'OFF', run: function () {
+                const headers = { 'Accept': 'application/json', 'Content-Type': 'application/json' };
+                if (cmdData.csrf) headers['X-CSRF-Token'] = cmdData.csrf;
+                fetch('/control/kill-switch', { method: 'POST', headers: headers, body: JSON.stringify({ toggle: true }) })
+                    .then(function () { window.location.reload(); }).catch(function () {});
+            } },
             { group: L.pages || 'Pages', title: 'Chat', hint: '/', href: '/' },
             { group: L.pages || 'Pages', title: 'Bots', hint: '/bots', href: '/bots' },
             { group: L.pages || 'Pages', title: 'Conversations', hint: '/conversations', href: '/conversations' },
             { group: L.pages || 'Pages', title: 'Autopilots', hint: '/autopilots', href: '/autopilots' },
+            { group: L.pages || 'Pages', title: 'Triggers', hint: '/triggers', href: '/triggers' },
             { group: L.pages || 'Pages', title: 'Approvals', hint: '/approvals/center', href: '/approvals/center' },
             { group: L.pages || 'Pages', title: 'Activity', hint: '/activity', href: '/activity' },
             { group: L.pages || 'Pages', title: 'Task Graphs', hint: '/tasks', href: '/tasks' },
             { group: L.pages || 'Pages', title: 'Metrics', hint: '/metrics', href: '/metrics' },
+            { group: L.pages || 'Pages', title: 'Evals', hint: '/evals', href: '/evals' },
             { group: L.pages || 'Pages', title: 'Skills & Memory', hint: '/skills', href: '/skills' },
             { group: L.pages || 'Pages', title: 'Tools Hub', hint: '/tools', href: '/tools' },
             { group: L.pages || 'Pages', title: 'MCP Registry', hint: '/mcp', href: '/mcp' },

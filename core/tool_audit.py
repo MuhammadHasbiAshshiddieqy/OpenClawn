@@ -10,6 +10,7 @@ Telemetri adalah pengamatan, bukan jalur kritis.
 
 from infra.database import DatabaseManager
 from infra.logging import log
+from infra.tenant import current_tenant_id
 
 
 class ToolAudit:
@@ -28,6 +29,7 @@ class ToolAudit:
         user_id: str = "default",
         task_id: str | None = None,
         node_id: str | None = None,
+        tenant_id: str | None = None,
     ) -> None:
         """Catat satu eksekusi tool. Fail-soft: error tulis hanya di-log, tidak diteruskan.
 
@@ -38,22 +40,24 @@ class ToolAudit:
         `task_id`/`node_id` (§ Task Graph, `core/task_executor.py`): diisi bila
         eksekusi tool ini bagian dari satu subtask DAG. `None` untuk turn biasa.
         """
+        tid = current_tenant_id(tenant_id)
         try:
             await self.db.execute(
                 """INSERT INTO tool_invocations
-                       (session_id, role, user_id, tool_name, outcome, latency_ms,
+                       (session_id, role, user_id, tenant_id, tool_name, outcome, latency_ms,
                         task_id, node_id)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
-                (session_id, role, user_id, tool_name, outcome, latency_ms, task_id, node_id),
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (session_id, role, user_id, tid, tool_name, outcome, latency_ms, task_id, node_id),
             )
         except Exception as exc:  # noqa: BLE001 — telemetri tak boleh ganggu turn
             log.warning("tool_audit_write_failed", tool=tool_name, error=str(exc))
 
-    async def summary(self) -> list[dict]:
+    async def summary(self, tenant_id: str | None = None) -> list[dict]:
         """Agregasi per tool untuk /metrics: total, gagal, timeout, rate, avg latency.
 
         Diurut paling sering dipakai dulu — itu yang paling relevan ditinjau.
         """
+        tid = current_tenant_id(tenant_id)
         return await self.db.fetchall(
             """SELECT
                  tool_name,
@@ -64,6 +68,8 @@ class ToolAudit:
                    AS fail_rate,
                  ROUND(AVG(latency_ms)) AS avg_latency_ms
                FROM tool_invocations
+               WHERE tenant_id=? OR (?='default' AND tenant_id IS NULL)
                GROUP BY tool_name
-               ORDER BY total DESC"""
+               ORDER BY total DESC""",
+            (tid, tid),
         )

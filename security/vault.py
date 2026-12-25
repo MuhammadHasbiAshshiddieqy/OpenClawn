@@ -5,6 +5,8 @@ import re
 
 from cryptography.fernet import Fernet, InvalidToken
 
+from infra.tenant import current_tenant_id
+
 _FERNET_KEY_ENV = "OPENCLAWN_ENCRYPTION_KEY"
 SECRET_KEY_RE = re.compile(r"^[A-Z][A-Z0-9_]{1,63}$")
 PROVIDER_ENV_KEYS: tuple[tuple[str, str], ...] = (
@@ -29,21 +31,24 @@ class Vault:
     `OPENCLAWN_ENCRYPTION_KEY` aktif, lalu fallback ke environment variable.
     """
 
-    def __init__(self, db=None):
+    def __init__(self, db=None, tenant_id: str | None = None):
         self._db = db
-        self._cache: dict[str, str] = {}
+        self._tenant_id = tenant_id
+        self._cache: dict[tuple[str, str], str] = {}
 
     def clear_cache(self) -> None:
         self._cache.clear()
 
-    async def get(self, key: str) -> str:
-        if key in self._cache:
-            return self._cache[key]
+    async def get(self, key: str, tenant_id: str | None = None) -> str:
+        tid = current_tenant_id(tenant_id if tenant_id is not None else self._tenant_id)
+        cache_key = (tid, key)
+        if cache_key in self._cache:
+            return self._cache[cache_key]
         if self._db is not None and is_encryption_configured():
             try:
                 row = await self._db.fetchone(
-                    "SELECT ciphertext FROM vault_secrets WHERE key_name=?",
-                    (key,),
+                    "SELECT ciphertext FROM vault_secrets WHERE tenant_id=? AND key_name=?",
+                    (tid, key),
                 )
             except Exception:  # noqa: BLE001 — DB lama/test tanpa tabel vault_secrets fallback ke env
                 row = None
@@ -51,14 +56,14 @@ class Vault:
                 try:
                     value = decrypt_secret(row["ciphertext"])
                     if value:
-                        self._cache[key] = value
+                        self._cache[cache_key] = value
                         return value
                 except (InvalidToken, ValueError):
                     pass
         value = os.environ.get(key)
         if not value:
             raise ValueError(f"Credential '{key}' tidak ditemukan di vault maupun environment")
-        self._cache[key] = value
+        self._cache[cache_key] = value
         return value
 
 
@@ -70,10 +75,14 @@ class VaultStore:
     `OPENCLAWN_ENCRYPTION_KEY` (CLAUDE.md §1.2).
     """
 
-    def __init__(self, db):
+    def __init__(self, db, tenant_id: str | None = None):
         self.db = db
+        self._tenant_id = tenant_id
 
-    async def set_secret(self, key_name: str, plaintext: str, description: str = "") -> dict:
+    async def set_secret(
+        self, key_name: str, plaintext: str, description: str = "", tenant_id: str | None = None
+    ) -> dict:
+        tid = current_tenant_id(tenant_id if tenant_id is not None else self._tenant_id)
         key = (key_name or "").strip().upper()
         if not SECRET_KEY_RE.match(key):
             raise ValueError(
@@ -83,27 +92,33 @@ class VaultStore:
             raise ValueError("Nilai secret tidak boleh kosong")
         ciphertext = encrypt_secret(plaintext.strip())
         await self.db.execute(
-            """INSERT INTO vault_secrets (key_name, ciphertext, description, updated_at)
-               VALUES (?, ?, ?, CURRENT_TIMESTAMP)
-               ON CONFLICT(key_name) DO UPDATE SET
+            """INSERT INTO vault_secrets (tenant_id, key_name, ciphertext, description, updated_at)
+               VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)
+               ON CONFLICT(tenant_id, key_name) DO UPDATE SET
                    ciphertext=excluded.ciphertext,
                    description=excluded.description,
                    updated_at=CURRENT_TIMESTAMP""",
-            (key, ciphertext, (description or "").strip()[:160]),
+            (tid, key, ciphertext, (description or "").strip()[:160]),
         )
-        return {"ok": True, "key_name": key}
+        return {"ok": True, "key_name": key, "tenant_id": tid}
 
-    async def delete_secret(self, key_name: str) -> dict:
+    async def delete_secret(self, key_name: str, tenant_id: str | None = None) -> dict:
+        tid = current_tenant_id(tenant_id if tenant_id is not None else self._tenant_id)
         key = (key_name or "").strip().upper()
         if not SECRET_KEY_RE.match(key):
             return {"ok": False, "error": "invalid key name"}
-        await self.db.execute("DELETE FROM vault_secrets WHERE key_name=?", (key,))
-        return {"ok": True, "key_name": key}
+        await self.db.execute(
+            "DELETE FROM vault_secrets WHERE tenant_id=? AND key_name=?", (tid, key)
+        )
+        return {"ok": True, "key_name": key, "tenant_id": tid}
 
-    async def list_keys(self) -> list[dict]:
+    async def list_keys(self, tenant_id: str | None = None) -> list[dict]:
         """Kembalikan metadata key saja — TIDAK PERNAH nilai secret/ciphertext."""
+        tid = current_tenant_id(tenant_id if tenant_id is not None else self._tenant_id)
         rows = await self.db.fetchall(
-            "SELECT key_name, description, updated_at FROM vault_secrets ORDER BY key_name"
+            "SELECT key_name, description, updated_at FROM vault_secrets "
+            "WHERE tenant_id=? ORDER BY key_name",
+            (tid,),
         )
         db_map: dict[str, dict] = {
             r["key_name"]: {

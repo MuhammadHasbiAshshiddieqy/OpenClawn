@@ -222,6 +222,14 @@ class AppConfig:
     # Token bearer opsional untuk endpoint A2A eksternal (/a2a/tasks/*).
     # Kosong → hanya user terautentikasi sesi (member/admin). Env: OPENCLAWN_A2A_TOKEN.
     a2a_token: str = ""
+    # Seed 10 curated starter skills secara idempoten saat startup (env: OPENCLAWN_SEED_STARTER_SKILLS).
+    seed_starter_skills: bool = True
+    # Optional local hybrid retrieval (pure-Python cosine + RRF + optional Ollama embeddings).
+    hybrid_retrieval_enabled: bool = False
+    embed_model: str = "nomic-embed-text"
+    # Hardened sandbox execution profile: docker | gvisor | wasm (CLAUDE.md §1).
+    sandbox_profile: str = "docker"
+    wasm_runtime_bin: str = "wasmtime"
     # Batas hasil tool agar tidak membanjiri context (token-first §1.4).
     tool_max_output: int = 10_000
     # Timeout keras per eksekusi tool (§1.3 kegagalan anggun): tool yang menggantung
@@ -357,6 +365,16 @@ class AppConfig:
             otel_service_name=os.environ.get("OPENCLAWN_OTEL_SERVICE_NAME", "openclawn").strip()
             or "openclawn",
             a2a_token=os.environ.get("OPENCLAWN_A2A_TOKEN", "").strip(),
+            seed_starter_skills=os.environ.get("OPENCLAWN_SEED_STARTER_SKILLS", "1").strip().lower()
+            not in ("0", "false", "no", "off"),
+            hybrid_retrieval_enabled=os.environ.get("OPENCLAWN_HYBRID_RETRIEVAL", "")
+            .strip()
+            .lower()
+            in ("1", "true", "yes", "on"),
+            embed_model=os.environ.get("OPENCLAWN_EMBED_MODEL", "nomic-embed-text").strip()
+            or "nomic-embed-text",
+            sandbox_profile=_parse_sandbox_profile(os.environ.get("OPENCLAWN_SANDBOX_PROFILE")),
+            wasm_runtime_bin=os.environ.get("OPENCLAWN_WASM_BIN", "wasmtime").strip() or "wasmtime",
             allowed_hosts=tuple(
                 h.strip().lower()
                 for h in os.environ.get("OPENCLAWN_ALLOWED_HOSTS", "").split(",")
@@ -420,6 +438,13 @@ def _parse_pct(raw: str | None, default: float = 0.8) -> float:
     except ValueError:
         return default
     return max(0.1, min(1.0, val))
+
+
+def _parse_sandbox_profile(raw: str | None) -> str:
+    val = (raw or "docker").strip().lower()
+    if val in ("docker", "gvisor", "wasm"):
+        return val
+    return "docker"
 
 
 # Singleton global — di-inject ke semua modul via dependency injection

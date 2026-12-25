@@ -543,6 +543,37 @@ select {
 }
 ::placeholder { color: var(--text-faint); }
 
+/* Unified diff preview & global kill-switch banner */
+.diff-preview-label { font-size: .74rem; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; margin: 8px 0 4px; }
+.diff-block {
+    font-family: var(--mono);
+    font-size: .78rem;
+    line-height: 1.45;
+    background: var(--bg-2);
+    border: 1px solid var(--border-2);
+    border-radius: var(--radius-sm);
+    padding: 8px 10px;
+    overflow-x: auto;
+    max-height: 260px;
+    margin-bottom: 8px;
+    white-space: pre;
+}
+.diff-line { display: block; padding: 0 4px; border-radius: 3px; }
+.diff-add { background: rgba(34, 197, 94, .14); color: var(--green); }
+.diff-del { background: rgba(239, 68, 68, .14); color: var(--red-soft); }
+.diff-hunk { color: var(--cyan-soft); font-weight: 600; }
+
+.killswitch-banner {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    padding: 9px 18px;
+    background: rgba(239, 68, 68, .14);
+    border-bottom: 1px solid rgba(239, 68, 68, .42);
+    color: var(--red-soft);
+    font-size: .84rem;
+    font-weight: 600;
+}
+.killswitch-banner .btn-ghost { border-color: rgba(239, 68, 68, .45); color: var(--text); }
+
 /* Accessibility: respect reduced motion */
 @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after {
