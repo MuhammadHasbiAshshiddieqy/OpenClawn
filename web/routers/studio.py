@@ -50,6 +50,8 @@ def _load_all_roles_studio(m) -> list[dict]:
                     }
                 )
         allowed = sorted(soul.get("tools", {}).get("allowed", []))
+        builtin_tools_count = sum(1 for t in allowed if t in TOOL_REGISTRY)
+        mcp_patterns = [t for t in allowed if t not in TOOL_REGISTRY]
         routing_cfg = soul.get("routing") or {}
         meta_pair = m.ROLES_META.get(role, [role.upper(), ""])
         roles_data.append(
@@ -60,6 +62,8 @@ def _load_all_roles_studio(m) -> list[dict]:
                 "identity": agent_identity(role, soul),
                 "config_hash": config_hash(soul),
                 "allowed_tools": allowed,
+                "builtin_tools_count": builtin_tools_count,
+                "mcp_patterns": mcp_patterns,
                 "routing": {
                     "prefer_local": bool(routing_cfg.get("prefer_local", False)),
                     "upgrade_keywords": list(routing_cfg.get("upgrade_keywords") or []),

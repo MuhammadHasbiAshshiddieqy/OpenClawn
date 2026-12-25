@@ -26,7 +26,7 @@
                 <div class="ev-grid">
                     <div class="ev-row">
                         <span class="ev-k">{{ t('studio.tools_count') }}</span>
-                        <span class="ev-v">{{ r.allowed_tools|length }} / {{ all_tools|length }}</span>
+                        <span class="ev-v">{{ r.builtin_tools_count }} / {{ all_tools|length }}{% if r.mcp_patterns %} <span class="muted">+ {{ r.mcp_patterns|length }} MCP</span>{% endif %}</span>
                     </div>
                     <div class="ev-row">
                         <span class="ev-k">{{ t('studio.prefer_local') }}</span>

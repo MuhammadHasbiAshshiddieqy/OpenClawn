@@ -21,6 +21,16 @@
 
 ---
 
+## Demo
+
+[![OpenCLAWN live demo walkthrough](assets/demo.gif)](assets/demo.mp4)
+
+> **Walkthrough:** Live SSE chat streaming with `file_read` tool call, inline audit **Evidence** drawer & 5-star rating → Orca-style **Prompt Bot Builder** (`/bots`, generating a read-only *Security PR Auditor* with 40-tool checkboxes) → **Policy Engine Simulator** (`/policy`, returning `REQUIRE_APPROVAL` for `code_run`) → **Role Studio** & 40-tool permission matrix (`/studio`) → instant **Dark / Light** theme toggle.
+>
+> GitHub renders `assets/demo.gif` inline automatically — click the preview or open [`assets/demo.mp4`](assets/demo.mp4) for full 720p HD playback.
+
+---
+
 ## What is OpenCLAWN?
 
 By 2026, the AI agent market shifted: multi-agent orchestration, tool calling, and RAG became

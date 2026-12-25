@@ -72,17 +72,23 @@ def test_policy_apply_yaml_dry_run(client):
 
 
 def test_studio_page_roles_and_manifest(client):
-    assert client.get("/studio").status_code == 200
+    from tools import TOOL_REGISTRY
+
+    studio_resp = client.get("/studio")
+    assert studio_resp.status_code == 200
+    assert f"{len(TOOL_REGISTRY)} / {len(TOOL_REGISTRY)}" in studio_resp.text
+    assert f"{len(TOOL_REGISTRY) + 1} / {len(TOOL_REGISTRY)}" not in studio_resp.text
 
     roles_resp = client.get("/studio/roles")
     assert roles_resp.status_code == 200
     data = roles_resp.json()
-    from tools import TOOL_REGISTRY
 
     assert len(data["all_tools"]) == len(TOOL_REGISTRY)
     dev = [r for r in data["roles"] if r["role"] == "dev"][0]
     assert dev["identity"].startswith("dev@")
     assert len(dev["config_hash"]) == 64
+    assert dev["builtin_tools_count"] == len(TOOL_REGISTRY)
+    assert "mcp__connector__*" in dev["mcp_patterns"]
 
     manifest_resp = client.get("/studio/manifest.yaml")
     assert manifest_resp.status_code == 200
