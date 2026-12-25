@@ -1,6 +1,6 @@
 # Dokumentasi OpenCLAWN
 
-Referensi teknis lengkap untuk semua modul dan fungsi dalam OpenCLAWN. Dibaca bersama [`CLAUDE.md`](../CLAUDE.md) dan [`openclawn-core-spec-v0.3.md`](../openclawn-core-spec-v0.3.md).
+Referensi teknis lengkap untuk semua modul dan fungsi dalam OpenCLAWN. Dibaca bersama [`CLAUDE.md`](../CLAUDE.md) dan [`openclawn-core-spec-v0.4.md`](../openclawn-core-spec-v0.4.md).
 
 ---
 
@@ -30,6 +30,13 @@ Referensi teknis lengkap untuk semua modul dan fungsi dalam OpenCLAWN. Dibaca be
 | Cara menulis test, daftar test per file | [tests.md](tests.md) |
 | Script seed routing & sensitivity analysis | [scripts.md](scripts.md) |
 | **Strategic Roadmap 2027+** (tren pasar, readiness matrix, Q1–Q4 2027) | [roadmap-2027.md](roadmap-2027.md) |
+| **Trajectory Evals** (`/evals`, `openclawn eval [--live]`, unified rubric YAML) | [core.md](core.md) · [web.md](web.md) |
+| **Signed Webhook Triggers** (`/triggers`, fail-closed HMAC `POST /hooks/{slug}`, dry-run tester) | [core.md](core.md) · [web.md](web.md) |
+| **Global Kill-Switch & Runtime Control** (`core/runtime_control.py`, pause/resume/abort) | [core.md](core.md) · [web.md](web.md) |
+| **Persistent Scoped NHI Tokens** (`security/agent_token.py`, `revoked_agent_tokens`) | [security.md](security.md) · [web.md](web.md) · [database.md](database.md) |
+| **Durable DAG Resume & Checkpoints** (`TaskGraphExecutor.resume()`, `RunCheckpointer`) | [core.md](core.md) · [web.md](web.md) |
+| **AgBOM & EU AI Act Compliance Export** (`core/compliance.py`, `/compliance/*`) | [core.md](core.md) · [web.md](web.md) |
+| **Local Hybrid Retrieval** (`memory/hybrid_search.py`, cosine + RRF, runtime toggle & reindex) | [memory.md](memory.md) · [web.md](web.md) |
 
 ---
 
@@ -37,7 +44,7 @@ Referensi teknis lengkap untuk semua modul dan fungsi dalam OpenCLAWN. Dibaca be
 
 ```
 web/main.py + web/routers/* → web.md
-│   ├── auth · chat · approvals · metrics · skills · tasks · ops · studio · a2a
+│   ├── auth · chat · approvals · metrics · skills · tasks · ops · studio · settings · bots · evals · triggers · a2a
 │   └── web/runtime.py (get_main dynamic lookup)
 │
 ├── AgentLoop        → core.md (agent_loop)

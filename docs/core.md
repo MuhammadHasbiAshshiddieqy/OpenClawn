@@ -1181,3 +1181,19 @@ pun secara teori) — mencegah nilai label memecah format text-exposition.
 
 **HELP/TYPE selalu di-render** walau cardinality nol (belum ada data untuk
 metric itu) — scraper/dashboard tetap tahu metric ini ada di sistem.
+
+---
+
+## Modul Tambahan & Modularisasi (Q1–Q4 2027 · Loops 1–8)
+
+| Modul | Fungsi Utama |
+|---|---|
+| `core/post_turn.py` | Helper post-turn yang diekstrak dari `AgentLoop`: `generator_model_of`, `render_history`, `generate_session_title`, `run_post_turn` (memory, decay, feedback, curator, crystallizer). |
+| `core/session_env.py` | Async context manager `session_runtime_context` yang mengikat dan mereset 5 `ContextVar` (tenant, role, user, workspace root, dll.) secara berurutan terbalik agar aman lintas SSE/subagent. |
+| `core/task_executor.py` | Eksekutor Task Graph DAG dengan `resume(task_id)` *(async)* — validasi fail-closed, lewati node `completed`, reset hanya node non-completed, pertahankan `attempt_count` kumulatif, propagasi `workdir_roots`/`access_role`/`tenant_id`. |
+| `core/checkpoint.py` | `RunCheckpointer` (`run_checkpoints`) untuk checkpoint per-hop, idempotent replay saat `resume_from_run_id`, serta isolasi `user_id` & `strict_ownership` di `list_runs()`. |
+| `core/trajectory_eval.py` | Runner golden trajectory suite terpadu (`evals/`, `evals/<role>/*.yaml` dengan format rubric `name`, `input`, `setup_files`, `expect`, plus `contains`/`not_contains`/`min_length`). Mendukung `live=True` (`openclawn eval --live`) untuk bypass `_DeterministicEvalLLM`. |
+| `core/webhook_triggers.py` | `WebhookTriggerStore` (`get_by_id()`, CRUD) dan penerima fail-closed HMAC-SHA256 `POST /hooks/{slug}` dengan `Shield` scan serta eksekusi proposal-gated `autopilot=True`. |
+| `core/runtime_control.py` | Kill-switch global (di-cache lewat `db._kv_cache` dengan invalidasi di `set_kill_switch()`) dan kontrol run `pause_run` / `resume_run` / `abort_run` dengan validasi `tenant_id`. |
+| `core/compliance.py` | `ComplianceReporter.build_agbom()` *(async)* (signed JSON AgBOM dengan `hard_stopped` akurat & `tenant_id`-scoped budget check) dan ekspor laporan Markdown EU AI Act. |
+| `core/mcp_gateway.py` | Policy gateway inline membungkus `tools/mcp_tool.py`: `PolicyEngine`, per-server `RateLimiter`, cek scope NHI token, dan redaksi PII dua arah (`PIIRail`). |

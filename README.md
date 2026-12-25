@@ -15,7 +15,7 @@
     <img src="https://img.shields.io/badge/license-MIT-green" alt="MIT License">
     <img src="https://img.shields.io/badge/LLM-Ollama%20%2B%20Gemini%20%2B%20Claude-purple" alt="Hybrid LLM">
     <img src="https://img.shields.io/badge/tools-41%20%2B%20custom%20%2B%20MCP-orange" alt="41+ Tools">
-    <img src="https://img.shields.io/badge/tests-1340%2B%20passing-brightgreen" alt="Tests">
+    <img src="https://img.shields.io/badge/tests-1420%2B%20passing-brightgreen" alt="Tests">
   </p>
 </div>
 
@@ -103,13 +103,11 @@ products under that name in 2026 — and this is where OpenCLAWN sits, self-host
 open-source instead of a vendor platform.
 
 **What OpenCLAWN is *not*, to be equally direct:** self-hosted single-instance is still the
-only supported deployment model — no horizontal scaling, no managed multi-region offering.
-Event-driven runtime (`core/event_bus.py`), multi-tenant schema (`tenant_id`), and OAuth/OIDC
-login now exist, but multi-tenant isolation is honestly **partial**: `chat_sessions` and
-`skills` are fully tenant-filtered, while a few other tables (`memory_l1`, `memory_l2`,
-`routing_events`, `approval_log`) carry the column but aren't query-filtered yet — see
-[Scope & Production Posture](#scope--production-posture) below for exactly what's wired vs.
-what's a foundation.
+only supported deployment model — no horizontal multi-node clustering, no managed multi-region offering.
+Event-driven runtime (`core/event_bus.py`), full `tenant_id` isolation across all core tables,
+OAuth2/OIDC login, persistent NHI agent token revocation, and an optional PostgreSQL adapter
+(`OPENCLAWN_DATABASE_URL`, verified in CI against `postgres:16-alpine`) are all implemented —
+see [Scope & Production Posture](#scope--production-posture) below for exact boundaries.
 
 ---
 
@@ -128,7 +126,7 @@ pip install -e ".[dev]"
 
 # Create .env from example
 cp .env.example .env
-# Fill in keys: GEMINI_API_KEY and/or ANTHROPIC_API_KEY (heavy tiers)
+# Fill in keys: GOOGLE_API_KEY (Gemini) and/or ANTHROPIC_API_KEY (Claude)
 # Local-only is fine too — Ollama handles light tiers without any key
 
 # Run database migration
@@ -143,8 +141,16 @@ ollama pull gemma4:12b
 # Build sandbox image for code_run / shell_run
 docker build -t openclawn-sandbox:latest -f Dockerfile.sandbox .
 
-# Start the app
-uvicorn web.main:app --reload --port 8000
+# Start the app (turbo uvloop + httptools runtime)
+uv run openclawn serve --port 8000
+# Or standard uvicorn dev reload:
+# uvicorn web.main:app --reload --port 8000
+
+# Useful headless CLI commands
+# uv run openclawn run --role security --prompt "Audit auth middleware"
+# uv run openclawn eval [--live]
+# uv run openclawn audit-verify
+# uv run openclawn policy-test --role dev --tool code_run
 ```
 
 Open **http://localhost:8000** to chat · **http://localhost:8000/metrics** for the routing calibration dashboard.
@@ -164,7 +170,8 @@ graph TB
         AUTOPAGE["/autopilots · scheduled runs"]
         SKILLS["/skills · decay · curation · packs"]
         METRICS["/metrics · calibration · telemetry"]
-        SETTINGS["/router · /settings · model map"]
+        SETTINGS["/router · /settings · /studio · /policy"]
+        CONTROL["/bots · /tools · /tasks · /approvals/center · /evals · /triggers"]
         CHATSESS_EP["/chat-sessions · history, resume, delete"]
         LOGIN_EP["/login · opt-in session auth"]
     end
@@ -204,7 +211,7 @@ graph TB
         COMPACTOR["ContextCompactor · token budget"]
     end
 
-    subgraph TOOLS["Tools — 28 total, all workspace-bounded"]
+    subgraph TOOLS["Tools — 41 built-in + Custom HTTP + MCP, all workspace-bounded"]
         FS["Filesystem · read/write/edit/append/patch/glob/grep/list_dir · read_many"]
         WORKDIR["set_workdir · switch active folder mid-chat, persists per session"]
         EXEC["Execution · code_run · shell_run (both sandboxed)<br/>build_sandbox_image · per-project deps, network only at build"]
@@ -561,26 +568,30 @@ audit DB.
 
 ```
 openclawn/
-├── core/           # agent_loop · llm_client · router (multilingual) + router_config
-│                   # audit · calibration · crystallizer · compactor
-│                   # conversation (multi-agent) · event_bus (event-driven runtime)
-│                   # activity (timeline) · autopilot (scheduler) · skill_pack · tool_audit
-│                   # mcp_client · mcp_registry · guardrails_config · prometheus_metrics
-├── infra/          # config · database (WAL, POWER(), multi-tenant migration) · logging
-│                   # env · workspace · users (RBAC) · chat_sessions · settings
-│                   # manifest (clawn.yaml) · backup
-├── memory/         # layers (L1–L4) · skill_decay · curator (merge) · skill_feedback
-│                   # user_model · search (FTS5)
+├── core/           # agent_loop · post_turn · session_env · llm_client · router + router_config
+│                   # audit · calibration · crystallizer · compactor · tool_dispatch · cli
+│                   # conversation (multi-agent) · task_graph · task_executor · checkpoint
+│                   # event_bus · activity · autopilot · webhook_triggers · runtime_control
+│                   # skill_pack · tool_audit · trajectory_eval · compliance · cost_pricing
+│                   # mcp_client · mcp_registry · mcp_gateway · guardrails_config · prometheus_metrics
+├── infra/          # config · database (WAL, composite indexes, POWER()) · postgres_adapter
+│                   # sql_dialect · tenant · logging · env · workspace · users (RBAC)
+│                   # chat_sessions · settings · manifest (clawn.yaml) · backup · i18n
+├── memory/         # layers (L1–L4) · hybrid_search (cosine + RRF) · skill_decay · curator
+│                   # skill_feedback · user_model · search (FTS5)
 ├── roles/          # pm/qa/dev/data/security soul.toml · contracts (Pydantic) · registry
 ├── tools/          # 41 built-in tools (+ custom HTTP tools via /tools & external MCP via /mcp):
-│                   # file_ops · read_many · search · shell · code · sandbox_image · web · git · subagent (spawn_subagent)
-│                   # document · data · utility · custom_tool · todo · report_blocker · mcp_tool
-├── security/       # vault (+ encryption-at-rest) · shield (NFKD)
+│                   # file_ops · read_many · search · shell · code · sandbox_image · web · git
+│                   # subagent (spawn_subagent) · document · data · utility · custom_tool
+│                   # todo · report_blocker · mcp_tool · sandbox (docker/gvisor/wasm)
+├── security/       # vault (+ Fernet encryption-at-rest) · shield (NFKD) · agent_token (NHI)
 │                   # guardrails (NeMo-style rails) · approval (HITL, per-user)
-│                   # policy_engine · auth · oidc · rate_limit · question · skill_scanner
-├── web/            # FastAPI app · HTMX templates · SSE · /activity /autopilots /skills
-├── migrations/     # 001_initial.sql · 002_multi_tenant.sql
-└── tests/          # 1340+ tests — innovations, 40-tool matrix, web, compounding, guardrails, RBAC, perf, E2E
+│                   # policy_engine · auth · oidc · rate_limit (bounded deque) · question · skill_scanner
+├── web/            # FastAPI app · routers/* (auth · chat · approvals · metrics · skills · tasks
+│                   # ops · studio · settings · bots · evals · triggers · a2a)
+│                   # HTMX templates · static/chat.js + chat-history.js · SSE
+├── migrations/     # 001_initial.sql · 002_multi_tenant.sql · postgres/001_initial.sql
+└── tests/          # 1420+ tests — innovations, 41-tool matrix, web, compounding, guardrails, RBAC, tenant, NHI, DAG resume, evals, perf, E2E
 ```
 
 The 4 core innovations are stable; everything above (multi-agent, autopilots, skill
@@ -591,15 +602,23 @@ feature history.
 (structure continued — key runtime pages)
 /                  chat · single & multi-agent modes
 /bots              Orca-style prompt-to-bot builder (create · clone · export TOML · filter)
-/activity          timeline of agent actions + open blockers
+/tasks             Task Graph DAG monitor + resume failed nodes + durable checkpoints
+/approvals/center  unified HITL approval & autopilot proposal queue with diff previews
+/activity          timeline of agent actions, live runtime control & open blockers
 /autopilots        scheduled runs + pending proposals
-/skills            decay curves · crystallization · curation · skill packs
-/metrics           routing calibration · tool telemetry (+ /metrics/prometheus)
+/triggers          signed webhook triggers (fail-closed HMAC POST /hooks/{slug}) + dry-run tester
+/skills            decay curves · crystallization · curation · CRUD · skill packs · SKILL.md
+/evals             trajectory evaluation runs & expandable per-run check details
+/policy            Policy Engine rules & dry-run simulator
+/studio            Soul & Role Studio · scoped NHI agent token mint/revoke
+/metrics           routing calibration · tool telemetry · AgBOM (+ /metrics/prometheus · /metrics/otel)
+/compliance/agbom · /compliance/report   signed JSON AgBOM & EU AI Act Markdown export
 /conversations     multi-agent transcripts
-/router · /settings  tier→model map · model override (admin-only when auth is active)
+/router · /settings  tier→model map · provider registry · guardrails · budget · Vault · hybrid retrieval toggle
 /tools             Tools Hub (custom HTTP tool builder + dry-run SSRF tester + 41 built-in catalog)
 /mcp               external MCP server registry (admin-only)
 /admin/users       RBAC role management (admin-only)
+/.well-known/agent.json · /a2a/*   A2A agent card & JSON-RPC task gateway
 /evidence/{id} · /feedback/{id}   audit evidence lookup · human feedback rating
 ```
 
@@ -608,7 +627,8 @@ feature history.
 ## Running Tests
 
 ```bash
-pytest tests/ -v
+uv run pytest -q
+uv run python scripts/e2e_live_test.py
 ```
 
 All tests use in-memory SQLite and mocked LLM calls — no real Ollama, Gemini, or Claude API needed.
@@ -657,6 +677,8 @@ Detailed reference for every module, class, and function:
 | P5 | Multi-tenant schema foundation · OAuth2/OIDC login · multi-user RBAC (admin/member/viewer) | Done |
 | P6 | Cross-role skill marketplace · Prometheus metrics endpoint · OpenConnector integration | Done |
 | P7 | Production-readiness audit: cross-user IDOR (chat/approvals) · XSS · missing RBAC gates · encryption-at-rest for MCP credentials · ReDoS mitigation · non-root container · cookie `Secure` flag | Done |
+| v0.13 | Orca-style Prompt Bot Builder (`/bots`) · Tools Hub (`/tools`) · Skill CRUD · `spawn_subagent` (41 built-in tools) · Settings 3-tab · T3 Code Dark/Light UI & `⌘K` palette · Turbo Runtime (`uvloop` + `httptools`) | Done |
+| Q1–Q4 2027 + Hardening | Trajectory Evals (`openclawn eval [--live]`, `/evals`) · Native `SKILL.md` · Checkpointed DAG Resume · Signed Webhooks (`/triggers`, dry-run tester) · Global Kill-Switch · Full Multi-Tenant Isolation · Persistent NHI Revocation · Inline MCP Gateway · AgBOM/EU AI Act Export · Local Hybrid Retrieval · gVisor/Wasm Profiles · PostgreSQL Parity — see [docs/roadmap-2027.md](docs/roadmap-2027.md) | Done |
 
 ---
 
@@ -684,8 +706,8 @@ foundation now exist, each added because a concrete internal need justified it (
 |---|---|
 | Multi-user accounts with RBAC | **Implemented** — `users` table, `admin`/`member`/`viewer` roles. System-config endpoints (`/settings`, `/admin/users`, `/router`, `/mcp/*`, `/skills/import`, calibration apply/revert, skill visibility) are admin-only. Shared-secret login still works unchanged and always bootstraps as admin — this isn't a breaking change for existing single-secret deployments |
 | OAuth2/OIDC login | **Implemented**, opt-in and *additional* to shared-secret (not a replacement) — any standards-compliant provider via `.well-known/openid-configuration` discovery |
-| Multi-tenancy (`tenant_id`) | **Partial, honestly.** `chat_sessions` and `skills` are fully tenant-filtered (proof of concept, including defense-in-depth on single-ID operations). `memory_l1`, `memory_l2`, `routing_events`, and `approval_log` carry the `tenant_id` column but queries against them aren't filtered by it yet — that's a separate follow-up, not an oversight. Not a finished multi-tenant product, but no longer "one workspace, one user" either |
-| PostgreSQL / horizontal scaling | **Still out of scope.** SQLite (WAL) remains the default — data sovereignty for a single self-hosted org. A migration path is documented ([docs/postgres-migration.md](docs/postgres-migration.md)) but nothing is driving the switch yet; adopting it without a real need would be scope creep |
+| Multi-tenancy (`tenant_id`) | **Implemented across all core tables.** ContextVar propagation across SSE/`AgentLoop`/subagents and SQL tenant filtering on `chat_sessions`, `skills`, `memory_l1`, `memory_l2`, `routing_events`, `approval_log`, `tool_invocations`, `vault_secrets` (composite PK), `revoked_agent_tokens`, `webhook_triggers`, `webhook_events`, `run_checkpoints`, and `eval_runs`, plus activity/budget/OTel/A2A/runtime control |
+| PostgreSQL / horizontal scaling | **Optional PostgreSQL adapter implemented; horizontal clustering out of scope.** SQLite (WAL) remains the default for single-instance self-hosting. Setting `OPENCLAWN_DATABASE_URL` switches to `infra/postgres_adapter.py` using `migrations/postgres/001_initial.sql` (verified in CI `postgres-parity` on `postgres:16-alpine`; see [docs/postgres-migration.md](docs/postgres-migration.md)). Multi-node clustering and managed multi-region SaaS remain out of scope |
 
 Chat/approval ownership is also **per-user, not just per-tenant**: each chat session and
 pending approval is tied to the user who created it (`owner_user_id`), so one logged-in

@@ -726,3 +726,32 @@ SELECT * FROM approval_log WHERE decision LIKE 'pending:%';
 -- Override model aktif (jika ada)
 SELECT key, value FROM app_settings WHERE key LIKE 'model_override_%';
 ```
+
+---
+
+## Tabel Tambahan Q1–Q4 2027 & Composite Indexes (Loops 1–7)
+
+Paritas nama tabel dijaga ketat antara `migrations/001_initial.sql` (SQLite) dan `migrations/postgres/001_initial.sql` (PostgreSQL, diverifikasi oleh `test_postgres_migration_table_parity` dan job CI `postgres-parity`).
+
+| Tabel | Kegunaan |
+|---|---|
+| `revoked_agent_tokens` | Daftar pencabutan persisten NHI token (`jti` PK, `tenant_id`, `role`, `revoked_by`, `expires_at`, `revoked_at`). |
+| `eval_runs` | Riwayat hasil eksekusi trajectory eval (`openclawn eval` / `/evals`). |
+| `run_checkpoints` | Snapshot per-hop eksekusi agent (`messages_json`, `idempotency_keys_json`, `status`, `tenant_id`, `user_id`). |
+| `webhook_triggers` | Definisi webhook masuk (`slug`, `role`, `prompt_template`, `secret_vault_key`, `enabled`, `tenant_id`). |
+| `webhook_events` | Log eksekusi/delivery webhook (`trigger_id`, `delivery_id`, `event_type`, `status`, `proposals`, `tenant_id`). |
+| `memory_embeddings` | Vektor embedding lokal (`vector_json`, `content_hash`, unique `(tenant_id, role, source_kind, source_id)`). |
+| `vault_secrets` | Secret UI terenkripsi Fernet dengan composite PK `(tenant_id, key_name)` (auto-rebuild untuk DB legacy). |
+
+### Composite Performance Indexes (Loop 7)
+
+Dipasang di `infra/database.py::_ensure_columns()` (SQLite) dan `migrations/postgres/001_initial.sql` (PostgreSQL):
+- `idx_routing_tenant_created` on `routing_events(tenant_id, created_at DESC)` *(Postgres)*
+- `idx_routing_tenant_id` on `routing_events(tenant_id, id DESC)`
+- `idx_routing_task_id` on `routing_events(task_id)`
+- `idx_tool_invocations_tenant_id` on `tool_invocations(tenant_id, id DESC)`
+- `idx_tool_invocations_task_id` on `tool_invocations(task_id)`
+- `idx_approval_tenant_decision_id` on `approval_log(tenant_id, decision, id DESC)`
+- `idx_approval_task_id` on `approval_log(task_id)`
+- `idx_task_graphs_owner_created` on `task_graphs(owner_user_id, created_at DESC, id DESC)`
+- `idx_conversations_owner_id` on `conversations(owner_user_id, id DESC)`

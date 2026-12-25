@@ -1780,3 +1780,17 @@ async def _mock_stream(*args, **kwargs):
 with patch.object(llm_client, "stream_with_fallback", side_effect=_mock_stream):
     result = await crystallizer.crystallize(...)
 ```
+
+## Regression & Hardening Suites (Loops 1–9)
+
+| File Test | Fokus |
+|---|---|
+| `tests/test_loop1_seams_tenant_vault_pg.py` | Propagasi `CURRENT_TENANT_ID` lintas SSE/`AgentLoop`/subagent, filter tenant SQL, `Vault(db=db)`, `RETURNING id` PostgreSQL, profil sandbox dinamis. |
+| `tests/test_loop2_nhi_revocation_auth_ux.py` | Auth cookie multi-tenant (`get_by_id_any_tenant`), pencabutan NHI persisten (`revoked_agent_tokens`), CSRF/redirect `/approve`, label `kill_switch`/`aborted`. |
+| `tests/test_loop3_task_dag_resume.py` | `TaskGraphExecutor.resume()`, isolasi checkpoint per owner/tenant, `ORDER BY id DESC` kompatibel PostgreSQL, `POST /tasks/{task_id}/resume`. |
+| `tests/test_loop4_unified_evals.py` | Unifikasi rubric YAML (`setup_files`, `contains`/`not_contains`/`min_length`), `openclawn eval --live`, `GET /evals/runs/{run_id}`. |
+| `tests/test_loop5_triggers_and_settings_ux.py` | Dry-run tester webhook `POST /triggers/{id}/test` (tanpa bocor secret / tanpa menulis event), toggle hybrid retrieval runtime & reindex L2, badge sandbox. |
+| `tests/test_loop6_security_concurrency.py` | Anti-IDOR & 409 duplikat A2A, kontrol runtime tenant-scoped, validasi skema MCP, `get_shared_http_client()` embedding, bounded deque `RateLimiter`. |
+| `tests/test_loop7_perf_indexes_and_parallel.py` | Composite SQL indexes (`EXPLAIN QUERY PLAN`), cache kill-switch `_kv_cache`, query paralel `asyncio.gather()`, fix `hard_stopped` AgBOM. |
+| `tests/test_loop8_modularization.py` | Ekstraksi `core/post_turn.py`, `core/session_env.py`, `web/routers/settings.py`, dan `web/static/chat-history.js` dengan kompatibilitas route/API penuh. |
+| `tests/test_loop9_docs_env_cli_hygiene.py` | Paritas `.env.example` vs `infra/config.py`, integritas link Markdown `README.md`/`docs/*.md`, packaging `[build-system]` + `core.cli.build_parser()`, kebersihan aset demo biner. |

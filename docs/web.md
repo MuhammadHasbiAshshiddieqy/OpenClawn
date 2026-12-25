@@ -994,3 +994,22 @@ Buka:
 - `http://localhost:8000/tools` — Tools Hub (Custom HTTP Tool builder + dry-run SSRF test + katalog 41 built-in tools)
 - `http://localhost:8000/skills` — skill decay + kristalisasi + CRUD skill satuan (`/skills/create`, `/skills/{id}/update|status|delete`)
 - **Global Command Palette (`⌘K` / `Ctrl+K`)** & custom confirm modal (`data-confirm`) di semua halaman via `_base.html` + `ui.js`.
+
+---
+
+## Pemisahan Router & Endpoint Control-Plane (Loops 1–8)
+
+- **`web/routers/settings.py`** — dipisahkan dari `web/routers/studio.py`: menangani `/router`, `/models/*`, `/settings*` (termasuk `POST /settings/reindex-embeddings`), dan `/vault/*`. `web/routers/studio.py` fokus pada Policy, Role Studio, NHI Tokens, dan Admin Users.
+- **`web/static/chat-history.js`** — modul riwayat sesi chat yang diekstrak dari `web/static/chat.js` (dimuat tepat setelah `chat.js` di `index.html`).
+
+| Endpoint | Fungsi |
+|---|---|
+| `POST /studio/agent-token` · `POST /studio/agent-token/revoke` | Mint & revoke scoped NHI token (`agt_...`, persisten di `revoked_agent_tokens`, admin-only). |
+| `POST /tasks/{task_id}/resume` | Resume node Task Graph DAG yang gagal/belum selesai (403 owner check, 409 bila masih berjalan). |
+| `GET /tasks/checkpoints` · `POST /tasks/checkpoints/{run_id}/resume` | Daftar & resume checkpoint run (terisolasi per owner/tenant). |
+| `GET /evals` · `GET /evals/runs/{run_id}` | Dashboard trajectory evaluation & detail check per run (expandable). |
+| `GET /triggers` · `POST /triggers/{trigger_id}/test` · `POST /hooks/{slug}` | Kelola webhook trigger, dry-run HMAC/Shield tanpa menulis `webhook_events` (admin-only), dan ingress HMAC fail-closed. |
+| `POST /settings/reindex-embeddings` | Reindex inkremental fakta L2 ke `memory_embeddings` untuk hybrid retrieval lokal. |
+| `GET /control/status` · `POST /control/kill-switch` · `POST /control/runs/{run_id}/{pause\|resume\|abort}` | Status runtime, kill-switch global, dan pause/resume/abort run (tenant-scoped). |
+| `GET /compliance/agbom` · `GET /compliance/report` | Ekspor AgBOM JSON bertanda tangan & laporan Markdown EU AI Act (tanpa membocorkan secret). |
+| `GET /.well-known/agent.json` · `POST /a2a/tasks/send` · `GET /a2a/tasks/{task_id}` | Agent card publik & gateway tugas A2A (JSON-RPC/REST, `409` duplicate `task_id`, cek owner+role pada scoped NHI token). |

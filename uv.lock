@@ -636,7 +636,7 @@ wheels = [
 [[package]]
 name = "openclawn"
 version = "0.13.0"
-source = { virtual = "." }
+source = { editable = "." }
 dependencies = [
     { name = "aiofiles" },
     { name = "aiosqlite" },
