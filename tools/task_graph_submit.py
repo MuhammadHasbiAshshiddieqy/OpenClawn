@@ -81,12 +81,34 @@ class TaskGraphSubmitTool(Tool):
         owner_user_id = user_id if user_id and user_id != "default" else None
         goal = str(input_data.get("goal", "")).strip()
 
+        if int(input_data.get("_subagent_depth") or 0) > 0 or input_data.get("_task_id"):
+            return {
+                "error": (
+                    "task_graph_submit tidak boleh dipanggil secara rekursif dari dalam subtask/subagent"
+                )
+            }
         from core.task_executor import TaskGraphExecutor
+        from roles.registry import load_soul
+        from tools.subagent import READ_ONLY_SUBAGENT_TOOLS
+
+        parent_role = str(input_data.get("_role") or "")
+        parent_allowed_tools: frozenset[str] | None = None
+        if parent_role == "security":
+            parent_allowed_tools = READ_ONLY_SUBAGENT_TOOLS
+        elif parent_role:
+            try:
+                raw_allowed = (load_soul(parent_role).get("tools") or {}).get("allowed") or ()
+                if raw_allowed:
+                    parent_allowed_tools = frozenset(str(t) for t in raw_allowed)
+            except (OSError, ValueError):
+                parent_allowed_tools = None
 
         executor = TaskGraphExecutor(
             db=db,
             config=CONFIG,
             agent_factory=lambda cfg: _build_agent(cfg, db),
+            subagent_depth=int(input_data.get("_subagent_depth") or 0) + 1,
+            parent_allowed_tools=parent_allowed_tools,
         )
         return await executor.run(
             task_id=task_id,

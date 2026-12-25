@@ -32,9 +32,9 @@ async def session_runtime_context(cfg, db) -> AsyncIterator[None]:
         roots_token = CURRENT_WORKDIR_ROOTS.set(tuple(cfg.workdir_roots))
 
     effective_override = cfg.workspace_override
-    ws_token = None
-    img_token = None
-    persist_token = None
+    ws_token = CURRENT_WORKSPACE_ROOT.set(CURRENT_WORKSPACE_ROOT.get())
+    img_token = CURRENT_SANDBOX_IMAGE.set(CURRENT_SANDBOX_IMAGE.get())
+    persist_token = CURRENT_PERSISTENT_SANDBOX.set(CURRENT_PERSISTENT_SANDBOX.get())
     try:
         if not effective_override and cfg.persist_history:
             effective_override = await SessionWorkspaceStore(db).get(cfg.session_id)
@@ -50,13 +50,13 @@ async def session_runtime_context(cfg, db) -> AsyncIterator[None]:
             effective_override = validated
 
         if effective_override:
-            ws_token = CURRENT_WORKSPACE_ROOT.set(effective_override)
+            CURRENT_WORKSPACE_ROOT.set(effective_override)
 
         sandbox_image = None
         if cfg.persist_history:
             sandbox_image = await SessionSandboxImageStore(db).get(cfg.session_id)
         if sandbox_image:
-            img_token = CURRENT_SANDBOX_IMAGE.set(sandbox_image)
+            CURRENT_SANDBOX_IMAGE.set(sandbox_image)
 
         if cfg.persist_history:
             try:
@@ -76,7 +76,7 @@ async def session_runtime_context(cfg, db) -> AsyncIterator[None]:
                                 session=cfg.session_id,
                                 error=result["error"],
                             )
-                    persist_token = CURRENT_PERSISTENT_SANDBOX.set(container["container_id"])
+                    CURRENT_PERSISTENT_SANDBOX.set(container["container_id"])
             except Exception as exc:  # noqa: BLE001 — Docker failure must not drop a turn
                 log.warning(
                     "sandbox_persistent_restore_failed",
@@ -85,12 +85,9 @@ async def session_runtime_context(cfg, db) -> AsyncIterator[None]:
                 )
         yield
     finally:
-        if persist_token is not None:
-            CURRENT_PERSISTENT_SANDBOX.reset(persist_token)
-        if img_token is not None:
-            CURRENT_SANDBOX_IMAGE.reset(img_token)
-        if ws_token is not None:
-            CURRENT_WORKSPACE_ROOT.reset(ws_token)
+        CURRENT_PERSISTENT_SANDBOX.reset(persist_token)
+        CURRENT_SANDBOX_IMAGE.reset(img_token)
+        CURRENT_WORKSPACE_ROOT.reset(ws_token)
         if roots_token is not None:
             CURRENT_WORKDIR_ROOTS.reset(roots_token)
         CURRENT_TENANT_ID.reset(tenant_token)

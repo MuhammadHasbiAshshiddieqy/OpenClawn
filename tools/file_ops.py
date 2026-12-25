@@ -7,7 +7,12 @@ from pathlib import Path
 import aiofiles
 
 from infra.config import CONFIG
-from infra.workspace import WorkspaceViolation, resolve_in_current_workspace
+from infra.workspace import (
+    WorkspaceViolation,
+    contains_app_data,
+    is_sensitive_path,
+    resolve_in_current_workspace,
+)
 from tools.base import Tool
 
 MAX_READ = CONFIG.tool_max_output
@@ -64,21 +69,30 @@ class FileReadTool(Tool):
     @staticmethod
     def _read_range_sync(safe: Path, sl: int, el: int) -> dict:
         selected: list[str] = []
+        acc_chars = 0
         total_lines = 0
+        truncated = False
         with open(safe, encoding="utf-8", errors="strict") as f:
             for lineno, line in enumerate(f, 1):
                 total_lines = lineno
-                if sl <= lineno <= el:
+                if lineno < sl:
+                    continue
+                if lineno > el:
+                    break
+                if acc_chars <= MAX_READ:
                     selected.append(line)
+                    acc_chars += len(line)
+                if acc_chars > MAX_READ:
+                    truncated = True
+                    break
         text = "".join(selected)
-        truncated = len(text) > MAX_READ
         actual_end = min(el, total_lines) if total_lines >= sl else sl - 1
         return {
             "content": text[:MAX_READ],
             "start_line": sl,
             "end_line": actual_end,
             "total_lines": total_lines,
-            "truncated": truncated,
+            "truncated": truncated or len(text) > MAX_READ,
         }
 
     def schema(self) -> dict:
@@ -180,6 +194,8 @@ class FileWriteTool(Tool):
         content = input_data.get("content", "")
         if not path:
             return {"error": "path wajib diisi"}
+        if not isinstance(content, str):
+            return {"error": "content harus string"}
         try:
             safe = resolve_in_current_workspace(path, CONFIG.workspace_root)
         except WorkspaceViolation as e:
@@ -194,6 +210,8 @@ class FileWriteTool(Tool):
             return {"error": f"Akses ditolak: {path}"}
         except IsADirectoryError:
             return {"error": f"'{path}' adalah direktori."}
+        except OSError as e:
+            return {"error": f"Gagal menulis {path}: {e}"}
 
     def schema(self) -> dict:
         return {
@@ -241,13 +259,15 @@ class FileEditTool(Tool):
             return {"error": str(e)}
 
         try:
+            if safe.stat().st_size > 10 * 1024 * 1024:
+                return {"error": "File terlalu besar untuk file_edit (maks 10 MiB)"}
             async with aiofiles.open(safe) as f:
                 content = await f.read()
         except FileNotFoundError:
             return {"error": f"File tidak ditemukan: {path}"}
         except IsADirectoryError:
             return {"error": f"'{path}' adalah direktori, bukan file."}
-        except (PermissionError, UnicodeDecodeError) as e:
+        except (PermissionError, UnicodeDecodeError, OSError) as e:
             return {"error": f"Gagal membaca {path}: {e}"}
 
         count = content.count(old)
@@ -265,8 +285,8 @@ class FileEditTool(Tool):
         try:
             async with aiofiles.open(safe, "w") as f:
                 await f.write(updated)
-        except PermissionError:
-            return {"error": f"Akses ditolak: {path}"}
+        except (PermissionError, OSError) as e:
+            return {"error": f"Gagal menulis {path}: {e}"}
         return {"ok": True, "path": str(safe), "replacements": count if replace_all else 1}
 
     def schema(self) -> dict:
@@ -305,7 +325,7 @@ class FileAppendTool(Tool):
         content = input_data.get("content", "")
         if not path:
             return {"error": "path wajib diisi"}
-        if not content:
+        if not isinstance(content, str) or not content:
             return {"error": "content wajib diisi"}
         try:
             safe = resolve_in_current_workspace(path, CONFIG.workspace_root)
@@ -320,6 +340,8 @@ class FileAppendTool(Tool):
             return {"error": f"Akses ditolak: {path}"}
         except IsADirectoryError:
             return {"error": f"'{path}' adalah direktori."}
+        except OSError as e:
+            return {"error": f"Gagal menambah ke {path}: {e}"}
 
     def schema(self) -> dict:
         return {
@@ -361,13 +383,15 @@ class ApplyPatchTool(Tool):
         except WorkspaceViolation as e:
             return {"error": str(e)}
         try:
+            if safe.stat().st_size > 10 * 1024 * 1024:
+                return {"error": "File terlalu besar untuk apply_patch (maks 10 MiB)"}
             async with aiofiles.open(safe) as f:
                 content = await f.read()
         except FileNotFoundError:
             return {"error": f"File tidak ditemukan: {path}"}
         except IsADirectoryError:
             return {"error": f"'{path}' adalah direktori, bukan file."}
-        except (PermissionError, UnicodeDecodeError) as e:
+        except (PermissionError, UnicodeDecodeError, OSError) as e:
             return {"error": f"Gagal membaca {path}: {e}"}
 
         # Validasi SEMUA edit dulu (atomik) sebelum menulis apa pun.
@@ -393,8 +417,8 @@ class ApplyPatchTool(Tool):
         try:
             async with aiofiles.open(safe, "w") as f:
                 await f.write(working)
-        except PermissionError:
-            return {"error": f"Akses ditolak: {path}"}
+        except (PermissionError, OSError) as e:
+            return {"error": f"Gagal menulis {path}: {e}"}
         return {"ok": True, "path": str(safe), "edits_applied": len(edits)}
 
     def schema(self) -> dict:
@@ -441,15 +465,29 @@ class FileDeleteTool(Tool):
             return {"error": "path wajib diisi"}
         try:
             root = resolve_in_current_workspace(".", CONFIG.workspace_root)
+            raw_p = Path(path)
+            raw_candidate = raw_p if raw_p.is_absolute() else (root / raw_p)
+            parent_resolved = raw_candidate.parent.resolve()
+            if parent_resolved != root and root not in parent_resolved.parents:
+                raise WorkspaceViolation(f"Path '{path}' di luar workspace.")
+            if is_sensitive_path(parent_resolved):
+                raise WorkspaceViolation(f"Akses ke '{path}' ditolak: path sensitif.")
+            if raw_candidate.is_symlink():
+                raw_candidate.unlink()
+                return {"ok": True, "deleted": str(raw_candidate)}
             safe = resolve_in_current_workspace(path, CONFIG.workspace_root)
         except WorkspaceViolation as e:
             return {"error": str(e)}
+        except (ValueError, OSError, RuntimeError) as e:
+            return {"error": f"Gagal memvalidasi {path}: {e}"}
         if safe == root:
             return {"error": "Menghapus root workspace ditolak"}
-        if not safe.exists() and not safe.is_symlink():
+        if contains_app_data(safe):
+            return {"error": f"Akses ke '{path}' ditolak: direktori memuat data internal aplikasi."}
+        if not safe.exists():
             return {"error": f"Path tidak ditemukan: {path}"}
         try:
-            if safe.is_dir() and not safe.is_symlink():
+            if safe.is_dir():
                 if any(safe.iterdir()):
                     return {
                         "error": (
@@ -496,13 +534,29 @@ class FileMoveTool(Tool):
             return {"error": "source dan destination wajib diisi"}
         try:
             root = resolve_in_current_workspace(".", CONFIG.workspace_root)
-            src = resolve_in_current_workspace(source, CONFIG.workspace_root)
+            raw_src_p = Path(source)
+            raw_src = raw_src_p if raw_src_p.is_absolute() else (root / raw_src_p)
+            src_parent = raw_src.parent.resolve()
+            if src_parent != root and root not in src_parent.parents:
+                raise WorkspaceViolation(f"Path '{source}' di luar workspace.")
+            src_is_link = raw_src.is_symlink()
+            src = (
+                raw_src
+                if src_is_link
+                else resolve_in_current_workspace(source, CONFIG.workspace_root)
+            )
             dst = resolve_in_current_workspace(destination, CONFIG.workspace_root)
         except WorkspaceViolation as e:
             return {"error": str(e)}
+        except (ValueError, OSError, RuntimeError) as e:
+            return {"error": f"Gagal memvalidasi path: {e}"}
         if src == root:
             return {"error": "Memindahkan root workspace ditolak"}
-        if not src.exists():
+        if not src_is_link and contains_app_data(src):
+            return {
+                "error": f"Akses ke '{source}' ditolak: direktori memuat data internal aplikasi."
+            }
+        if not src_is_link and not src.exists():
             return {"error": f"Source tidak ditemukan: {source}"}
         if dst.exists() and not overwrite:
             return {
@@ -516,7 +570,7 @@ class FileMoveTool(Tool):
             return {"ok": True, "source": str(src), "path": str(dst)}
         except PermissionError:
             return {"error": "Akses ditolak saat memindahkan file"}
-        except OSError as e:
+        except (shutil.Error, OSError) as e:
             return {"error": f"Gagal memindahkan: {e}"}
 
     def schema(self) -> dict:

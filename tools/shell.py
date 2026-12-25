@@ -4,6 +4,7 @@ from pathlib import Path
 from infra.config import CONFIG
 from infra.workspace import (
     WorkspaceViolation,
+    _within,
     effective_workspace_root,
     is_sensitive_path,
     resolve_in_current_workspace,
@@ -80,11 +81,12 @@ class ShellRunTool(Tool):
         }
 
 
-def _list_dir_sync(p: Path) -> dict:
+def _list_dir_sync(p: Path, root: Path) -> dict:
     entries = []
     for child in sorted(p.iterdir()):
         try:
-            if is_sensitive_path(child.resolve()):
+            resolved = child.resolve()
+            if not _within(resolved, root) or is_sensitive_path(resolved):
                 continue
         except (OSError, RuntimeError):
             continue
@@ -101,6 +103,7 @@ class ListDirTool(Tool):
     async def execute(self, input_data: dict, vault, db=None) -> dict:
         path = (input_data.get("path") or ".").strip()
         try:
+            root = resolve_in_current_workspace(".", CONFIG.workspace_root)
             p = resolve_in_current_workspace(path, CONFIG.workspace_root)
         except WorkspaceViolation as e:
             return {"error": str(e)}
@@ -111,7 +114,7 @@ class ListDirTool(Tool):
             return {"error": f"Bukan direktori: {path}"}
 
         try:
-            return await asyncio.to_thread(_list_dir_sync, p)
+            return await asyncio.to_thread(_list_dir_sync, p, root)
         except PermissionError:
             return {"error": f"Akses ditolak: {path}"}
         except OSError as e:
@@ -139,7 +142,7 @@ class ListDirTool(Tool):
         }
 
 
-def _dir_tree_sync(base: Path, max_depth: int, max_entries: int) -> dict:
+def _dir_tree_sync(base: Path, root: Path, max_depth: int, max_entries: int) -> dict:
     lines: list[str] = [f"{base.name or '.'}/"]
     count = 0
     truncated = False
@@ -157,7 +160,8 @@ def _dir_tree_sync(base: Path, max_depth: int, max_entries: int) -> dict:
             if child.name in _TREE_SKIP_DIRS:
                 continue
             try:
-                if is_sensitive_path(child.resolve()):
+                resolved = child.resolve()
+                if not _within(resolved, root) or is_sensitive_path(resolved):
                     continue
             except (OSError, RuntimeError):
                 continue
@@ -171,7 +175,7 @@ def _dir_tree_sync(base: Path, max_depth: int, max_entries: int) -> dict:
             is_dir = child.is_dir()
             lines.append(f"{prefix}{branch}{child.name}{'/' if is_dir else ''}")
             count += 1
-            if is_dir and depth < max_depth:
+            if is_dir and not child.is_symlink() and depth < max_depth:
                 ext = "    " if is_last else "│   "
                 _walk(child, depth + 1, prefix + ext)
 
@@ -193,6 +197,7 @@ class DirTreeTool(Tool):
     async def execute(self, input_data: dict, vault, db=None) -> dict:
         path = (input_data.get("path") or ".").strip()
         try:
+            root = resolve_in_current_workspace(".", CONFIG.workspace_root)
             base = resolve_in_current_workspace(path, CONFIG.workspace_root)
         except WorkspaceViolation as e:
             return {"error": str(e)}
@@ -208,7 +213,7 @@ class DirTreeTool(Tool):
             max_entries = max(1, min(300, int(input_data.get("max_entries") or 150)))
         except (ValueError, TypeError):
             max_entries = 150
-        return await asyncio.to_thread(_dir_tree_sync, base, max_depth, max_entries)
+        return await asyncio.to_thread(_dir_tree_sync, base, root, max_depth, max_entries)
 
     def schema(self) -> dict:
         return {

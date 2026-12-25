@@ -58,6 +58,8 @@ class TaskGraphExecutor:
         workdir_roots: tuple[str, ...] | None = None,
         access_role: str | None = None,
         tenant_id: str | None = None,
+        subagent_depth: int = 0,
+        parent_allowed_tools: frozenset[str] | None = None,
     ):
         self.db = db
         self.config = config
@@ -67,6 +69,8 @@ class TaskGraphExecutor:
         self._workdir_roots = workdir_roots
         self._access_role = access_role
         self._tenant_id = tenant_id
+        self._subagent_depth = subagent_depth
+        self._parent_allowed_tools = parent_allowed_tools
 
     async def run(
         self,
@@ -290,6 +294,8 @@ class TaskGraphExecutor:
                     workdir_roots=self._workdir_roots,
                     access_role=self._access_role,
                     tenant_id=current_tenant_id(self._tenant_id),
+                    subagent_depth=max(1, self._subagent_depth),
+                    allowed_tools_override=self._parent_allowed_tools,
                 )
                 agent = self.agent_factory(child_cfg)
                 async with asyncio.timeout(self.config.task_graph_node_timeout_sec):

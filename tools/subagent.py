@@ -131,12 +131,22 @@ class SpawnSubagentTool(Tool):
         workdir_roots = input_data.get("_workdir_roots")
 
         from core.agent_loop import AgentConfig
+        from roles.registry import load_soul
+
+        parent_allowed: frozenset[str] | None = None
+        if parent_role and parent_role != "security":
+            try:
+                raw_allowed = (load_soul(parent_role).get("tools") or {}).get("allowed") or ()
+                if raw_allowed:
+                    parent_allowed = frozenset(str(t) for t in raw_allowed)
+            except (OSError, ValueError):
+                parent_allowed = None
 
         async def _run_one(spec: dict) -> dict:
             sub_id = uuid.uuid4().hex[:8]
             child_session = f"{session_id}:sub:{sub_id}"
             effective_read_only = bool(spec["read_only"] or parent_role == "security")
-            allowed_override = READ_ONLY_SUBAGENT_TOOLS if effective_read_only else None
+            allowed_override = READ_ONLY_SUBAGENT_TOOLS if effective_read_only else parent_allowed
             cfg = AgentConfig(
                 role=spec["role"],
                 session_id=child_session,

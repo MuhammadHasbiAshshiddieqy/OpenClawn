@@ -52,12 +52,29 @@ _SAFE_FUNCS = {
 _SAFE_CONSTS = {"pi": math.pi, "e": math.e}
 
 
+_MAX_INT_BITS = 4096
+_MAX_DIFF_BYTES = 2 * 1024 * 1024
+
+
+def _check_bounds(val):
+    if isinstance(val, int) and not isinstance(val, bool) and val.bit_length() > _MAX_INT_BITS:
+        raise ValueError("Hasil integer terlalu besar")
+    return val
+
+
 def _safe_pow(base, exp):
+    if not isinstance(exp, (int, float)) or isinstance(exp, bool):
+        raise ValueError("Eksponen harus numerik")
     if abs(exp) > _MAX_EXP:
         raise ValueError(f"Pangkat terlalu besar (maks |exp|={_MAX_EXP})")
-    if abs(base) > 1e6 and abs(exp) > 20:
-        raise ValueError("Operasi pangkat berisiko overflow")
-    return base**exp
+    if abs(base) > 1 and exp > 0:
+        try:
+            est_bits = exp * math.log2(float(abs(base)))
+        except (OverflowError, ValueError) as exc:
+            raise ValueError("Operasi pangkat berisiko overflow") from exc
+        if est_bits > _MAX_INT_BITS:
+            raise ValueError("Operasi pangkat berisiko overflow")
+    return _check_bounds(base**exp)
 
 
 def _eval_node(node: ast.AST):
@@ -73,7 +90,7 @@ def _eval_node(node: ast.AST):
         val = _eval_node(node.operand)
         if not isinstance(val, (int, float)):
             raise ValueError("Operand unary harus numerik")
-        return _UNARY_OPS[type(node.op)](val)
+        return _check_bounds(_UNARY_OPS[type(node.op)](val))
     if isinstance(node, ast.BinOp):
         left = _eval_node(node.left)
         right = _eval_node(node.right)
@@ -84,7 +101,7 @@ def _eval_node(node: ast.AST):
         op = _BIN_OPS.get(type(node.op))
         if op is None:
             raise ValueError(f"Operator tidak diizinkan: {type(node.op).__name__}")
-        return op(left, right)
+        return _check_bounds(op(left, right))
     if isinstance(node, ast.Call):
         if not isinstance(node.func, ast.Name) or node.func.id not in _SAFE_FUNCS:
             raise ValueError("Fungsi tidak diizinkan")
@@ -93,7 +110,7 @@ def _eval_node(node: ast.AST):
         args = [_eval_node(a) for a in node.args]
         if node.func.id == "pow" and len(args) == 2:
             return _safe_pow(args[0], args[1])
-        return _SAFE_FUNCS[node.func.id](*args)
+        return _check_bounds(_SAFE_FUNCS[node.func.id](*args))
     raise ValueError(f"Ekspresi tidak diizinkan: {type(node).__name__}")
 
 
@@ -170,6 +187,10 @@ class DiffTextTool(Tool):
             if sa.is_dir() or sb.is_dir():
                 return {"error": "diff_text hanya mendukung file, bukan direktori"}
             try:
+                if sa.stat().st_size > _MAX_DIFF_BYTES or sb.stat().st_size > _MAX_DIFF_BYTES:
+                    return {
+                        "error": f"File terlalu besar untuk diff_text (maks {_MAX_DIFF_BYTES} byte)"
+                    }
                 a_lines = await asyncio.to_thread(
                     lambda: sa.read_text(encoding="utf-8", errors="replace").splitlines(True)
                 )
@@ -180,14 +201,24 @@ class DiffTextTool(Tool):
                 return {"error": f"Gagal membaca file: {e}"}
             label_a, label_b = path_a, path_b
         elif text_a is not None and text_b is not None:
-            a_lines = str(text_a).splitlines(True)
-            b_lines = str(text_b).splitlines(True)
+            ta, tb = str(text_a), str(text_b)
+            if (
+                len(ta.encode("utf-8", "ignore")) > _MAX_DIFF_BYTES
+                or len(tb.encode("utf-8", "ignore")) > _MAX_DIFF_BYTES
+            ):
+                return {
+                    "error": f"Teks terlalu besar untuk diff_text (maks {_MAX_DIFF_BYTES} byte)"
+                }
+            a_lines = ta.splitlines(True)
+            b_lines = tb.splitlines(True)
             label_a, label_b = "a", "b"
         else:
             return {"error": "Isi pasangan (path_a, path_b) atau (text_a, text_b)"}
 
-        diff_text = "".join(
-            difflib.unified_diff(a_lines, b_lines, fromfile=label_a, tofile=label_b, n=ctx)
+        diff_text = await asyncio.to_thread(
+            lambda: "".join(
+                difflib.unified_diff(a_lines, b_lines, fromfile=label_a, tofile=label_b, n=ctx)
+            )
         )
         cap = CONFIG.tool_max_output
         truncated = len(diff_text) > cap
@@ -249,7 +280,12 @@ class DatetimeNowTool(Tool):
         except (ValueError, TypeError):
             return {"error": "add_days dan add_hours harus berupa angka"}
 
-        target = now + timedelta(days=add_days, hours=add_hours)
+        if not (math.isfinite(add_days) and math.isfinite(add_hours)):
+            return {"error": "add_days dan add_hours harus angka hingga (finite)"}
+        try:
+            target = now + timedelta(days=add_days, hours=add_hours)
+        except (OverflowError, ValueError):
+            return {"error": "Offset tanggal di luar rentang yang valid"}
         out: dict = {
             "timezone": tz_name,
             "iso": target.isoformat(),

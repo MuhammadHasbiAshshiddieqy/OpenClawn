@@ -53,6 +53,9 @@ class SandboxPersistEnableTool(Tool):
         # jangan buat container kedua untuk sesi yang sama.
         existing = await store.get(session_id)
         if existing is not None:
+            from infra.sandbox_lifecycle import CURRENT_PERSISTENT_SANDBOX
+
+            CURRENT_PERSISTENT_SANDBOX.set(existing["container_id"])
             return {
                 "ok": True,
                 "already_enabled": True,
@@ -77,7 +80,15 @@ class SandboxPersistEnableTool(Tool):
         if not result["ok"]:
             return {"error": f"Gagal membuat sandbox persisten: {result['error']}"}
 
-        await store.create(session_id, result["container_id"], result["volume_name"])
+        try:
+            await store.create(session_id, result["container_id"], result["volume_name"])
+        except Exception as exc:  # noqa: BLE001 — avoid leaking orphan container/volume
+            await self.sandbox.destroy_persistent(result["container_id"], result["volume_name"])
+            return {"error": f"Gagal menyimpan state sandbox persisten: {exc}"}
+
+        from infra.sandbox_lifecycle import CURRENT_PERSISTENT_SANDBOX
+
+        CURRENT_PERSISTENT_SANDBOX.set(result["container_id"])
         return {"ok": True, "already_enabled": False, "container_id": result["container_id"]}
 
     def schema(self) -> dict:

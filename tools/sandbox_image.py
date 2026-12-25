@@ -10,13 +10,14 @@ folder kerja adaptif) — model TIDAK perlu memanggil tool lain untuk
 "memilih" image.
 """
 
+import asyncio
 import re
 
 from infra.config import CONFIG
-from infra.sandbox_image import SessionSandboxImageStore
+from infra.sandbox_image import CURRENT_SANDBOX_IMAGE, SessionSandboxImageStore
 from infra.workspace import WorkspaceViolation, resolve_in_current_workspace
 from tools.base import Tool
-from tools.sandbox import DockerSandbox, SandboxUnavailable
+from tools.sandbox import SANDBOX_BUILD_TIMEOUT_SEC, DockerSandbox, SandboxUnavailable
 
 MAX_REQUIREMENTS_BYTES = 20_000
 MAX_REQUIREMENTS_LINES = 200
@@ -40,7 +41,7 @@ def _requirement_line_ok(line: str) -> bool:
     body = line.split(" #", 1)[0].strip()
     body = _HASH_OPT.sub("", " " + body).strip()
     spec, _, marker = body.partition(";")
-    if "://" in marker or "@" in marker:
+    if "://" in marker or "@" in marker or re.search(r"(?:^|\s)--?[A-Za-z]", marker):
         return False
     return bool(_REQ_NAME_SPEC.match(spec.strip()))
 
@@ -88,6 +89,7 @@ class BuildSandboxImageTool(Tool):
 
     name = "build_sandbox_image"
     requires_approval = True
+    timeout_sec = SANDBOX_BUILD_TIMEOUT_SEC
 
     def __init__(self):
         self.sandbox = DockerSandbox()
@@ -100,11 +102,16 @@ class BuildSandboxImageTool(Tool):
         except WorkspaceViolation as e:
             return {"error": str(e)}
         try:
-            content = safe.read_text()
+            st = safe.stat()
+            if st.st_size > MAX_REQUIREMENTS_BYTES:
+                return {"error": f"requirements.txt melebihi {MAX_REQUIREMENTS_BYTES} byte"}
+            content = await asyncio.to_thread(safe.read_text, encoding="utf-8")
         except FileNotFoundError:
             return {"error": f"'{path}' tidak ditemukan di workspace"}
         except IsADirectoryError:
             return {"error": f"'{path}' adalah direktori, bukan file"}
+        except (PermissionError, UnicodeDecodeError, OSError) as e:
+            return {"error": f"Gagal membaca '{path}': {e}"}
 
         validation_err = _validate_requirements(content)
         if validation_err:
@@ -115,8 +122,10 @@ class BuildSandboxImageTool(Tool):
         except SandboxUnavailable as e:
             return {"error": f"{e}. build_sandbox_image butuh Docker."}
 
-        if result["ok"] and db is not None and session_id:
-            await SessionSandboxImageStore(db).set(session_id, result["image"])
+        if result["ok"]:
+            CURRENT_SANDBOX_IMAGE.set(result["image"])
+            if db is not None and session_id:
+                await SessionSandboxImageStore(db).set(session_id, result["image"])
 
         return result
 

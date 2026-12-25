@@ -2,13 +2,15 @@ import asyncio
 import hashlib
 import os
 import tempfile
+import uuid
 from pathlib import Path
 
+import infra.config as _config_mod
 from infra.config import CONFIG
 from infra.logging import log
 from infra.sandbox_image import effective_sandbox_image
 from infra.sandbox_lifecycle import effective_persistent_container
-from infra.workspace import is_sensitive_name
+from infra.workspace import _app_data_files, _within, is_sensitive_name
 
 # Spesifikasi sandbox code_run (keamanan WAJIB):
 # - Tidak ada akses network (--network none)
@@ -48,18 +50,49 @@ _MASK_MAX_DIRS = 5000
 _MASK_MAX_ENTRIES = 100
 
 
-def _sensitive_masks(root: str) -> list[str]:
-    """Argumen docker yang menutupi file/folder credential di dalam workspace
-    (`/dev/null` untuk file, tmpfs kosong untuk folder) sebelum di-mount ke
-    /work. Tanpa ini `shell_run "cat .env"` (tanpa approval) membaca credential
-    walau semua tool file sudah menolaknya.
+_MAX_STDOUT_BYTES = 65_536
+_MAX_STDERR_BYTES = 32_768
 
-    Residual risk jujur (§17): scan dibatasi `_MASK_MAX_DIRS` — workspace yang
-    sangat besar bisa menyisakan file sensitif bersarang dalam yang tak
-    ter-mask (di-log). Pertahanan utama tetap: jangan taruh credential di
-    workspace; container tetap `--network none` jadi tak bisa kirim keluar
-    sendiri."""
+
+def _validate_mask_target(target: str) -> None:
+    if ":" in target or "," in target or "\n" in target or "\x00" in target:
+        raise ValueError(f"Sensitive path cannot be safely masked in Docker mount: {target!r}")
+
+
+def _sensitive_masks(root: str) -> list[str]:
+    """Argumen docker yang menutupi file/folder credential dan DB internal di dalam
+    workspace (`/dev/null` untuk file, tmpfs kosong untuk folder) sebelum di-mount ke /work."""
     masks: list[str] = []
+    seen_targets: set[str] = set()
+    root_path = Path(root).resolve()
+
+    def _mask_file(rel: str) -> None:
+        target = "/work/" + os.path.normpath(rel)
+        if target in seen_targets:
+            return
+        _validate_mask_target(target)
+        seen_targets.add(target)
+        masks.extend(["-v", f"/dev/null:{target}:ro"])
+
+    def _mask_dir(rel: str) -> None:
+        target = "/work/" + os.path.normpath(rel)
+        if target in seen_targets:
+            return
+        _validate_mask_target(target)
+        seen_targets.add(target)
+        masks.extend(["--tmpfs", f"{target}:ro,size=1k"])
+
+    # Always mask app SQLite DB / WAL / SHM / journal / audit anchor if inside workspace root.
+    for protected in sorted(_app_data_files(_config_mod.CONFIG)):
+        if protected.exists() and _within(protected, root_path) and protected != root_path:
+            _mask_file(os.path.relpath(protected, root_path))
+
+    # Explicitly probe sensitive files inside skipped .git / top-level dirs.
+    for rel_probe in (".git/config", ".git-credentials", ".npmrc", ".pypirc"):
+        cand = root_path / rel_probe
+        if cand.is_file():
+            _mask_file(rel_probe)
+
     visited = 0
     for dirpath, dirnames, filenames in os.walk(root):
         visited += 1
@@ -72,16 +105,86 @@ def _sensitive_masks(root: str) -> list[str]:
             if d in _MASK_SKIP_DIRS:
                 continue
             if is_sensitive_name(d):
-                target = "/work/" + os.path.normpath(os.path.join(rel_dir, d))
-                masks += ["--tmpfs", f"{target}:ro,size=1k"]
+                _mask_dir(os.path.join(rel_dir, d))
                 continue  # jangan turun ke dalam folder yang sudah ditutup
             keep.append(d)
         dirnames[:] = keep
         for f in filenames:
             if is_sensitive_name(f):
-                target = "/work/" + os.path.normpath(os.path.join(rel_dir, f))
-                masks += ["-v", f"/dev/null:{target}:ro"]
+                _mask_file(os.path.join(rel_dir, f))
     return masks
+
+
+async def _remove_container_quietly(name: str | None) -> None:
+    if not name:
+        return
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            "docker",
+            "rm",
+            "-f",
+            name,
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.DEVNULL,
+        )
+        try:
+            await asyncio.wait_for(proc.wait(), timeout=5.0)
+        except BaseException:  # noqa: BLE001 — cleanup best-effort
+            await _kill_quietly(proc)
+    except Exception:  # noqa: BLE001 — cleanup best-effort
+        pass
+
+
+async def _read_stream_capped(stream, max_bytes: int) -> bytes:
+    buf = bytearray()
+    while True:
+        chunk = await stream.read(8192)
+        if not chunk:
+            break
+        remaining = max_bytes - len(buf)
+        if remaining > 0:
+            buf.extend(chunk[:remaining])
+    return bytes(buf)
+
+
+async def _communicate_capped(
+    proc,
+    timeout: float,
+    *,
+    max_stdout: int = _MAX_STDOUT_BYTES,
+    max_stderr: int = _MAX_STDERR_BYTES,
+    container_name: str | None = None,
+) -> tuple[bytes, bytes]:
+    stdout_stream = getattr(proc, "stdout", None)
+    stderr_stream = getattr(proc, "stderr", None)
+    has_stream_readers = isinstance(stdout_stream, asyncio.StreamReader) and isinstance(
+        stderr_stream, asyncio.StreamReader
+    )
+
+    try:
+        if has_stream_readers:
+
+            async def _collect():
+                out, err = await asyncio.gather(
+                    _read_stream_capped(stdout_stream, max_stdout),
+                    _read_stream_capped(stderr_stream, max_stderr),
+                )
+                await proc.wait()
+                return out, err
+
+            return await asyncio.wait_for(_collect(), timeout=timeout)
+        return await asyncio.wait_for(proc.communicate(), timeout=timeout)
+    except asyncio.TimeoutError:
+        await _kill_quietly(proc)
+        await _remove_container_quietly(container_name)
+        raise
+    except BaseException:
+        await _kill_quietly(proc)
+        try:
+            await asyncio.shield(_remove_container_quietly(container_name))
+        except Exception:  # noqa: BLE001
+            pass
+        raise
 
 
 async def _kill_quietly(proc) -> None:
@@ -188,8 +291,11 @@ class DockerSandbox:
             os.chmod(workdir, 0o755)
             os.chmod(script_path, 0o644)
 
-            cmd = self._base_docker_args(f"{workdir}:/work:ro", "64m") + [
+            cname = f"openclawn-ephem-{uuid.uuid4().hex[:12]}"
+            cmd = self._base_docker_args(f"{workdir}:/work:ro", "64m", ["--name", cname]) + [
                 "timeout",
+                "-k",
+                "5",
                 str(SANDBOX_TIMEOUT_SEC),
                 "python",
                 "/work/script.py",
@@ -201,15 +307,9 @@ class DockerSandbox:
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.PIPE,
                 )
-                try:
-                    stdout, stderr = await asyncio.wait_for(
-                        proc.communicate(), timeout=SANDBOX_TIMEOUT_SEC + 5
-                    )
-                except asyncio.TimeoutError:
-                    await _kill_quietly(proc)
-                    raise
-                # errors="replace": output non-UTF8 (mis. sys.stdout.buffer.write(b"\xff"))
-                # sebelumnya me-raise UnicodeDecodeError di sini (audit 2026-09-25).
+                stdout, stderr = await _communicate_capped(
+                    proc, SANDBOX_TIMEOUT_SEC + 8, container_name=cname
+                )
                 return {
                     "stdout": stdout.decode(errors="replace")[:4000],
                     "stderr": stderr.decode(errors="replace")[:2000],
@@ -229,12 +329,15 @@ class DockerSandbox:
         tidak bisa keluar ke network, tidak bisa baca file di luar workspace yang dimount.
         """
         root = str(Path(workspace_root).resolve())
-        # Audit 2026-09-25 (#3): tutupi credential di workspace sebelum mount.
-        # Scan filesystem di thread agar tak memblokir event loop.
-        masks = await asyncio.to_thread(_sensitive_masks, root)
-        # workspace read-only — tidak bisa dimodifikasi; flag keamanan dari satu sumber.
-        cmd = self._base_docker_args(f"{root}:/work:ro", "16m", masks) + [
+        try:
+            masks = await asyncio.to_thread(_sensitive_masks, root)
+        except ValueError as e:
+            return {"error": str(e), "exit_code": -1}
+        cname = f"openclawn-ephem-{uuid.uuid4().hex[:12]}"
+        cmd = self._base_docker_args(f"{root}:/work:ro", "16m", ["--name", cname] + masks) + [
             "timeout",
+            "-k",
+            "5",
             str(SANDBOX_TIMEOUT_SEC),
             "sh",
             "-c",
@@ -246,13 +349,9 @@ class DockerSandbox:
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )
-            try:
-                stdout, stderr = await asyncio.wait_for(
-                    proc.communicate(), timeout=SANDBOX_TIMEOUT_SEC + 5
-                )
-            except asyncio.TimeoutError:
-                await _kill_quietly(proc)
-                raise
+            stdout, stderr = await _communicate_capped(
+                proc, SANDBOX_TIMEOUT_SEC + 8, container_name=cname
+            )
             return {
                 "stdout": stdout.decode(errors="replace")[:4000],
                 "stderr": stderr.decode(errors="replace")[:2000],
@@ -303,7 +402,19 @@ class DockerSandbox:
                 stdout=asyncio.subprocess.DEVNULL,
                 stderr=asyncio.subprocess.DEVNULL,
             )
-            await inspect.wait()
+            try:
+                await asyncio.wait_for(inspect.wait(), timeout=15.0)
+            except BaseException:
+                await _kill_quietly(inspect)
+                raise
+        except asyncio.TimeoutError:
+            return {
+                "ok": False,
+                "image": None,
+                "cached": False,
+                "error": "docker image inspect melebihi timeout 15s",
+                "log_tail": "",
+            }
         except FileNotFoundError as e:
             raise SandboxUnavailable("Docker tidak tersedia di environment ini") from e
         if inspect.returncode == 0:
@@ -335,12 +446,7 @@ class DockerSandbox:
                     proc.communicate(), timeout=SANDBOX_BUILD_TIMEOUT_SEC
                 )
             except asyncio.TimeoutError:
-                # Tak ada wrapper `timeout` command portabel di level ini (build
-                # jalan di HOST, bukan di dalam container seperti run_python/
-                # run_shell) — bunuh proses eksplisit, jangan biarkan build
-                # menggantung tak terbatas di background.
-                proc.kill()
-                await proc.wait()
+                await _kill_quietly(proc)
                 return {
                     "ok": False,
                     "image": None,
@@ -348,6 +454,9 @@ class DockerSandbox:
                     "error": f"Build melebihi timeout {SANDBOX_BUILD_TIMEOUT_SEC}s",
                     "log_tail": "",
                 }
+            except BaseException:
+                await _kill_quietly(proc)
+                raise
             if proc.returncode != 0:
                 return {
                     "ok": False,
@@ -418,7 +527,13 @@ class DockerSandbox:
             proc = await asyncio.create_subprocess_exec(
                 *args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
             )
-            _, stderr = await proc.communicate()
+            try:
+                _, stderr = await asyncio.wait_for(proc.communicate(), timeout=30.0)
+            except BaseException:
+                await _kill_quietly(proc)
+                raise
+        except asyncio.TimeoutError:
+            return {"ok": False, "error": "docker create_persistent melebihi timeout 30s"}
         except FileNotFoundError as e:
             raise SandboxUnavailable("Docker tidak tersedia di environment ini") from e
 
@@ -446,7 +561,15 @@ class DockerSandbox:
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )
-            _, write_err = await write_proc.communicate(input=code.encode())
+            try:
+                _, write_err = await asyncio.wait_for(
+                    write_proc.communicate(input=code.encode()), timeout=15.0
+                )
+            except BaseException:
+                await _kill_quietly(write_proc)
+                raise
+        except asyncio.TimeoutError:
+            return {"error": "Timeout menulis kode ke sandbox persisten", "exit_code": -1}
         except FileNotFoundError as e:
             raise SandboxUnavailable("Docker tidak tersedia di environment ini") from e
         if write_proc.returncode != 0:
@@ -461,6 +584,8 @@ class DockerSandbox:
             "exec",
             container_id,
             "timeout",
+            "-k",
+            "5",
             str(SANDBOX_TIMEOUT_SEC),
             "python",
             "/work/script.py",
@@ -469,13 +594,7 @@ class DockerSandbox:
             run_proc = await asyncio.create_subprocess_exec(
                 *run_cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
             )
-            try:
-                stdout, stderr = await asyncio.wait_for(
-                    run_proc.communicate(), timeout=SANDBOX_TIMEOUT_SEC + 5
-                )
-            except asyncio.TimeoutError:
-                await _kill_quietly(run_proc)
-                raise
+            stdout, stderr = await _communicate_capped(run_proc, SANDBOX_TIMEOUT_SEC + 8)
             return {
                 "stdout": stdout.decode(errors="replace")[:4000],
                 "stderr": stderr.decode(errors="replace")[:2000],
@@ -506,7 +625,13 @@ class DockerSandbox:
             proc = await asyncio.create_subprocess_exec(
                 *cmd, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE
             )
-            _, stderr = await proc.communicate()
+            try:
+                _, stderr = await asyncio.wait_for(proc.communicate(), timeout=15.0)
+            except BaseException:
+                await _kill_quietly(proc)
+                raise
+        except asyncio.TimeoutError:
+            return {"ok": False, "error": f"timeout executing {' '.join(cmd)}"}
         except FileNotFoundError as e:
             raise SandboxUnavailable("Docker tidak tersedia di environment ini") from e
         if proc.returncode != 0:
@@ -528,7 +653,11 @@ class DockerSandbox:
                 proc = await asyncio.create_subprocess_exec(
                     *cmd, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE
                 )
-                _, stderr = await proc.communicate()
+                try:
+                    _, stderr = await asyncio.wait_for(proc.communicate(), timeout=15.0)
+                except BaseException:
+                    await _kill_quietly(proc)
+                    raise
                 if proc.returncode != 0:
                     log.warning(
                         "sandbox_persistent_destroy_step_failed",
@@ -563,7 +692,15 @@ class WasmSandbox:
         args: list[str] | None = None,
         workspace_root: str | None = None,
     ) -> dict:
-        target = Path(wasm_path).resolve()
+        if workspace_root:
+            from infra.workspace import WorkspaceViolation, resolve_in_workspace
+
+            try:
+                target = resolve_in_workspace(wasm_path, workspace_root)
+            except WorkspaceViolation as exc:
+                return {"error": str(exc), "exit_code": -1}
+        else:
+            target = Path(wasm_path).resolve()
         if not target.is_file():
             return {"error": f"Modul WASM tidak ditemukan: {wasm_path}", "exit_code": -1}
         cmd = [getattr(self._config, "wasm_runtime_bin", "wasmtime"), "run"]
@@ -579,18 +716,14 @@ class WasmSandbox:
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )
-            try:
-                stdout, stderr = await asyncio.wait_for(
-                    proc.communicate(), timeout=SANDBOX_TIMEOUT_SEC
-                )
-            except asyncio.TimeoutError:
-                await _kill_quietly(proc)
-                return {"error": "Eksekusi WASM melebihi timeout", "exit_code": -1}
+            stdout, stderr = await _communicate_capped(proc, SANDBOX_TIMEOUT_SEC)
             return {
                 "stdout": stdout.decode(errors="replace")[:4000],
                 "stderr": stderr.decode(errors="replace")[:2000],
                 "exit_code": proc.returncode,
             }
+        except asyncio.TimeoutError:
+            return {"error": "Eksekusi WASM melebihi timeout", "exit_code": -1}
         except FileNotFoundError as exc:
             raise SandboxUnavailable(
                 "Wasm runtime (wasmtime) tidak tersedia di environment ini"
@@ -615,5 +748,5 @@ def sandbox_profile_info(config=None) -> dict:
         "profile": profile,
         "runtime": runtime,
         "network_isolated": True,
-        "read_only_root": True,
+        "read_only_root": (profile != "wasm"),
     }

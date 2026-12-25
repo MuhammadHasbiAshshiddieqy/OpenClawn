@@ -45,12 +45,19 @@ def _safe_file(p: Path, root: Path) -> bool:
     return not is_sensitive_path(real)
 
 
-def _iter_files(root, rel_dir):
-    """Yield file di dalam root dengan os.walk pruning SKIP_DIRS (cepat di repo besar)."""
-    base = root / rel_dir if rel_dir else root
-    if not base.exists():
+_MAX_GREP_FILE_BYTES = 2 * 1024 * 1024
+
+
+def _iter_files(root: Path, base: Path | str):
+    """Yield file di dalam root (mendukung path tunggal maupun direktori)."""
+    target = Path(base) if isinstance(base, Path) else (root / base if base else root)
+    if not target.exists():
         return
-    for dirpath, dirnames, filenames in os.walk(base):
+    if target.is_file():
+        if _safe_file(target, root):
+            yield target
+        return
+    for dirpath, dirnames, filenames in os.walk(target):
         dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS)
         cur = Path(dirpath)
         for name in sorted(filenames):
@@ -125,10 +132,12 @@ def _glob_sync(root: Path, base: Path, pattern: str) -> dict:
         return {"error": f"Glob gagal: {e}"}
 
 
-def _grep_sync(root: Path, sub: str, compiled) -> dict:
+def _grep_sync(root: Path, base: Path | str, compiled) -> dict:
     matches: list[dict] = []
-    for p in _iter_files(root, sub):
+    for p in _iter_files(root, base):
         try:
+            if p.stat().st_size > _MAX_GREP_FILE_BYTES:
+                continue
             with open(p, encoding="utf-8", errors="strict") as f:
                 for lineno, line in enumerate(f, 1):
                     try:
@@ -182,12 +191,12 @@ class GrepTool(Tool):
             return {"error": f"Regex tidak valid: {e}"}
         try:
             root = resolve_in_current_workspace(".", CONFIG.workspace_root)
-            _ = resolve_in_current_workspace(sub, CONFIG.workspace_root) if sub else root
+            base = resolve_in_current_workspace(sub, CONFIG.workspace_root) if sub else root
         except WorkspaceViolation as e:
             return {"error": str(e)}
 
         # Audit 2026-09-25: scan sinkron di thread (lihat GlobTool).
-        return await asyncio.to_thread(_grep_sync, root, sub, compiled)
+        return await asyncio.to_thread(_grep_sync, root, base, compiled)
 
     def schema(self) -> dict:
         return {

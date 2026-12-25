@@ -65,6 +65,11 @@ class PdfReadTool(Tool):
             return {"error": f"File tidak ditemukan: {path}"}
         if safe.is_dir():
             return {"error": f"'{path}' adalah direktori, bukan file PDF."}
+        try:
+            if safe.stat().st_size > 20 * 1024 * 1024:
+                return {"error": "File PDF terlalu besar (maks 20 MiB)"}
+        except OSError as e:
+            return {"error": f"Gagal membaca metadata PDF: {e}"}
 
         # Audit 2026-09-25: parsing PDF CPU/IO-bound → di thread, bukan event loop.
         return await asyncio.to_thread(self._extract, safe, input_data.get("page"))
@@ -85,7 +90,15 @@ class PdfReadTool(Tool):
                 pages = [reader.pages[idx]]
             else:
                 pages = reader.pages
-            text = "\n".join(p.extract_text() or "" for p in pages)
+            parts: list[str] = []
+            acc = 0
+            for p in pages:
+                chunk = p.extract_text() or ""
+                parts.append(chunk)
+                acc += len(chunk) + 1
+                if acc > MAX_PDF_CHARS:
+                    break
+            text = "\n".join(parts)
         except Exception as e:
             return {"error": f"Gagal ekstrak teks: {e}"}
 
@@ -142,7 +155,10 @@ class DocWriteTool(Tool):
             return {"error": str(e)}
         if safe.is_dir():
             return {"error": f"'{path}' adalah direktori."}
-        safe.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            safe.parent.mkdir(parents=True, exist_ok=True)
+        except OSError as e:
+            return {"error": f"Gagal membuat direktori induk untuk '{path}': {e}"}
 
         writer = {
             "md": self._write_md,
@@ -306,7 +322,10 @@ class PdfWriteTool(Tool):
             return {"error": str(e)}
         if safe.is_dir():
             return {"error": f"'{path}' adalah direktori."}
-        safe.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            safe.parent.mkdir(parents=True, exist_ok=True)
+        except OSError as e:
+            return {"error": f"Gagal membuat direktori induk untuk '{path}': {e}"}
 
         try:
             await asyncio.to_thread(self._render, str(safe), content)
@@ -384,6 +403,11 @@ class DocReadTool(Tool):
             return {"error": f"File tidak ditemukan: {path}"}
         if safe.is_dir():
             return {"error": f"'{path}' adalah direktori, bukan dokumen."}
+        try:
+            if safe.stat().st_size > 20 * 1024 * 1024:
+                return {"error": "File dokumen terlalu besar (maks 20 MiB)"}
+        except OSError as e:
+            return {"error": f"Gagal membaca metadata dokumen: {e}"}
         ext = safe.suffix.lower()
         if ext not in _DOC_READ_EXTS:
             return {
@@ -403,28 +427,47 @@ class DocReadTool(Tool):
         }
 
     def _read_sync(self, safe: Path, ext: str, sheet: str | None) -> str:
+        def _append_bounded(parts: list[str], acc: int, text: str) -> int:
+            parts.append(text)
+            return acc + len(text) + 1
+
         if ext == ".docx":
             from docx import Document
 
             doc = Document(str(safe))
-            parts = [p.text for p in doc.paragraphs if p.text]
+            parts: list[str] = []
+            acc = 0
+            for p in doc.paragraphs:
+                if p.text:
+                    acc = _append_bounded(parts, acc, p.text)
+                    if acc > MAX_PDF_CHARS:
+                        return "\n".join(parts)
             for tbl in doc.tables:
                 for row in tbl.rows:
-                    parts.append(" | ".join(c.text.strip() for c in row.cells))
+                    acc = _append_bounded(parts, acc, " | ".join(c.text.strip() for c in row.cells))
+                    if acc > MAX_PDF_CHARS:
+                        return "\n".join(parts)
             return "\n".join(parts)
         if ext == ".pptx":
             from pptx import Presentation
 
             prs = Presentation(str(safe))
             parts = []
+            acc = 0
             for idx, slide in enumerate(prs.slides, 1):
-                parts.append(f"--- Slide {idx} ---")
+                acc = _append_bounded(parts, acc, f"--- Slide {idx} ---")
                 for shape in slide.shapes:
                     if shape.has_text_frame and shape.text_frame.text.strip():
-                        parts.append(shape.text_frame.text.strip())
+                        acc = _append_bounded(parts, acc, shape.text_frame.text.strip())
                     if shape.has_table:
                         for row in shape.table.rows:
-                            parts.append(" | ".join(c.text.strip() for c in row.cells))
+                            acc = _append_bounded(
+                                parts, acc, " | ".join(c.text.strip() for c in row.cells)
+                            )
+                            if acc > MAX_PDF_CHARS:
+                                return "\n".join(parts)
+                    if acc > MAX_PDF_CHARS:
+                        return "\n".join(parts)
             return "\n".join(parts)
         if ext == ".xlsx":
             from openpyxl import load_workbook
@@ -433,18 +476,29 @@ class DocReadTool(Tool):
             try:
                 names = [sheet] if (sheet and sheet in wb.sheetnames) else wb.sheetnames
                 parts = []
+                acc = 0
                 for name in names:
                     ws = wb[name]
-                    parts.append(f"=== Sheet: {name} ===")
+                    acc = _append_bounded(parts, acc, f"=== Sheet: {name} ===")
                     for row in ws.iter_rows(values_only=True):
-                        parts.append(" | ".join("" if v is None else str(v) for v in row))
+                        acc = _append_bounded(
+                            parts, acc, " | ".join("" if v is None else str(v) for v in row)
+                        )
+                        if acc > MAX_PDF_CHARS:
+                            return "\n".join(parts)
                 return "\n".join(parts)
             finally:
                 wb.close()
         delim = "\t" if ext == ".tsv" else ","
+        parts = []
+        acc = 0
         with open(safe, encoding="utf-8", errors="replace", newline="") as f:
             reader = csv.reader(f, delimiter=delim)
-            return "\n".join(" | ".join(row) for row in reader)
+            for row in reader:
+                acc = _append_bounded(parts, acc, " | ".join(row))
+                if acc > MAX_PDF_CHARS:
+                    break
+        return "\n".join(parts)
 
     def schema(self) -> dict:
         return {

@@ -116,6 +116,12 @@ def is_sensitive_path(path: Path, config: AppConfig | None = None) -> bool:
     return path in _app_data_files(config or _current_config())
 
 
+def contains_app_data(path: Path, config: AppConfig | None = None) -> bool:
+    """True bila `path` sama dengan atau direktori induk dari file DB/anchor internal."""
+    protected = _app_data_files(config or _current_config())
+    return any(path == p or path in p.parents for p in protected)
+
+
 def default_workdir_roots(config: AppConfig | None = None) -> tuple[str, ...]:
     """Allowlist root folder kerja bila tak ada yang lebih spesifik.
 
@@ -154,14 +160,13 @@ def resolve_in_workspace(candidate: str, workspace_root: str) -> Path:
     if not candidate or not candidate.strip():
         raise WorkspaceViolation("path kosong")
 
-    root = Path(workspace_root).resolve()
-    raw = Path(candidate)
-    # Path relatif diukur dari workspace root, bukan cwd proses.
-    base = raw if raw.is_absolute() else (root / raw)
-
-    # resolve() meng-collapse '..' dan mengikuti symlink → escape terdeteksi di sini.
-    # strict=False: file belum tentu ada (mis. file_write membuat file baru).
-    resolved = base.resolve()
+    try:
+        root = Path(workspace_root).resolve()
+        raw = Path(candidate)
+        base = raw if raw.is_absolute() else (root / raw)
+        resolved = base.resolve()
+    except (ValueError, OSError, RuntimeError) as exc:
+        raise WorkspaceViolation(f"Path '{candidate}' tidak valid: {exc}") from exc
 
     if not _within(resolved, root):
         raise WorkspaceViolation(
@@ -213,7 +218,7 @@ def validate_workdir_candidate(
         return None, None  # kosong = tak ada override, bukan error
     try:
         p = Path(raw).expanduser().resolve(strict=True)
-    except (OSError, RuntimeError):
+    except (ValueError, OSError, RuntimeError):
         return None, f"Folder '{raw}' tidak ditemukan atau tidak bisa diakses."
     if not p.is_dir():
         return None, f"'{raw}' bukan direktori."
@@ -228,7 +233,7 @@ def validate_workdir_candidate(
     for r in roots:
         try:
             resolved_roots.append(Path(r).expanduser().resolve())
-        except (OSError, RuntimeError):
+        except (ValueError, OSError, RuntimeError):
             continue
     if not any(_within(p, root) for root in resolved_roots):
         return None, (

@@ -33,7 +33,20 @@ _FORBIDDEN = (
 # Audit 2026-09-25 (#11): tabel identitas/credential — tak pernah boleh dibaca
 # db_query, bahkan oleh admin (mcp_servers.env terenkripsi tetap credential;
 # users berisi email/subject semua akun).
-_DENIED_TABLES = ("users", "mcp_servers")
+_DENIED_TABLES = (
+    "users",
+    "mcp_servers",
+    "vault_secrets",
+    "custom_tools",
+    "webhook_triggers",
+    "notification_webhooks",
+    "revoked_agent_tokens",
+    "sqlite_master",
+    "sqlite_schema",
+    "sqlite_temp_master",
+)
+_MAX_CSV_BYTES = 10 * 1024 * 1024
+_MAX_CSV_ROWS = 50_000
 # Kutip/bracket identifier SQL dibuang sebelum pencocokan nama tabel agar
 # `"users"`, `[users]`, `` `users` `` tak lolos.
 _IDENT_QUOTES = re.compile(r"[\"`\[\]]")
@@ -59,13 +72,20 @@ class DbQueryTool(Tool):
         # approval-nya diputuskan oleh user yang meminta SENDIRI — bukan
         # penghalang. Hanya admin (operator) yang boleh. `_access_role` disuntik
         # AgentLoop dari sesi login, bukan dari argumen model.
-        if _config_mod.CONFIG.auth_active and input_data.get("_access_role") != "admin":
-            return {"error": "db_query hanya untuk admin di deployment multi-user"}
+        if _config_mod.CONFIG.auth_active:
+            if input_data.get("_access_role") != "admin":
+                return {"error": "db_query hanya untuk admin di deployment multi-user"}
+            from infra.tenant import current_tenant_id
+
+            if current_tenant_id(input_data.get("_tenant_id")) != "default":
+                return {"error": "db_query hanya tersedia untuk platform admin (tenant default)"}
 
         lowered = sql.lower()
         # Hanya izinkan SELECT atau CTE (WITH ... SELECT). Read-only mutlak.
         if not (lowered.startswith("select") or lowered.startswith("with")):
             return {"error": "Hanya query SELECT yang diizinkan (read-only)"}
+        if re.search(r"\brecursive\b", lowered):
+            return {"error": "WITH RECURSIVE tidak diizinkan di db_query"}
         # Cegah multi-statement & keyword tulis (defense in depth; execute() juga single-stmt).
         if ";" in sql:
             return {"error": "Hanya satu statement SELECT (tanpa ';')"}
@@ -79,8 +99,9 @@ class DbQueryTool(Tool):
             if re.search(rf"\b{table}\b", normalized):
                 return {"error": f"Tabel '{table}' tidak boleh dibaca db_query"}
 
+        capped_sql = f"SELECT * FROM ({sql}) AS _q LIMIT {MAX_ROWS + 1}"
         try:
-            rows = await db.fetchall(sql)
+            rows = await db.fetchall(capped_sql)
         except Exception as e:  # error SQL (sintaks/tabel) — kembalikan, jangan crash
             return {"error": f"Query gagal: {e}"}
         return {"rows": rows[:MAX_ROWS], "count": len(rows), "truncated": len(rows) > MAX_ROWS}
@@ -132,30 +153,38 @@ class MemorySearchTool(Tool):
         # Kolom teks yang dicari per tabel (sesuai schema 001_initial.sql).
         col = {"memory_l1": "value", "memory_l2": "fact", "skills": "skill_content"}[table]
         like = f"%{query}%"
+        from infra.tenant import current_tenant_id
+
+        tid = current_tenant_id(input_data.get("_tenant_id"))
+        tenant_sql = "(tenant_id=? OR (?='default' AND tenant_id IS NULL))"
         try:
             if table == "skills":
-                # Skill Marketplace (TODO.md § Prioritas 6): skill role SENDIRI
-                # (visibility apa pun) + skill role LAIN hanya bila shared/inherited
-                # — sama pola SkillDecayManager.get_active_skills, bukan lagi
-                # SELECT * tanpa filter yang menembus 'private' begitu saja.
                 rows = await db.fetchall(
                     f"SELECT * FROM {table} WHERE {col} LIKE ? "  # noqa: S608 — table dari allowlist
+                    f"AND {tenant_sql} "
                     "AND (role=? OR visibility IN ('shared','inherited')) LIMIT ?",
-                    (like, role, MAX_ROWS),
+                    (like, tid, tid, role, MAX_ROWS),
                 )
             elif table == "memory_l1":
-                # Audit 2026-09-25 (#2): checkpoint L1 kini per sesi — sesi lain
-                # (bisa milik user lain) tak boleh terbaca lewat pencarian ini.
                 rows = await db.fetchall(
                     f"SELECT * FROM memory_l1 WHERE value LIKE ? AND role=? "
+                    f"AND {tenant_sql} "
                     f"AND {L1_VISIBLE_SQL} LIMIT ?",
-                    (like, role, checkpoint_key(input_data.get("_session_id") or ""), MAX_ROWS),
+                    (
+                        like,
+                        role,
+                        tid,
+                        tid,
+                        checkpoint_key(input_data.get("_session_id") or ""),
+                        MAX_ROWS,
+                    ),
                 )
             else:
                 user_id = input_data.get("_user_id") or "default"
                 rows = await db.fetchall(
-                    f"SELECT * FROM {table} WHERE {col} LIKE ? AND role=? AND user_id=? LIMIT ?",  # noqa: S608
-                    (like, role, user_id, MAX_ROWS),
+                    f"SELECT * FROM {table} WHERE {col} LIKE ? AND role=? AND user_id=? "  # noqa: S608
+                    f"AND {tenant_sql} LIMIT ?",
+                    (like, role, user_id, tid, tid, MAX_ROWS),
                 )
         except Exception as e:
             return {"error": f"Pencarian gagal: {e}"}
@@ -283,17 +312,25 @@ def _query_csv_sync(
 ) -> dict:
     if safe.is_dir():
         return {"error": f"'{safe.name}' adalah direktori, bukan file CSV/TSV."}
-    delim = delimiter or ("\t" if safe.suffix.lower() == ".tsv" else ",")
+    if delimiter is not None and (not isinstance(delimiter, str) or len(delimiter) != 1):
+        return {"error": "delimiter harus tepat 1 karakter string"}
+    delim = delimiter if delimiter is not None else ("\t" if safe.suffix.lower() == ".tsv" else ",")
     try:
+        if safe.stat().st_size > _MAX_CSV_BYTES:
+            return {"error": f"File CSV terlalu besar (maks {_MAX_CSV_BYTES} byte)"}
         with open(safe, encoding="utf-8", errors="replace", newline="") as f:
             reader = csv.DictReader(f, delimiter=delim)
             headers = list(reader.fieldnames or [])
-            all_rows = [dict(r) for r in reader]
+            all_rows: list[dict] = []
+            for idx, r in enumerate(reader):
+                if idx >= _MAX_CSV_ROWS:
+                    break
+                all_rows.append(dict(r))
     except FileNotFoundError:
         return {"error": f"File tidak ditemukan: {safe.name}"}
     except PermissionError:
         return {"error": f"Akses ditolak: {safe.name}"}
-    except csv.Error as e:
+    except (csv.Error, TypeError, OSError) as e:
         return {"error": f"Gagal mem-parsing CSV: {e}"}
 
     if where:
