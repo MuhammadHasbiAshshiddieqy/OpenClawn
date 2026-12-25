@@ -11,6 +11,7 @@ dependency eksternal mati). Read-write ke tabel internal → tidak butuh approva
 session_id & role disuntik AgentLoop (`_session_id`, `_role`) — model tak mengarang.
 """
 
+from infra.tenant import current_tenant_id
 from tools.base import Tool
 
 VALID_SEVERITY = {"low", "medium", "high"}
@@ -35,10 +36,11 @@ class ReportBlockerTool(Tool):
         if severity not in VALID_SEVERITY:
             return {"error": f"severity '{severity}' tak valid (low/medium/high)"}
 
+        tid = current_tenant_id(input_data.get("_tenant_id"))
         await db.execute(
-            """INSERT INTO agent_blockers (session_id, role, summary, detail, severity)
-               VALUES (?,?,?,?,?)""",
-            (session_id, role, summary[:500], detail[:2000], severity),
+            """INSERT INTO agent_blockers (tenant_id, session_id, role, summary, detail, severity)
+               VALUES (?,?,?,?,?,?)""",
+            (tid, session_id, role, summary[:500], detail[:2000], severity),
         )
         return {
             "ok": True,

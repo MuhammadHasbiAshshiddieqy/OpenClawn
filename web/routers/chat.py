@@ -420,6 +420,7 @@ async def converse_stream(request: Request):
         control=control,
         pattern=pattern,
         owner_user_id=owner_user_id,
+        tenant_id=req_tenant,
     )
 
     async def generate():

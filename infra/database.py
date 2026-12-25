@@ -18,6 +18,7 @@ _ADDED_COLUMNS: dict[str, list[tuple[str, str]]] = {
     "curation_log": [
         ("status", "TEXT NOT NULL DEFAULT 'applied'"),
         ("merged_content", "TEXT"),
+        ("tenant_id", "TEXT DEFAULT 'default'"),
     ],
     "routing_events": [
         # Evidence-Based Response (TODO.md § Prioritas 2): snapshot JSON dari
@@ -93,12 +94,29 @@ _ADDED_COLUMNS: dict[str, list[tuple[str, str]]] = {
     "user_model": [
         # Per-user isolation untuk profil naratif dialectic user model (I5).
         ("user_id", "TEXT DEFAULT 'default'"),
+        ("tenant_id", "TEXT DEFAULT 'default'"),
     ],
     "conversations": [
         # Audit 2026-09-26: pemilik percakapan multi-agent — sebelumnya tak tercatat
         # sama sekali, sehingga /activity & /conversations menampilkan prompt dan
         # transkrip SEMUA user ke member mana pun. NULL = auth nonaktif / baris lama.
         ("owner_user_id", "TEXT"),
+        ("tenant_id", "TEXT DEFAULT 'default'"),
+    ],
+    "task_graphs": [
+        ("tenant_id", "TEXT DEFAULT 'default'"),
+    ],
+    "autopilots": [
+        ("tenant_id", "TEXT DEFAULT 'default'"),
+    ],
+    "agent_blockers": [
+        ("tenant_id", "TEXT DEFAULT 'default'"),
+    ],
+    "crystallization_log": [
+        ("tenant_id", "TEXT DEFAULT 'default'"),
+    ],
+    "role_handoffs": [
+        ("tenant_id", "TEXT DEFAULT 'default'"),
     ],
     "chat_sessions": [
         # Multi-Tenant (TODO.md § Prioritas 5): WIRED PENUH — ChatSessionStore
@@ -269,6 +287,35 @@ class DatabaseManager:
         await db.execute(
             "CREATE INDEX IF NOT EXISTS idx_conversations_owner_id "
             "ON conversations(owner_user_id, id DESC)"
+        )
+        await db.execute(
+            "CREATE INDEX IF NOT EXISTS idx_task_graphs_tenant_created "
+            "ON task_graphs(tenant_id, created_at DESC, id DESC)"
+        )
+        await db.execute(
+            "CREATE INDEX IF NOT EXISTS idx_conversations_tenant_id "
+            "ON conversations(tenant_id, id DESC)"
+        )
+        await db.execute(
+            "CREATE INDEX IF NOT EXISTS idx_autopilots_tenant ON autopilots(tenant_id, id DESC)"
+        )
+        await db.execute(
+            "CREATE INDEX IF NOT EXISTS idx_agent_blockers_tenant_status "
+            "ON agent_blockers(tenant_id, status, id DESC)"
+        )
+        await db.execute(
+            "CREATE INDEX IF NOT EXISTS idx_user_model_tenant_role_user "
+            "ON user_model(tenant_id, role, user_id, active, version DESC)"
+        )
+        await db.execute(
+            "CREATE INDEX IF NOT EXISTS idx_crystallization_tenant "
+            "ON crystallization_log(tenant_id, id DESC)"
+        )
+        await db.execute(
+            "CREATE INDEX IF NOT EXISTS idx_curation_tenant ON curation_log(tenant_id, id DESC)"
+        )
+        await db.execute(
+            "CREATE INDEX IF NOT EXISTS idx_role_handoffs_tenant ON role_handoffs(tenant_id, id DESC)"
         )
         await db.commit()
         # Rebuild tabel (skills, memory_l1) — DILAKUKAN SETELAH semua ALTER TABLE

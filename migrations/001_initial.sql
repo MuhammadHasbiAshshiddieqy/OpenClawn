@@ -188,6 +188,7 @@ END;
 -- ===================== ROLE HANDOFFS [#4] =====================
 CREATE TABLE IF NOT EXISTS role_handoffs (
     id INTEGER PRIMARY KEY, session_id TEXT NOT NULL,
+    tenant_id TEXT DEFAULT 'default',
     from_role TEXT NOT NULL, to_role TEXT NOT NULL,
     task_input TEXT NOT NULL, contract_name TEXT NOT NULL,
     output_json TEXT, validation_ok INTEGER DEFAULT 0,
@@ -325,6 +326,7 @@ CREATE INDEX IF NOT EXISTS idx_tool_invocations ON tool_invocations(tool_name, o
 -- (confidence/gaps/active-vs-draft + model generator vs evaluator) kasat mata di /skills.
 CREATE TABLE IF NOT EXISTS crystallization_log (
     id INTEGER PRIMARY KEY,
+    tenant_id TEXT DEFAULT 'default',
     role TEXT NOT NULL,
     skill_name TEXT NOT NULL,
     generator_model TEXT,
@@ -343,6 +345,7 @@ CREATE INDEX IF NOT EXISTS idx_crystallization_role ON crystallization_log(role,
 -- per run; transcript disimpan sebagai JSON list [[role, content], ...].
 CREATE TABLE IF NOT EXISTS conversations (
     id INTEGER PRIMARY KEY,
+    tenant_id TEXT DEFAULT 'default',
     session_id TEXT NOT NULL,
     pattern TEXT NOT NULL,                  -- pipeline | debate | orchestrator
     participants TEXT,                      -- CSV peserta (lead-first utk orchestrator)
@@ -380,6 +383,7 @@ CREATE INDEX IF NOT EXISTS idx_agent_todos_session ON agent_todos(session_id, po
 -- + core/task_executor.py (eksekusi sungguhan, ditulis/dibaca dua tabel ini).
 CREATE TABLE IF NOT EXISTS task_graphs (
     id TEXT PRIMARY KEY,                     -- uuid4 hex
+    tenant_id TEXT DEFAULT 'default',
     goal TEXT,                               -- deskripsi ringkas (opsional, untuk tampilan)
     owner_user_id TEXT,                      -- pola sama chat_sessions/approval_log — belum digerbangi endpoint apa pun di versi ini (observability/replay = fase terpisah)
     session_id TEXT NOT NULL,                -- sesi chat ASAL yang memanggil task_graph_submit
@@ -414,6 +418,7 @@ CREATE INDEX IF NOT EXISTS idx_task_nodes_task ON task_nodes(task_id);
 -- bersifat asinkron — agent melaporkan lalu lanjut/berhenti, user meninjau kapan saja.
 CREATE TABLE IF NOT EXISTS agent_blockers (
     id INTEGER PRIMARY KEY,
+    tenant_id TEXT DEFAULT 'default',
     session_id TEXT NOT NULL,
     role TEXT NOT NULL,
     summary TEXT NOT NULL,                   -- ringkas: apa yang menghambat
@@ -433,6 +438,7 @@ CREATE INDEX IF NOT EXISTS idx_agent_blockers_status ON agent_blockers(status, c
 -- loop asyncio in-process (tanpa dependency baru), interval sederhana (UTC, tanpa cron).
 CREATE TABLE IF NOT EXISTS autopilots (
     id INTEGER PRIMARY KEY,
+    tenant_id TEXT DEFAULT 'default',
     name TEXT NOT NULL,
     role TEXT NOT NULL,                      -- role yang menjalankan tugas
     prompt TEXT NOT NULL,                    -- instruksi tugas terjadwal
@@ -463,6 +469,7 @@ CREATE INDEX IF NOT EXISTS idx_autopilot_runs ON autopilot_runs(autopilot_id, id
 -- semua revertible. Setiap merge tercatat di sini → kasat mata & dapat dibatalkan.
 CREATE TABLE IF NOT EXISTS curation_log (
     id INTEGER PRIMARY KEY,
+    tenant_id TEXT DEFAULT 'default',
     role TEXT NOT NULL,
     action TEXT NOT NULL,                    -- merge | revert_merge
     status TEXT NOT NULL DEFAULT 'applied',  -- pending | applied | reverted (curation_auto=False → pending)
@@ -509,6 +516,7 @@ CREATE INDEX IF NOT EXISTS idx_skill_usage_pending ON skill_usage_pending(sessio
 -- dapat dihapus user (privasi §1). Per role agar tiap peran punya lensa sendiri.
 CREATE TABLE IF NOT EXISTS user_model (
     id INTEGER PRIMARY KEY,
+    tenant_id TEXT DEFAULT 'default',
     role TEXT NOT NULL,
     user_id TEXT DEFAULT 'default',
     version INTEGER NOT NULL DEFAULT 1,

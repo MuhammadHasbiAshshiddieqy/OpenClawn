@@ -156,6 +156,7 @@ CREATE INDEX IF NOT EXISTS idx_routing_agent_identity ON routing_events(role, ag
 -- ===================== ROLE HANDOFFS =====================
 CREATE TABLE IF NOT EXISTS role_handoffs (
     id BIGSERIAL PRIMARY KEY,
+    tenant_id TEXT DEFAULT 'default',
     session_id TEXT NOT NULL,
     from_role TEXT NOT NULL,
     to_role TEXT NOT NULL,
@@ -165,6 +166,7 @@ CREATE TABLE IF NOT EXISTS role_handoffs (
     validation_ok INTEGER DEFAULT 0,
     created_at TIMESTAMPTZ DEFAULT NOW()
 );
+CREATE INDEX IF NOT EXISTS idx_role_handoffs_tenant ON role_handoffs(tenant_id, id DESC);
 
 -- ===================== APPROVAL LOG =====================
 CREATE TABLE IF NOT EXISTS approval_log (
@@ -269,6 +271,7 @@ CREATE INDEX IF NOT EXISTS idx_tool_invocations ON tool_invocations(tool_name, o
 
 CREATE TABLE IF NOT EXISTS crystallization_log (
     id BIGSERIAL PRIMARY KEY,
+    tenant_id TEXT DEFAULT 'default',
     role TEXT NOT NULL,
     skill_name TEXT NOT NULL,
     generator_model TEXT,
@@ -280,9 +283,11 @@ CREATE TABLE IF NOT EXISTS crystallization_log (
     created_at TIMESTAMPTZ DEFAULT NOW()
 );
 CREATE INDEX IF NOT EXISTS idx_crystallization_role ON crystallization_log(role, status);
+CREATE INDEX IF NOT EXISTS idx_crystallization_tenant ON crystallization_log(tenant_id, id DESC);
 
 CREATE TABLE IF NOT EXISTS conversations (
     id BIGSERIAL PRIMARY KEY,
+    tenant_id TEXT DEFAULT 'default',
     session_id TEXT NOT NULL,
     pattern TEXT NOT NULL,
     participants TEXT,
@@ -295,6 +300,7 @@ CREATE TABLE IF NOT EXISTS conversations (
     created_at TIMESTAMPTZ DEFAULT NOW()
 );
 CREATE INDEX IF NOT EXISTS idx_conversations_session ON conversations(session_id);
+CREATE INDEX IF NOT EXISTS idx_conversations_tenant_id ON conversations(tenant_id, id DESC);
 
 CREATE TABLE IF NOT EXISTS agent_todos (
     id BIGSERIAL PRIMARY KEY,
@@ -308,6 +314,7 @@ CREATE INDEX IF NOT EXISTS idx_agent_todos_session ON agent_todos(session_id, po
 
 CREATE TABLE IF NOT EXISTS task_graphs (
     id TEXT PRIMARY KEY,
+    tenant_id TEXT DEFAULT 'default',
     goal TEXT,
     owner_user_id TEXT,
     session_id TEXT NOT NULL,
@@ -315,6 +322,7 @@ CREATE TABLE IF NOT EXISTS task_graphs (
     created_at TIMESTAMPTZ DEFAULT NOW(),
     finished_at TIMESTAMPTZ
 );
+CREATE INDEX IF NOT EXISTS idx_task_graphs_tenant_created ON task_graphs(tenant_id, created_at DESC, id DESC);
 
 CREATE TABLE IF NOT EXISTS task_nodes (
     id BIGSERIAL PRIMARY KEY,
@@ -336,6 +344,7 @@ CREATE INDEX IF NOT EXISTS idx_task_nodes_task ON task_nodes(task_id);
 
 CREATE TABLE IF NOT EXISTS agent_blockers (
     id BIGSERIAL PRIMARY KEY,
+    tenant_id TEXT DEFAULT 'default',
     session_id TEXT NOT NULL,
     role TEXT NOT NULL,
     summary TEXT NOT NULL,
@@ -346,9 +355,11 @@ CREATE TABLE IF NOT EXISTS agent_blockers (
     resolved_at TIMESTAMPTZ
 );
 CREATE INDEX IF NOT EXISTS idx_agent_blockers_status ON agent_blockers(status, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_agent_blockers_tenant_status ON agent_blockers(tenant_id, status, id DESC);
 
 CREATE TABLE IF NOT EXISTS autopilots (
     id BIGSERIAL PRIMARY KEY,
+    tenant_id TEXT DEFAULT 'default',
     name TEXT NOT NULL,
     role TEXT NOT NULL,
     prompt TEXT NOT NULL,
@@ -359,6 +370,7 @@ CREATE TABLE IF NOT EXISTS autopilots (
     created_at TIMESTAMPTZ DEFAULT NOW()
 );
 CREATE INDEX IF NOT EXISTS idx_autopilots_due ON autopilots(enabled, next_run_at);
+CREATE INDEX IF NOT EXISTS idx_autopilots_tenant ON autopilots(tenant_id, id DESC);
 
 CREATE TABLE IF NOT EXISTS autopilot_runs (
     id BIGSERIAL PRIMARY KEY,
@@ -374,6 +386,7 @@ CREATE INDEX IF NOT EXISTS idx_autopilot_runs ON autopilot_runs(autopilot_id, id
 
 CREATE TABLE IF NOT EXISTS curation_log (
     id BIGSERIAL PRIMARY KEY,
+    tenant_id TEXT DEFAULT 'default',
     role TEXT NOT NULL,
     action TEXT NOT NULL,
     status TEXT NOT NULL DEFAULT 'applied',
@@ -386,6 +399,7 @@ CREATE TABLE IF NOT EXISTS curation_log (
     created_at TIMESTAMPTZ DEFAULT NOW()
 );
 CREATE INDEX IF NOT EXISTS idx_curation_role ON curation_log(role, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_curation_tenant ON curation_log(tenant_id, id DESC);
 
 CREATE TABLE IF NOT EXISTS skill_versions (
     id BIGSERIAL PRIMARY KEY,
@@ -409,6 +423,7 @@ CREATE INDEX IF NOT EXISTS idx_skill_usage_pending ON skill_usage_pending(sessio
 
 CREATE TABLE IF NOT EXISTS user_model (
     id BIGSERIAL PRIMARY KEY,
+    tenant_id TEXT DEFAULT 'default',
     role TEXT NOT NULL,
     user_id TEXT DEFAULT 'default',
     version INTEGER NOT NULL DEFAULT 1,
@@ -418,6 +433,7 @@ CREATE TABLE IF NOT EXISTS user_model (
 );
 CREATE INDEX IF NOT EXISTS idx_user_model_role ON user_model(role, active, version DESC);
 CREATE INDEX IF NOT EXISTS idx_user_model_role_user ON user_model(role, user_id, active, version DESC);
+CREATE INDEX IF NOT EXISTS idx_user_model_tenant_role_user ON user_model(tenant_id, role, user_id, active, version DESC);
 
 CREATE TABLE IF NOT EXISTS mcp_servers (
     id BIGSERIAL PRIMARY KEY,

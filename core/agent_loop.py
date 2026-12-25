@@ -237,9 +237,11 @@ class AgentLoop:
             agent_cfg.role, db, self.decay, self.crystallizer, config
         )
         # Compounding (I1): konsolidasi skill mirip (throttled post-turn).
-        self.curator = SkillCuratorManager(agent_cfg.role, db, self.llm, config)
+        self.curator = SkillCuratorManager(agent_cfg.role, db, self.llm, config, tenant_id=tid)
         # Compounding (I5, opsional): profil user naratif (default nonaktif, per-user scoped).
-        self.user_model = UserModel(agent_cfg.role, db, self.llm, config, user_id=agent_cfg.user_id)
+        self.user_model = UserModel(
+            agent_cfg.role, db, self.llm, config, user_id=agent_cfg.user_id, tenant_id=tid
+        )
         # ApprovalGate & QuestionGate di-inject dari Web UI agar resolve() mengenai
         # Future yang sama (AgentLoop dibuat baru per request, tapi gate harus shared).
         self.approval = approval or ApprovalGate(db, config)

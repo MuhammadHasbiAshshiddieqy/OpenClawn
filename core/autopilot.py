@@ -25,6 +25,7 @@ from datetime import datetime, timedelta, timezone
 from infra.config import CONFIG, AppConfig
 from infra.database import DatabaseManager
 from infra.logging import log
+from infra.tenant import current_tenant_id
 
 # Batas agar autopilot tak dibuat dengan interval ekstrem (token/biaya & spam).
 MIN_INTERVAL_SEC = 60
@@ -47,29 +48,58 @@ class AutopilotStore:
     def __init__(self, db: DatabaseManager):
         self.db = db
 
-    async def create(self, name: str, role: str, prompt: str, interval_sec: int) -> int:
+    async def create(
+        self,
+        name: str,
+        role: str,
+        prompt: str,
+        interval_sec: int,
+        tenant_id: str | None = None,
+    ) -> int:
         interval = max(MIN_INTERVAL_SEC, int(interval_sec))
         next_run = _iso(_utcnow() + timedelta(seconds=interval))
+        tid = current_tenant_id(tenant_id)
         cur = await self.db.execute(
-            """INSERT INTO autopilots (name, role, prompt, interval_sec, enabled, next_run_at)
-               VALUES (?,?,?,?,1,?)""",
-            (name.strip()[:120], role, prompt.strip(), interval, next_run),
+            """INSERT INTO autopilots (tenant_id, name, role, prompt, interval_sec, enabled, next_run_at)
+               VALUES (?,?,?,?,?,1,?)""",
+            (tid, name.strip()[:120], role, prompt.strip(), interval, next_run),
         )
         return cur.lastrowid
 
-    async def list_all(self) -> list[dict]:
-        return await self.db.fetchall("SELECT * FROM autopilots ORDER BY id DESC")
-
-    async def get(self, autopilot_id: int) -> dict | None:
-        return await self.db.fetchone("SELECT * FROM autopilots WHERE id=?", (autopilot_id,))
-
-    async def set_enabled(self, autopilot_id: int, enabled: bool) -> None:
-        await self.db.execute(
-            "UPDATE autopilots SET enabled=? WHERE id=?", (1 if enabled else 0, autopilot_id)
+    async def list_all(self, tenant_id: str | None = None) -> list[dict]:
+        tid = current_tenant_id(tenant_id)
+        return await self.db.fetchall(
+            "SELECT * FROM autopilots "
+            "WHERE (tenant_id=? OR (?='default' AND tenant_id IS NULL)) "
+            "ORDER BY id DESC",
+            (tid, tid),
         )
 
-    async def delete(self, autopilot_id: int) -> None:
-        await self.db.execute("DELETE FROM autopilots WHERE id=?", (autopilot_id,))
+    async def get(self, autopilot_id: int, tenant_id: str | None = None) -> dict | None:
+        tid = current_tenant_id(tenant_id)
+        return await self.db.fetchone(
+            "SELECT * FROM autopilots "
+            "WHERE id=? AND (tenant_id=? OR (?='default' AND tenant_id IS NULL))",
+            (autopilot_id, tid, tid),
+        )
+
+    async def set_enabled(
+        self, autopilot_id: int, enabled: bool, tenant_id: str | None = None
+    ) -> None:
+        tid = current_tenant_id(tenant_id)
+        await self.db.execute(
+            "UPDATE autopilots SET enabled=? "
+            "WHERE id=? AND (tenant_id=? OR (?='default' AND tenant_id IS NULL))",
+            (1 if enabled else 0, autopilot_id, tid, tid),
+        )
+
+    async def delete(self, autopilot_id: int, tenant_id: str | None = None) -> None:
+        tid = current_tenant_id(tenant_id)
+        await self.db.execute(
+            "DELETE FROM autopilots "
+            "WHERE id=? AND (tenant_id=? OR (?='default' AND tenant_id IS NULL))",
+            (autopilot_id, tid, tid),
+        )
 
     async def due(self, now: datetime | None = None) -> list[dict]:
         """Autopilot aktif yang sudah waktunya jalan (next_run_at <= sekarang)."""
@@ -104,12 +134,14 @@ class AutopilotStore:
             (autopilot_id, session_id, status, output[:2000], proposals, error[:500]),
         )
 
-    async def recent_runs(self, limit: int = 30) -> list[dict]:
+    async def recent_runs(self, limit: int = 30, tenant_id: str | None = None) -> list[dict]:
+        tid = current_tenant_id(tenant_id)
         return await self.db.fetchall(
             """SELECT r.*, a.name AS autopilot_name
-               FROM autopilot_runs r LEFT JOIN autopilots a ON a.id = r.autopilot_id
+               FROM autopilot_runs r INNER JOIN autopilots a ON a.id = r.autopilot_id
+               WHERE (a.tenant_id=? OR (?='default' AND a.tenant_id IS NULL))
                ORDER BY r.id DESC LIMIT ?""",
-            (limit,),
+            (tid, tid, limit),
         )
 
 

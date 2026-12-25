@@ -18,25 +18,32 @@ router = APIRouter()
 
 async def _list_task_graphs_for(m, request: Request, limit: int = 50) -> list[dict]:
     owner_filter = m._session_owner_filter(request)
+    tid = current_tenant_id()
     if owner_filter is None:
         rows = await m.db.fetchall(
             """SELECT id, goal, session_id, status, owner_user_id, created_at, finished_at
-               FROM task_graphs ORDER BY created_at DESC, id DESC LIMIT ?""",
-            (limit,),
+               FROM task_graphs
+               WHERE (tenant_id=? OR (?='default' AND tenant_id IS NULL))
+               ORDER BY created_at DESC, id DESC LIMIT ?""",
+            (tid, tid, limit),
         )
     elif m.CONFIG.strict_ownership:
         rows = await m.db.fetchall(
             """SELECT id, goal, session_id, status, owner_user_id, created_at, finished_at
-               FROM task_graphs WHERE owner_user_id = ?
+               FROM task_graphs
+               WHERE (tenant_id=? OR (?='default' AND tenant_id IS NULL))
+                 AND owner_user_id = ?
                ORDER BY created_at DESC, id DESC LIMIT ?""",
-            (owner_filter, limit),
+            (tid, tid, owner_filter, limit),
         )
     else:
         rows = await m.db.fetchall(
             """SELECT id, goal, session_id, status, owner_user_id, created_at, finished_at
-               FROM task_graphs WHERE (owner_user_id IS NULL OR owner_user_id = ?)
+               FROM task_graphs
+               WHERE (tenant_id=? OR (?='default' AND tenant_id IS NULL))
+                 AND (owner_user_id IS NULL OR owner_user_id = ?)
                ORDER BY created_at DESC, id DESC LIMIT ?""",
-            (owner_filter, limit),
+            (tid, tid, owner_filter, limit),
         )
 
     if not rows:
@@ -168,7 +175,11 @@ async def list_task_graphs(request: Request, limit: int = 50):
 @router.get("/tasks/{task_id}")
 async def get_task_graph(request: Request, task_id: str):
     m = get_main()
-    task_row = await m.db.fetchone("SELECT * FROM task_graphs WHERE id=?", (task_id,))
+    tid = current_tenant_id()
+    task_row = await m.db.fetchone(
+        "SELECT * FROM task_graphs WHERE id=? AND (tenant_id=? OR (?='default' AND tenant_id IS NULL))",
+        (task_id, tid, tid),
+    )
     if task_row is None:
         raise StarletteHTTPException(status_code=404, detail="task not found")
     if not m._can_access_owned_resource(request, task_row["owner_user_id"]):
@@ -211,8 +222,11 @@ async def resume_task_graph(request: Request, task_id: str):
     m = get_main()
     m._require_role(request, "member")
     want_json = "application/json" in (request.headers.get("accept") or "")
+    tid = current_tenant_id()
     task_row = await m.db.fetchone(
-        "SELECT id, owner_user_id, status FROM task_graphs WHERE id=?", (task_id,)
+        "SELECT id, owner_user_id, status FROM task_graphs "
+        "WHERE id=? AND (tenant_id=? OR (?='default' AND tenant_id IS NULL))",
+        (task_id, tid, tid),
     )
     if task_row is None:
         return (
@@ -257,7 +271,12 @@ async def resume_task_graph(request: Request, task_id: str):
 @router.get("/tasks/{task_id}/timeline")
 async def get_task_graph_timeline(request: Request, task_id: str):
     m = get_main()
-    task_row = await m.db.fetchone("SELECT owner_user_id FROM task_graphs WHERE id=?", (task_id,))
+    tid = current_tenant_id()
+    task_row = await m.db.fetchone(
+        "SELECT owner_user_id FROM task_graphs "
+        "WHERE id=? AND (tenant_id=? OR (?='default' AND tenant_id IS NULL))",
+        (task_id, tid, tid),
+    )
     if task_row is None:
         raise StarletteHTTPException(status_code=404, detail="task not found")
     if not m._can_access_owned_resource(request, task_row["owner_user_id"]):
@@ -266,18 +285,21 @@ async def get_task_graph_timeline(request: Request, task_id: str):
     routing_rows = await m.db.fetchall(
         """SELECT id, node_id, role, model_chosen, provider, complexity_label,
                   cost_usd, latency_ms, created_at
-           FROM routing_events WHERE task_id=?""",
-        (task_id,),
+           FROM routing_events
+           WHERE task_id=? AND (tenant_id=? OR (?='default' AND tenant_id IS NULL))""",
+        (task_id, tid, tid),
     )
     tool_rows = await m.db.fetchall(
         """SELECT id, node_id, tool_name, outcome, latency_ms, created_at
-           FROM tool_invocations WHERE task_id=?""",
-        (task_id,),
+           FROM tool_invocations
+           WHERE task_id=? AND (tenant_id=? OR (?='default' AND tenant_id IS NULL))""",
+        (task_id, tid, tid),
     )
     approval_rows = await m.db.fetchall(
         """SELECT id, node_id, tool_name, decision, created_at
-           FROM approval_log WHERE task_id=?""",
-        (task_id,),
+           FROM approval_log
+           WHERE task_id=? AND (tenant_id=? OR (?='default' AND tenant_id IS NULL))""",
+        (task_id, tid, tid),
     )
 
     timeline = (

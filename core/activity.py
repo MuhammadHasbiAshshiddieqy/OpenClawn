@@ -100,7 +100,7 @@ class ActivityTimeline:
                           CASE validation_ok WHEN 1 THEN 'valid' ELSE 'degraded' END AS outcome,
                           created_at
                    FROM role_handoffs""",
-                [("to_role = ?", role)],
+                [("to_role = ?", role), (tenant_clause, tid)],
                 limit,
             ),
         ]
@@ -116,7 +116,7 @@ class ActivityTimeline:
                               end_reason AS outcome,
                               created_at
                        FROM conversations""",
-                    [("owner_user_id = ?", owner)],
+                    [("owner_user_id = ?", owner), (tenant_clause, tid)],
                     limit,
                 )
             )
@@ -129,7 +129,7 @@ class ActivityTimeline:
                           status AS outcome,
                           created_at
                    FROM crystallization_log""",
-                [("role = ?", role)],
+                [("role = ?", role), (tenant_clause, tid)],
                 limit,
             )
         )
@@ -142,7 +142,7 @@ class ActivityTimeline:
                           (severity || '/' || status) AS outcome,
                           created_at
                    FROM agent_blockers""",
-                [("role = ?", role), (OWNED_SESSIONS_SQL, owner)],
+                [("role = ?", role), (OWNED_SESSIONS_SQL, owner), (tenant_clause, tid)],
                 limit,
             )
         )

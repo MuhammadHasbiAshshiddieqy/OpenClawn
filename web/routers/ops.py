@@ -22,14 +22,22 @@ router = APIRouter()
 async def conversations_page(request: Request):
     m = get_main()
     owner = m._session_owner_filter(request)
+    tid = current_tenant_id()
     cols = """id, pattern, participants, initial_message, transcript_json,
               turns, end_reason, cost_usd, created_at"""
     if owner is None:
-        rows = await m.db.fetchall(f"SELECT {cols} FROM conversations ORDER BY id DESC LIMIT 50")
+        rows = await m.db.fetchall(
+            f"SELECT {cols} FROM conversations "
+            "WHERE (tenant_id=? OR (?='default' AND tenant_id IS NULL)) "
+            "ORDER BY id DESC LIMIT 50",
+            (tid, tid),
+        )
     else:
         rows = await m.db.fetchall(
-            f"SELECT {cols} FROM conversations WHERE owner_user_id = ? ORDER BY id DESC LIMIT 50",
-            (owner,),
+            f"SELECT {cols} FROM conversations "
+            "WHERE (tenant_id=? OR (?='default' AND tenant_id IS NULL)) "
+            "AND owner_user_id = ? ORDER BY id DESC LIMIT 50",
+            (tid, tid, owner),
         )
     convos = []
     for r in rows:
@@ -51,14 +59,19 @@ async def activity_page(request: Request, role: str | None = None):
     roles = m.available_roles()
     active_role = role if role in roles else None
     owner = m._session_owner_filter(request)
-    timeline = await ActivityTimeline(m.db).recent(role=active_role, owner_user_id=owner)
+    tid = current_tenant_id()
+    timeline = await ActivityTimeline(m.db).recent(
+        role=active_role, owner_user_id=owner, tenant_id=tid
+    )
     owned = f"AND {OWNED_SESSIONS_SQL}" if owner is not None else ""
     open_blockers = await m.db.fetchall(
         f"""SELECT id, role, summary, detail, severity, created_at
-            FROM agent_blockers WHERE status='open' {owned}
+            FROM agent_blockers
+            WHERE status='open'
+              AND (tenant_id=? OR (?='default' AND tenant_id IS NULL)) {owned}
             ORDER BY CASE severity WHEN 'high' THEN 0 WHEN 'medium' THEN 1 ELSE 2 END,
                      id DESC LIMIT 20""",
-        (owner, owner) if owner is not None else (),
+        (tid, tid, owner, owner) if owner is not None else (tid, tid),
     )
     return m.templates.TemplateResponse(
         request,
@@ -149,17 +162,19 @@ async def blockers_resolve(request: Request):
         blocker_id = 0
     if blocker_id:
         owner = m._session_owner_filter(request)
+        tid = current_tenant_id()
         if owner is None:
             await m.db.execute(
                 "UPDATE agent_blockers SET status='resolved', resolved_at=CURRENT_TIMESTAMP "
-                "WHERE id=?",
-                (blocker_id,),
+                "WHERE id=? AND (tenant_id=? OR (?='default' AND tenant_id IS NULL))",
+                (blocker_id, tid, tid),
             )
         else:
             await m.db.execute(
                 "UPDATE agent_blockers SET status='resolved', resolved_at=CURRENT_TIMESTAMP "
-                f"WHERE id=? AND {OWNED_SESSIONS_SQL}",
-                (blocker_id, owner, owner),
+                "WHERE id=? AND (tenant_id=? OR (?='default' AND tenant_id IS NULL)) "
+                f"AND {OWNED_SESSIONS_SQL}",
+                (blocker_id, tid, tid, owner, owner),
             )
     return RedirectResponse(url="/activity", status_code=303)
 

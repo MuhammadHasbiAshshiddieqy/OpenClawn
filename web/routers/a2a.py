@@ -85,10 +85,11 @@ async def a2a_send_task(request: Request):
         frozenset(claims.allowed_tools) if (claims is not None and claims.allowed_tools) else None
     )
 
+    tid = current_tenant_id()
     await m.db.execute(
-        """INSERT INTO task_graphs (id, goal, owner_user_id, session_id, status)
-           VALUES (?, ?, ?, ?, 'running')""",
-        (task_id, prompt[:240], owner_user_id, session_id),
+        """INSERT INTO task_graphs (id, tenant_id, goal, owner_user_id, session_id, status)
+           VALUES (?, ?, ?, ?, ?, 'running')""",
+        (task_id, tid, prompt[:240], owner_user_id, session_id),
     )
     await m.db.execute(
         """INSERT INTO task_nodes (task_id, node_id, role, prompt, depends_on_json, status, session_id)
@@ -152,9 +153,11 @@ async def a2a_send_task(request: Request):
 async def a2a_get_task(request: Request, task_id: str):
     m = get_main()
     a2a_authed = bool(getattr(request.state, "a2a_authenticated", False))
+    tid = current_tenant_id()
     task_row = await m.db.fetchone(
-        "SELECT id, status, owner_user_id FROM task_graphs WHERE id=?",
-        (task_id,),
+        "SELECT id, status, owner_user_id FROM task_graphs "
+        "WHERE id=? AND (tenant_id=? OR (?='default' AND tenant_id IS NULL))",
+        (task_id, tid, tid),
     )
     if task_row is None:
         raise StarletteHTTPException(status_code=404, detail="task not found")

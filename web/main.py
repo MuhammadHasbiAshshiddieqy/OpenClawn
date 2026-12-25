@@ -83,6 +83,7 @@ from web.routers import (
 
 CSRF_COOKIE = "openclawn_csrf"
 FLASH_COOKIE = "openclawn_flash"
+FLASH_INFO_COOKIE = "openclawn_flash_info"
 _FLASH_MAX_AGE_SEC = 30
 _LARGE_BODY_PATHS = frozenset({"/chat/stream", "/v1/chat/completions"})
 _MAX_LARGE_BODY_BYTES = 20 * 1024 * 1024  # 20 MB (4x4MB vision attachments + text)
@@ -119,24 +120,37 @@ async def _run_autopilot(ap: dict) -> int:
     """Jalankan satu autopilot: AgentLoop mode autopilot (read-only + antrian proposal)."""
     session_id = f"autopilot-{ap['id']}"
 
+    ap_tenant = ap.get("tenant_id") or "default"
+
     async def _count_proposals() -> int:
         row = await db.fetchone(
-            "SELECT COUNT(*) AS n FROM approval_log WHERE session_id=? AND decision='proposal:pending'",
-            (session_id,),
+            "SELECT COUNT(*) AS n FROM approval_log "
+            "WHERE session_id=? AND decision='proposal:pending' "
+            "AND (tenant_id=? OR (?='default' AND tenant_id IS NULL))",
+            (session_id, ap_tenant, ap_tenant),
         )
         return (row or {}).get("n", 0)
 
-    before = await _count_proposals()
-    agent = AgentLoop(
-        AgentConfig(role=ap["role"], session_id=session_id, autopilot=True),
-        db=db,
-        approval=approval_gate,
-        question_gate=question_gate,
-    )
-    async for _ev in agent.run(ap["prompt"]):
-        pass
-    after = await _count_proposals()
-    return max(0, after - before)
+    tok = CURRENT_TENANT_ID.set(ap_tenant)
+    try:
+        before = await _count_proposals()
+        agent = AgentLoop(
+            AgentConfig(
+                role=ap["role"],
+                session_id=session_id,
+                autopilot=True,
+                tenant_id=ap_tenant,
+            ),
+            db=db,
+            approval=approval_gate,
+            question_gate=question_gate,
+        )
+        async for _ev in agent.run(ap["prompt"]):
+            pass
+        after = await _count_proposals()
+        return max(0, after - before)
+    finally:
+        CURRENT_TENANT_ID.reset(tok)
 
 
 autopilot_store = AutopilotStore(db)
@@ -616,6 +630,29 @@ def _read_flash_error(request: Request) -> str:
     return _verify_flash_message(raw)
 
 
+def _redirect_with_info(request: Request, url: str, message: str) -> RedirectResponse:
+    """Redirect 303 with an HMAC-signed short-lived flash info cookie instead of query spoofing."""
+    resp = RedirectResponse(url=url, status_code=303)
+    resp.set_cookie(
+        FLASH_INFO_COOKIE,
+        _sign_flash_message(message),
+        max_age=_FLASH_MAX_AGE_SEC,
+        httponly=True,
+        samesite="lax",
+        secure=_is_secure_request(request),
+    )
+    return resp
+
+
+def _read_flash_info(request: Request) -> str:
+    """Verify and consume the signed flash info cookie (marks cookie for deletion on response)."""
+    raw = request.cookies.get(FLASH_INFO_COOKIE)
+    if not raw:
+        return ""
+    request.state._clear_flash_info_cookie = True
+    return _verify_flash_message(raw)
+
+
 @app.middleware("http")
 async def auth_and_csrf_middleware(request: Request, call_next):
     path = request.url.path
@@ -766,11 +803,13 @@ async def auth_and_csrf_middleware(request: Request, call_next):
 
     if getattr(request.state, "_clear_flash_cookie", False):
         response.delete_cookie(FLASH_COOKIE, samesite="lax")
+    if getattr(request.state, "_clear_flash_info_cookie", False):
+        response.delete_cookie(FLASH_INFO_COOKIE, samesite="lax")
 
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("X-Frame-Options", "DENY")
     response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
-    response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation()")
+    response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
 
     return response
 

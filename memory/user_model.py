@@ -13,6 +13,7 @@ import time
 from infra.config import AppConfig
 from infra.database import DatabaseManager
 from infra.logging import log
+from infra.tenant import current_tenant_id
 
 PROFILE_MAX_CHARS = 600
 
@@ -27,17 +28,22 @@ class UserModel:
         llm,
         config: AppConfig,
         user_id: str = "default",
+        tenant_id: str | None = None,
     ):
         self.role = role
         self.db = db
         self.llm = llm
         self.config = config
         self.user_id = user_id or "default"
-        self._ts_key = (
-            f"user_model_last_ts:{role}"
-            if self.user_id == "default"
-            else f"user_model_last_ts:{role}:{self.user_id}"
-        )
+        self.tenant_id = current_tenant_id(tenant_id)
+        if self.tenant_id != "default":
+            self._ts_key = f"user_model_last_ts:{self.tenant_id}:{role}:{self.user_id}"
+        else:
+            self._ts_key = (
+                f"user_model_last_ts:{role}"
+                if self.user_id == "default"
+                else f"user_model_last_ts:{role}:{self.user_id}"
+            )
 
     def _usable(self) -> bool:
         """Profil aktif bila user_model_enabled=True dan terisolasi per user.
@@ -57,15 +63,22 @@ class UserModel:
             return "(user_id='default' OR user_id IS NULL)", ()
         return "user_id=?", (self.user_id,)
 
+    def _tenant_clause(self) -> tuple[str, tuple]:
+        return "(tenant_id=? OR (?='default' AND tenant_id IS NULL))", (
+            self.tenant_id,
+            self.tenant_id,
+        )
+
     async def get_active_profile(self) -> str:
         """Profil aktif untuk disuntik ke context (string kosong bila tak ada/nonaktif)."""
         if not self._usable():
             return ""
         u_sql, u_params = self._user_clause()
+        t_sql, t_params = self._tenant_clause()
         row = await self.db.fetchone(
-            f"SELECT profile FROM user_model WHERE role=? AND {u_sql} AND active=1 "
+            f"SELECT profile FROM user_model WHERE role=? AND {u_sql} AND {t_sql} AND active=1 "
             "ORDER BY version DESC LIMIT 1",
-            (self.role, *u_params),
+            (self.role, *u_params, *t_params),
         )
         return row["profile"] if row else ""
 
@@ -88,10 +101,11 @@ class UserModel:
         )
 
         u_sql, u_params = self._user_clause()
+        t_sql, t_params = self._tenant_clause()
         facts = await self.db.fetchall(
-            f"SELECT fact FROM memory_l2 WHERE role=? AND {u_sql} "
+            f"SELECT fact FROM memory_l2 WHERE role=? AND {u_sql} AND {t_sql} "
             "ORDER BY importance DESC LIMIT 30",
-            (self.role, *u_params),
+            (self.role, *u_params, *t_params),
         )
         if not facts:
             return {"skipped": True, "reason": "no_facts"}
@@ -117,26 +131,28 @@ class UserModel:
         if not profile:
             return {"skipped": True, "reason": "empty"}
 
-        # Versioned per (role, user_id): nonaktifkan versi lama, simpan versi baru aktif.
+        # Versioned per (tenant_id, role, user_id): nonaktifkan versi lama, simpan versi baru aktif.
         last = await self.db.fetchone(
-            f"SELECT MAX(version) AS v FROM user_model WHERE role=? AND {u_sql}",
-            (self.role, *u_params),
+            f"SELECT MAX(version) AS v FROM user_model WHERE role=? AND {u_sql} AND {t_sql}",
+            (self.role, *u_params, *t_params),
         )
         next_ver = (last["v"] or 0) + 1
         await self.db.execute(
-            f"UPDATE user_model SET active=0 WHERE role=? AND {u_sql}",
-            (self.role, *u_params),
+            f"UPDATE user_model SET active=0 WHERE role=? AND {u_sql} AND {t_sql}",
+            (self.role, *u_params, *t_params),
         )
         await self.db.execute(
-            "INSERT INTO user_model (role, user_id, version, profile, active) VALUES (?,?,?,?,1)",
-            (self.role, self.user_id, next_ver, profile),
+            "INSERT INTO user_model (tenant_id, role, user_id, version, profile, active) "
+            "VALUES (?,?,?,?,?,1)",
+            (self.tenant_id, self.role, self.user_id, next_ver, profile),
         )
         return {"skipped": False, "version": next_ver}
 
     async def clear(self) -> None:
         """Hapus profil user (privasi §1 — user dapat menghapus kapan saja)."""
         u_sql, u_params = self._user_clause()
+        t_sql, t_params = self._tenant_clause()
         await self.db.execute(
-            f"DELETE FROM user_model WHERE role=? AND {u_sql}",
-            (self.role, *u_params),
+            f"DELETE FROM user_model WHERE role=? AND {u_sql} AND {t_sql}",
+            (self.role, *u_params, *t_params),
         )

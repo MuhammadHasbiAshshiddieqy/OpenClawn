@@ -1,7 +1,5 @@
 """Skills management & export/import routes."""
 
-from urllib.parse import quote
-
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
@@ -28,18 +26,23 @@ def _caller_user_id(m, request: Request) -> str:
     return str(user.id) if user is not None else "__unauthenticated__"
 
 
-async def _load_user_profiles(m, uid: str) -> list[dict]:
+async def _load_user_profiles(m, uid: str, tenant_id: str | None = None) -> list[dict]:
+    tid = current_tenant_id(tenant_id)
     if uid == "default":
         rows = await m.db.fetchall(
             """SELECT role, version, profile, created_at FROM user_model
                WHERE (user_id='default' OR user_id IS NULL) AND active=1
-               ORDER BY role, version DESC"""
+                 AND (tenant_id=? OR (?='default' AND tenant_id IS NULL))
+               ORDER BY role, version DESC""",
+            (tid, tid),
         )
     else:
         rows = await m.db.fetchall(
             """SELECT role, version, profile, created_at FROM user_model
-               WHERE user_id=? AND active=1 ORDER BY role, version DESC""",
-            (uid,),
+               WHERE user_id=? AND active=1
+                 AND (tenant_id=? OR (?='default' AND tenant_id IS NULL))
+               ORDER BY role, version DESC""",
+            (uid, tid, tid),
         )
     return [dict(r) for r in rows]
 
@@ -82,18 +85,24 @@ async def skills_page(request: Request):
     crystallization = await m.db.fetchall(
         """SELECT role, skill_name, generator_model, evaluator_model,
                   confidence, critical_gaps, status, reasoning, created_at
-           FROM crystallization_log ORDER BY id DESC LIMIT 20"""
+           FROM crystallization_log
+           WHERE (tenant_id=? OR (?='default' AND tenant_id IS NULL))
+           ORDER BY id DESC LIMIT 20""",
+        (tid, tid),
     )
     curation = await m.db.fetchall(
         """SELECT id, role, action, status, winner_id, loser_ids, similarity, judge_confidence,
                   reasoning, created_at
-           FROM curation_log ORDER BY id DESC LIMIT 20"""
+           FROM curation_log
+           WHERE (tenant_id=? OR (?='default' AND tenant_id IS NULL))
+           ORDER BY id DESC LIMIT 20""",
+        (tid, tid),
     )
     uid = _caller_user_id(m, request)
     memory_facts = await MemoryManager(
         role="", session_id="", db=m.db, user_id=uid, tenant_id=tid
     ).list_facts()
-    user_profiles = await _load_user_profiles(m, uid)
+    user_profiles = await _load_user_profiles(m, uid, tenant_id=tid)
     return m.templates.TemplateResponse(
         request,
         "skills.html",
@@ -107,7 +116,7 @@ async def skills_page(request: Request):
             "curation": curation,
             "confidence_threshold": m.CONFIG.confidence_threshold,
             "roles": m.available_roles(),
-            "import_msg": request.query_params.get("import_msg"),
+            "import_msg": m._read_flash_info(request),
             "msg": (
                 request.query_params.get("msg")
                 if request.query_params.get("msg")
@@ -130,7 +139,9 @@ async def skills_revert_merge(request: Request):
     form = await request.form()
     role = (form.get("role") or "").strip()
     if role in m.available_roles():
-        result = await SkillCuratorManager(role, m.db, None, m.CONFIG).revert_last_merge()
+        result = await SkillCuratorManager(
+            role, m.db, None, m.CONFIG, tenant_id=current_tenant_id()
+        ).revert_last_merge()
         log.info(
             "skill_merge_reverted",
             role=role,
@@ -147,9 +158,9 @@ async def skills_apply_merge(request: Request):
     role = (form.get("role") or "").strip()
     curation_id_raw = (form.get("curation_id") or "").strip()
     if role in m.available_roles() and curation_id_raw.isdigit():
-        result = await SkillCuratorManager(role, m.db, None, m.CONFIG).apply_pending_merge(
-            int(curation_id_raw)
-        )
+        result = await SkillCuratorManager(
+            role, m.db, None, m.CONFIG, tenant_id=current_tenant_id()
+        ).apply_pending_merge(int(curation_id_raw))
         log.info("skill_merge_applied", role=role, **result)
     return RedirectResponse(url="/skills", status_code=303)
 
@@ -215,7 +226,7 @@ async def skills_import(request: Request):
     else:
         msg = f"Impor selesai: {result['imported']} skill (draft), {result['skipped']} dilewati."
     log.info("skill_import", **{k: v for k, v in result.items() if k != "reasons"})
-    return RedirectResponse(url=f"/skills?import_msg={quote(msg)}", status_code=303)
+    return m._redirect_with_info(request, "/skills", msg)
 
 
 def _scan_skill_safety(name: str, content: str) -> str | None:
@@ -444,7 +455,7 @@ async def list_memory_facts(request: Request, role: str | None = None):
     facts = await MemoryManager(
         role=active_role or "", session_id="", db=m.db, user_id=uid, tenant_id=tid
     ).list_facts(role=active_role)
-    profiles = await _load_user_profiles(m, uid)
+    profiles = await _load_user_profiles(m, uid, tenant_id=tid)
     if active_role:
         profiles = [p for p in profiles if p["role"] == active_role]
     return {"user_id": uid, "facts": facts, "profiles": profiles}
@@ -516,7 +527,7 @@ async def clear_memory_profile(request: Request):
         if want_json:
             return JSONResponse({"ok": False, "error": "role tidak dikenal"}, status_code=400)
         return RedirectResponse(url="/skills", status_code=303)
-    await UserModel(role, m.db, None, m.CONFIG, user_id=uid).clear()
+    await UserModel(role, m.db, None, m.CONFIG, user_id=uid, tenant_id=current_tenant_id()).clear()
     if want_json:
         return JSONResponse({"ok": True, "role": role})
     return RedirectResponse(url="/skills", status_code=303)

@@ -17,6 +17,7 @@ from core.crystallizer import EVALUATOR_FOR
 from infra.config import AppConfig
 from infra.database import DatabaseManager
 from infra.logging import log
+from infra.tenant import current_tenant_id
 
 # Tokenizer sederhana untuk similarity leksikal (tanpa dependency baru — bukan FTS5,
 # yang di repo ini hanya ada untuk memory_l4, bukan tabel skills).
@@ -40,12 +41,29 @@ def _jaccard(a: str, b: str) -> float:
 class SkillCuratorManager:
     """Konsolidasi skill mirip per role. Throttled (curation_interval_sec), gated (judge ≥ N)."""
 
-    def __init__(self, role: str, db: DatabaseManager, llm, config: AppConfig):
+    def __init__(
+        self,
+        role: str,
+        db: DatabaseManager,
+        llm,
+        config: AppConfig,
+        tenant_id: str | None = None,
+    ):
         self.role = role
         self.db = db
         self.llm = llm
         self.config = config
-        self._last_ts_key = f"curation_last_ts:{role}"
+        self.tenant_id = current_tenant_id(tenant_id)
+        if self.tenant_id != "default":
+            self._last_ts_key = f"curation_last_ts:{self.tenant_id}:{role}"
+        else:
+            self._last_ts_key = f"curation_last_ts:{role}"
+
+    def _t_clause(self) -> tuple[str, tuple]:
+        return "(tenant_id=? OR (?='default' AND tenant_id IS NULL))", (
+            self.tenant_id,
+            self.tenant_id,
+        )
 
     async def maybe_run_curation_pass(self) -> dict:
         """Throttle via curation_interval_sec (pola sama decay). Dipanggil post-turn."""
@@ -78,9 +96,14 @@ class SkillCuratorManager:
         pairs = await self._find_candidate_pairs()
         merged = 0
         proposed = 0
+        t_sql, t_params = self._t_clause()
         for id_a, id_b, sim in pairs[: self.config.curation_max_pairs_per_pass]:
-            a = await self.db.fetchone("SELECT * FROM skills WHERE id=?", (id_a,))
-            b = await self.db.fetchone("SELECT * FROM skills WHERE id=?", (id_b,))
+            a = await self.db.fetchone(
+                f"SELECT * FROM skills WHERE id=? AND {t_sql}", (id_a, *t_params)
+            )
+            b = await self.db.fetchone(
+                f"SELECT * FROM skills WHERE id=? AND {t_sql}", (id_b, *t_params)
+            )
             if not a or not b or a["status"] != "active" or b["status"] != "active":
                 continue
             judge = await self._judge(a, b)
@@ -106,10 +129,11 @@ class SkillCuratorManager:
 
         O(n²) per role — aman karena n dibatasi (max_active_skills kecil & curation jarang).
         """
+        t_sql, t_params = self._t_clause()
         skills = await self.db.fetchall(
-            """SELECT id, skill_name, trigger_pattern, skill_content
-               FROM skills WHERE role=? AND status='active' ORDER BY id""",
-            (self.role,),
+            f"""SELECT id, skill_name, trigger_pattern, skill_content
+                FROM skills WHERE role=? AND status='active' AND {t_sql} ORDER BY id""",
+            (self.role, *t_params),
         )
         pairs: list[tuple[int, int, float]] = []
         for i in range(len(skills)):
@@ -214,10 +238,11 @@ class SkillCuratorManager:
         winner, loser = self._pick_winner(a, b)
         merged_content = judge.get("merged_content") or winner["skill_content"]
         await self.db.execute(
-            """INSERT INTO curation_log (role, action, status, winner_id, loser_ids,
+            """INSERT INTO curation_log (tenant_id, role, action, status, winner_id, loser_ids,
                    similarity, judge_confidence, merged_content, reasoning)
-               VALUES (?, 'merge', 'pending', ?, ?, ?, ?, ?, ?)""",
+               VALUES (?, ?, 'merge', 'pending', ?, ?, ?, ?, ?, ?)""",
             (
+                self.tenant_id,
                 self.role,
                 winner["id"],
                 json.dumps([loser["id"]]),
@@ -248,15 +273,16 @@ class SkillCuratorManager:
                VALUES (?,?,?, 'merge')""",
             (winner["id"], winner["version"], winner["skill_content"]),
         )
+        t_sql, t_params = self._t_clause()
         # Winner mewarisi metrik terbaik dari keduanya + konten sintesis.
         await self.db.execute(
-            """UPDATE skills SET
+            f"""UPDATE skills SET
                    skill_content=?,
                    decay_score=MAX(?, ?),
                    use_count=?,
                    confidence=MAX(?, ?),
                    version=version+1
-               WHERE id=?""",
+               WHERE id=? AND {t_sql}""",
             (
                 merged_content,
                 a["decay_score"] or 0,
@@ -265,18 +291,20 @@ class SkillCuratorManager:
                 a["confidence"] or 0,
                 b["confidence"] or 0,
                 winner["id"],
+                *t_params,
             ),
         )
         # Loser TIDAK dihapus: ditandai merged + tunjuk winner (dapat dipulihkan).
         await self.db.execute(
-            "UPDATE skills SET status='merged', merged_into=? WHERE id=?",
-            (winner["id"], loser["id"]),
+            f"UPDATE skills SET status='merged', merged_into=? WHERE id=? AND {t_sql}",
+            (winner["id"], loser["id"], *t_params),
         )
         await self.db.execute(
-            """INSERT INTO curation_log (role, action, status, winner_id, loser_ids, similarity,
-                   judge_confidence, reasoning)
-               VALUES (?, 'merge', ?, ?, ?, ?, ?, ?)""",
+            """INSERT INTO curation_log (tenant_id, role, action, status, winner_id, loser_ids,
+                   similarity, judge_confidence, reasoning)
+               VALUES (?, ?, 'merge', ?, ?, ?, ?, ?, ?)""",
             (
+                self.tenant_id,
                 self.role,
                 log_status,
                 winner["id"],
@@ -294,10 +322,11 @@ class SkillCuratorManager:
         Mengubah baris pending yang sama menjadi 'applied' agar riwayat tetap satu jejak
         per keputusan (bukan menduplikasi baris curation_log).
         """
+        t_sql, t_params = self._t_clause()
         row = await self.db.fetchone(
-            """SELECT * FROM curation_log
-               WHERE id=? AND role=? AND action='merge' AND status='pending'""",
-            (curation_log_id, self.role),
+            f"""SELECT * FROM curation_log
+                WHERE id=? AND role=? AND action='merge' AND status='pending' AND {t_sql}""",
+            (curation_log_id, self.role, *t_params),
         )
         if not row:
             return {"applied": False, "reason": "usulan tidak ditemukan atau sudah diproses"}
@@ -308,11 +337,16 @@ class SkillCuratorManager:
         if len(loser_ids) != 1:
             return {"applied": False, "reason": "format usulan tidak valid"}
 
-        winner = await self.db.fetchone("SELECT * FROM skills WHERE id=?", (row["winner_id"],))
-        loser = await self.db.fetchone("SELECT * FROM skills WHERE id=?", (loser_ids[0],))
+        winner = await self.db.fetchone(
+            f"SELECT * FROM skills WHERE id=? AND {t_sql}", (row["winner_id"], *t_params)
+        )
+        loser = await self.db.fetchone(
+            f"SELECT * FROM skills WHERE id=? AND {t_sql}", (loser_ids[0], *t_params)
+        )
         if not winner or not loser or winner["status"] != "active" or loser["status"] != "active":
             await self.db.execute(
-                "UPDATE curation_log SET status='reverted' WHERE id=?", (curation_log_id,)
+                f"UPDATE curation_log SET status='reverted' WHERE id=? AND {t_sql}",
+                (curation_log_id, *t_params),
             )
             return {"applied": False, "reason": "skill sudah berubah sejak diusulkan"}
 
@@ -328,7 +362,8 @@ class SkillCuratorManager:
         )
         # Baris pending asli ditandai selesai (jejak baru sudah ditulis oleh _apply_merge).
         await self.db.execute(
-            "UPDATE curation_log SET status='applied' WHERE id=?", (curation_log_id,)
+            f"UPDATE curation_log SET status='applied' WHERE id=? AND {t_sql}",
+            (curation_log_id, *t_params),
         )
         return {"applied": True, "winner_id": winner["id"], "loser_id": loser["id"]}
 
@@ -338,10 +373,12 @@ class SkillCuratorManager:
         Untuk tombol di /skills. Mengembalikan ringkasan; no-op bila tak ada merge diterapkan.
         Usulan `pending` tidak termasuk (belum mengubah skill apa pun, tak perlu revert).
         """
+        t_sql, t_params = self._t_clause()
         last = await self.db.fetchone(
-            """SELECT id, winner_id, loser_ids FROM curation_log
-               WHERE role=? AND action='merge' AND status='applied' ORDER BY id DESC LIMIT 1""",
-            (self.role,),
+            f"""SELECT id, winner_id, loser_ids FROM curation_log
+                WHERE role=? AND action='merge' AND status='applied' AND {t_sql}
+                ORDER BY id DESC LIMIT 1""",
+            (self.role, *t_params),
         )
         if not last:
             return {"reverted": False, "reason": "tidak ada merge untuk di-revert"}
@@ -353,7 +390,8 @@ class SkillCuratorManager:
         # Pulihkan loser ke active.
         for lid in loser_ids:
             await self.db.execute(
-                "UPDATE skills SET status='active', merged_into=NULL WHERE id=?", (lid,)
+                f"UPDATE skills SET status='active', merged_into=NULL WHERE id=? AND {t_sql}",
+                (lid, *t_params),
             )
         # Kembalikan konten winner ke versi sebelum merge (bila tersimpan).
         ver = await self.db.fetchone(
@@ -363,14 +401,17 @@ class SkillCuratorManager:
         )
         if ver:
             await self.db.execute(
-                "UPDATE skills SET skill_content=?, version=? WHERE id=?",
-                (ver["skill_content"], ver["version"], last["winner_id"]),
+                f"UPDATE skills SET skill_content=?, version=? WHERE id=? AND {t_sql}",
+                (ver["skill_content"], ver["version"], last["winner_id"], *t_params),
             )
         # Tandai baris merge asli selesai-di-revert agar tidak ditemukan lagi oleh query ini.
-        await self.db.execute("UPDATE curation_log SET status='reverted' WHERE id=?", (last["id"],))
         await self.db.execute(
-            """INSERT INTO curation_log (role, action, winner_id, loser_ids, reasoning)
-               VALUES (?, 'revert_merge', ?, ?, 'revert merge sebelumnya')""",
-            (self.role, last["winner_id"], last["loser_ids"]),
+            f"UPDATE curation_log SET status='reverted' WHERE id=? AND {t_sql}",
+            (last["id"], *t_params),
+        )
+        await self.db.execute(
+            """INSERT INTO curation_log (tenant_id, role, action, winner_id, loser_ids, reasoning)
+               VALUES (?, ?, 'revert_merge', ?, ?, 'revert merge sebelumnya')""",
+            (self.tenant_id, self.role, last["winner_id"], last["loser_ids"]),
         )
         return {"reverted": True, "winner_id": last["winner_id"], "restored": loser_ids}

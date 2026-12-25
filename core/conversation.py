@@ -20,6 +20,7 @@ from core.event_bus import EventBus
 from infra.config import CONFIG, AppConfig
 from infra.database import DatabaseManager
 from infra.logging import log
+from infra.tenant import current_tenant_id
 from roles.contracts import CONTRACT_REGISTRY
 from roles.registry import parse_contract
 
@@ -295,12 +296,14 @@ class ConversationOrchestrator:
         pattern: str = "",
         event_bus: EventBus | None = None,
         owner_user_id: str | None = None,
+        tenant_id: str | None = None,
     ):
         self.strategy = strategy
         self.db = db
         # Audit 2026-09-26: dicatat ke conversations.owner_user_id agar arsip
         # (transkrip lengkap) hanya terlihat pemiliknya / admin.
         self.owner_user_id = owner_user_id
+        self.tenant_id = tenant_id
         self.agent_factory = agent_factory
         self.session_id = session_id
         self.config = config
@@ -523,12 +526,14 @@ class ConversationOrchestrator:
         Persistensi adalah arsip, bukan jalur kritis — kegagalan tulis hanya di-log.
         """
         try:
+            tid = current_tenant_id(self.tenant_id)
             await self.db.execute(
-                """INSERT INTO conversations (session_id, pattern, participants,
+                """INSERT INTO conversations (tenant_id, session_id, pattern, participants,
                        initial_message, transcript_json, turns, end_reason, cost_usd,
                        owner_user_id)
-                   VALUES (?,?,?,?,?,?,?,?,?)""",
+                   VALUES (?,?,?,?,?,?,?,?,?,?)""",
                 (
+                    tid,
                     self.session_id,
                     self.pattern or "",
                     ",".join(self.strategy.participants),
@@ -550,11 +555,13 @@ class ConversationOrchestrator:
             return {"text": raw}
         validated, ok = parse_contract(raw, contract_cls)
         try:
+            tid = current_tenant_id(self.tenant_id)
             await self.db.execute(
-                """INSERT INTO role_handoffs (session_id, from_role, to_role, task_input,
+                """INSERT INTO role_handoffs (tenant_id, session_id, from_role, to_role, task_input,
                                               contract_name, output_json, validation_ok)
-                   VALUES (?,?,?,?,?,?,?)""",
+                   VALUES (?,?,?,?,?,?,?,?)""",
                 (
+                    tid,
                     self.session_id,
                     "conversation",
                     role,

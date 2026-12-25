@@ -83,10 +83,11 @@ class TaskGraphExecutor:
         sudah dipanggil caller (tool) SEBELUM ini — executor tidak validasi
         ulang, hanya mengeksekusi apa yang diberikan.
         """
+        tid = current_tenant_id(self._tenant_id)
         await self.db.execute(
-            """INSERT INTO task_graphs (id, goal, owner_user_id, session_id, status)
-               VALUES (?, ?, ?, ?, 'running')""",
-            (task_id, goal, owner_user_id, parent_session_id),
+            """INSERT INTO task_graphs (id, tenant_id, goal, owner_user_id, session_id, status)
+               VALUES (?, ?, ?, ?, ?, 'running')""",
+            (task_id, tid, goal, owner_user_id, parent_session_id),
         )
         for node in graph.nodes.values():
             await self.db.execute(
@@ -110,9 +111,11 @@ class TaskGraphExecutor:
     async def resume(self, task_id: str) -> dict:
         """Lanjutkan graph `partial`/`failed` — node `completed` dipertahankan,
         hanya node non-completed yang direset ke `pending` lalu dijalankan ulang."""
+        tid = current_tenant_id(self._tenant_id)
         task_row = await self.db.fetchone(
-            "SELECT id, goal, owner_user_id, session_id, status FROM task_graphs WHERE id=?",
-            (task_id,),
+            "SELECT id, goal, owner_user_id, session_id, status FROM task_graphs "
+            "WHERE id=? AND (tenant_id=? OR (?='default' AND tenant_id IS NULL))",
+            (task_id, tid, tid),
         )
         if task_row is None:
             raise TaskGraphError(f"task '{task_id}' tidak ditemukan")
@@ -156,8 +159,9 @@ class TaskGraphExecutor:
             await self._persist_node(task_id, n)
 
         await self.db.execute(
-            "UPDATE task_graphs SET status='running', finished_at=NULL WHERE id=?",
-            (task_id,),
+            "UPDATE task_graphs SET status='running', finished_at=NULL "
+            "WHERE id=? AND (tenant_id=? OR (?='default' AND tenant_id IS NULL))",
+            (task_id, tid, tid),
         )
         self._owner_user_id = task_row["owner_user_id"]
         skipped_completed = len(completed)
@@ -183,9 +187,11 @@ class TaskGraphExecutor:
                     n.status = "failed"
                     n.error = n.error or "graph dibatalkan (timeout/cancel) sebelum node selesai"
                     await self._persist_node(task_id, n)
+            tid = current_tenant_id(self._tenant_id)
             await self.db.execute(
-                "UPDATE task_graphs SET status='failed', finished_at=CURRENT_TIMESTAMP WHERE id=?",
-                (task_id,),
+                "UPDATE task_graphs SET status='failed', finished_at=CURRENT_TIMESTAMP "
+                "WHERE id=? AND (tenant_id=? OR (?='default' AND tenant_id IS NULL))",
+                (task_id, tid, tid),
             )
             raise
         return await self._finalize(task_id, graph)
@@ -240,9 +246,11 @@ class TaskGraphExecutor:
         else:
             graph_status = "failed"
 
+        tid = current_tenant_id(self._tenant_id)
         await self.db.execute(
-            "UPDATE task_graphs SET status=?, finished_at=CURRENT_TIMESTAMP WHERE id=?",
-            (graph_status, task_id),
+            "UPDATE task_graphs SET status=?, finished_at=CURRENT_TIMESTAMP "
+            "WHERE id=? AND (tenant_id=? OR (?='default' AND tenant_id IS NULL))",
+            (graph_status, task_id, tid, tid),
         )
 
         return {

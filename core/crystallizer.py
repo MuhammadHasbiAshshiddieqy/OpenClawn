@@ -229,10 +229,11 @@ class ConfidenceCrystallizer:
         try:
             await self.db.execute(
                 """INSERT INTO crystallization_log
-                   (role, skill_name, generator_model, evaluator_model,
+                   (tenant_id, role, skill_name, generator_model, evaluator_model,
                     confidence, critical_gaps, status, reasoning)
-                   VALUES (?,?,?,?,?,?,?,?)""",
+                   VALUES (?,?,?,?,?,?,?,?,?)""",
                 (
+                    self.tenant_id,
                     self.role,
                     skill_name,
                     generator_model,
