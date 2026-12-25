@@ -242,8 +242,12 @@ async def studio_page(request: Request):
             "all_tools": _builtin_tool_names(),
             "identities": identities,
             "revoked_tokens": revoked_tokens,
-            "msg": request.query_params.get("msg", ""),
-            "error": request.query_params.get("err", ""),
+            "msg": (
+                request.query_params.get("msg", "")
+                if request.query_params.get("msg", "") in {"revoked"}
+                else ""
+            ),
+            "error": m._read_flash_error(request),
             **await m._ui_ctx("studio", request),
         },
     )
@@ -304,8 +308,11 @@ async def studio_issue_agent_token(request: Request):
     if role not in m.available_roles():
         return JSONResponse({"ok": False, "error": f"unknown role: {role}"}, status_code=400)
     soul_path = Path("roles") / role / "soul.toml"
-    with soul_path.open("rb") as f:
-        soul = tomllib.load(f)
+    try:
+        with soul_path.open("rb") as f:
+            soul = tomllib.load(f)
+    except OSError:
+        return JSONResponse({"ok": False, "error": f"role not found: {role}"}, status_code=404)
     current_user = getattr(request.state, "user", None)
     user_id = str(current_user.id) if current_user else "default"
     token, claims = issue_agent_token(
@@ -343,7 +350,7 @@ async def studio_revoke_agent_token(request: Request):
     if not jti:
         if want_json:
             return JSONResponse({"ok": False, "error": "invalid jti or token"}, status_code=400)
-        return RedirectResponse(url="/studio?err=invalid_jti", status_code=303)
+        return m._redirect_with_error(request, "/studio", "invalid_jti")
 
     current_user = getattr(request.state, "user", None)
     revoked_by = str(current_user.subject or current_user.id) if current_user else "admin"

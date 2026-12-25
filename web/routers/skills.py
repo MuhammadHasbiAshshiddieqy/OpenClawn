@@ -114,7 +114,7 @@ async def skills_page(request: Request):
                 in {"created", "updated", "status", "deleted", "seeded"}
                 else ""
             ),
-            "error": request.query_params.get("err"),
+            "error": m._read_flash_error(request),
             "memory_facts": memory_facts,
             "user_profiles": user_profiles,
             "user_model_enabled": m.CONFIG.user_model_enabled,
@@ -251,14 +251,14 @@ async def skills_create(request: Request):
         return (
             JSONResponse({"ok": False, "error": err}, status_code=400)
             if want_json
-            else RedirectResponse(url=f"/skills?err={quote(err)}", status_code=303)
+            else m._redirect_with_error(request, "/skills", err)
         )
     sec_err = _scan_skill_safety(name, content)
     if sec_err:
         return (
             JSONResponse({"ok": False, "error": sec_err}, status_code=400)
             if want_json
-            else RedirectResponse(url=f"/skills?err={quote(sec_err)}", status_code=303)
+            else m._redirect_with_error(request, "/skills", sec_err)
         )
     tid = current_tenant_id()
     try:
@@ -274,7 +274,7 @@ async def skills_create(request: Request):
         return (
             JSONResponse({"ok": False, "error": err}, status_code=400)
             if want_json
-            else RedirectResponse(url=f"/skills?err={quote(err)}", status_code=303)
+            else m._redirect_with_error(request, "/skills", err)
         )
     row = await m.db.fetchone(
         "SELECT id, role, skill_name, status, visibility, version FROM skills "
@@ -320,7 +320,7 @@ async def skills_update(request: Request, skill_id: int):
         return (
             JSONResponse({"ok": False, "error": err}, status_code=404)
             if want_json
-            else RedirectResponse(url=f"/skills?err={quote(err)}", status_code=303)
+            else m._redirect_with_error(request, "/skills", err)
         )
     role = (form.get("role") or existing["role"]).strip()
     name = (form.get("skill_name") or existing["skill_name"]).strip()
@@ -339,14 +339,14 @@ async def skills_update(request: Request, skill_id: int):
         return (
             JSONResponse({"ok": False, "error": err}, status_code=400)
             if want_json
-            else RedirectResponse(url=f"/skills?err={quote(err)}", status_code=303)
+            else m._redirect_with_error(request, "/skills", err)
         )
     sec_err = _scan_skill_safety(name, content)
     if sec_err:
         return (
             JSONResponse({"ok": False, "error": sec_err}, status_code=400)
             if want_json
-            else RedirectResponse(url=f"/skills?err={quote(sec_err)}", status_code=303)
+            else m._redirect_with_error(request, "/skills", sec_err)
         )
     try:
         await m.db.execute(
@@ -362,7 +362,7 @@ async def skills_update(request: Request, skill_id: int):
         return (
             JSONResponse({"ok": False, "error": err}, status_code=400)
             if want_json
-            else RedirectResponse(url=f"/skills?err={quote(err)}", status_code=303)
+            else m._redirect_with_error(request, "/skills", err)
         )
     log.info("skill_updated_ui", skill_id=skill_id, status=status)
     if want_json:
@@ -382,7 +382,7 @@ async def skills_set_status(request: Request, skill_id: int):
         return (
             JSONResponse({"ok": False, "error": err}, status_code=400)
             if want_json
-            else RedirectResponse(url=f"/skills?err={quote(err)}", status_code=303)
+            else m._redirect_with_error(request, "/skills", err)
         )
     tid = current_tenant_id()
     cursor = await m.db.execute(
@@ -395,7 +395,7 @@ async def skills_set_status(request: Request, skill_id: int):
         return (
             JSONResponse({"ok": False, "error": "skill not found"}, status_code=404)
             if want_json
-            else RedirectResponse(url="/skills?err=Skill+tidak+ditemukan", status_code=303)
+            else m._redirect_with_error(request, "/skills", "Skill tidak ditemukan")
         )
     log.info("skill_status_changed_ui", skill_id=skill_id, status=status)
     if want_json:

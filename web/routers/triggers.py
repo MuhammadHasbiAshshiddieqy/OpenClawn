@@ -4,7 +4,6 @@ import hashlib
 import hmac
 import json
 import uuid
-from urllib.parse import quote
 
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
@@ -54,7 +53,7 @@ async def triggers_page(request: Request):
                 if request.query_params.get("msg", "") in {"created", "updated", "deleted"}
                 else ""
             ),
-            "error": request.query_params.get("err", ""),
+            "error": m._read_flash_error(request),
             **await m._ui_ctx("triggers", request),
         },
     )
@@ -72,7 +71,7 @@ async def triggers_create(request: Request):
         return (
             JSONResponse({"ok": False, "error": err}, status_code=400)
             if want_json
-            else RedirectResponse(url=f"/triggers?err={quote(err)}", status_code=303)
+            else m._redirect_with_error(request, "/triggers", err)
         )
     res = await WebhookTriggerStore(m.db).create(
         slug=str(form.get("slug") or ""),
@@ -85,9 +84,7 @@ async def triggers_create(request: Request):
     if want_json:
         return JSONResponse(res, status_code=200 if res.get("ok") else 400)
     if not res.get("ok"):
-        return RedirectResponse(
-            url=f"/triggers?err={quote(str(res.get('error')))}", status_code=303
-        )
+        return m._redirect_with_error(request, "/triggers", str(res.get("error")))
     return RedirectResponse(url="/triggers?msg=created", status_code=303)
 
 
@@ -359,9 +356,7 @@ async def notifications_create(request: Request):
     if want_json:
         return JSONResponse(res, status_code=200 if res.get("ok") else 400)
     if not res.get("ok"):
-        return RedirectResponse(
-            url=f"/triggers?err={quote(str(res.get('error')))}", status_code=303
-        )
+        return m._redirect_with_error(request, "/triggers", str(res.get("error")))
     return RedirectResponse(url="/triggers?msg=created", status_code=303)
 
 

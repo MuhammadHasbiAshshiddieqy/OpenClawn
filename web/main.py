@@ -6,10 +6,13 @@ secara dinamis lewat `web.runtime.get_main()`) agar kompatibel penuh dengan
 """
 
 import asyncio
+import base64
 import gzip
 import hashlib
 import hmac
+import json
 import os
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import AsyncGenerator, AsyncIterator
@@ -79,6 +82,11 @@ from web.routers import (
 )
 
 CSRF_COOKIE = "openclawn_csrf"
+FLASH_COOKIE = "openclawn_flash"
+_FLASH_MAX_AGE_SEC = 30
+_LARGE_BODY_PATHS = frozenset({"/chat/stream", "/v1/chat/completions"})
+_MAX_LARGE_BODY_BYTES = 20 * 1024 * 1024  # 20 MB (4x4MB vision attachments + text)
+_MAX_DEFAULT_BODY_BYTES = 2 * 1024 * 1024  # 2 MB default cap
 _CSRF_EXEMPT_PATHS = {
     "/chat/stream",
     "/converse/stream",
@@ -93,8 +101,11 @@ _RATE_LIMITED_PATHS = {
     "/converse/stream",
     "/a2a/tasks/send",
     "/v1/chat/completions",
+    "/bots/generate",
+    "/bots/quick-create",
 }
 _rate_limiter = RateLimiter()
+_login_rate_limiter = RateLimiter(max_requests=20, window_sec=60)
 
 db = create_database_manager(CONFIG)
 approval_gate = ApprovalGate(db, CONFIG)
@@ -488,6 +499,123 @@ class _SseSafeGZipMiddleware:
 app.add_middleware(_SseSafeGZipMiddleware)
 
 
+class _PayloadTooLarge(BaseException):
+    """Sentinel exception that cannot be swallowed by route-level `except Exception:`."""
+
+
+class _BodySizeLimitMiddleware:
+    """ASGI middleware enforcing strict request body limits before handlers buffer RAM."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or scope.get("method") in ("GET", "HEAD", "OPTIONS"):
+            await self.app(scope, receive, send)
+            return
+
+        path = scope.get("path", "")
+        max_bytes = _MAX_LARGE_BODY_BYTES if path in _LARGE_BODY_PATHS else _MAX_DEFAULT_BODY_BYTES
+        headers = dict(scope.get("headers") or ())
+        raw_cl = headers.get(b"content-length")
+        if raw_cl:
+            try:
+                if int(raw_cl.decode("ascii")) > max_bytes:
+                    resp = JSONResponse(
+                        {"ok": False, "error": "payload_too_large"}, status_code=413
+                    )
+                    await resp(scope, receive, send)
+                    return
+            except ValueError:
+                pass
+
+        received_bytes = 0
+        started = False
+
+        async def _limited_receive():
+            nonlocal received_bytes
+            msg = await receive()
+            if msg["type"] == "http.request":
+                received_bytes += len(msg.get("body", b""))
+                if received_bytes > max_bytes:
+                    raise _PayloadTooLarge()
+            return msg
+
+        async def _tracking_send(message):
+            nonlocal started
+            if message["type"] == "http.response.start":
+                started = True
+            await send(message)
+
+        try:
+            await self.app(scope, _limited_receive, _tracking_send)
+        except _PayloadTooLarge:
+            if not started:
+                resp = JSONResponse({"ok": False, "error": "payload_too_large"}, status_code=413)
+                await resp(scope, receive, send)
+
+
+app.add_middleware(_BodySizeLimitMiddleware)
+
+
+def _flash_sign(b64_payload: str) -> str:
+    return hmac.new(
+        CONFIG.session_secret.encode("utf-8"),
+        b64_payload.encode("ascii"),
+        hashlib.sha256,
+    ).hexdigest()
+
+
+def _sign_flash_message(message: str) -> str:
+    payload = json.dumps(
+        {"m": (message or "")[:400], "exp": int(time.time()) + _FLASH_MAX_AGE_SEC},
+        separators=(",", ":"),
+        ensure_ascii=False,
+    ).encode("utf-8")
+    b64 = base64.urlsafe_b64encode(payload).decode("ascii").rstrip("=")
+    return f"{b64}.{_flash_sign(b64)}"
+
+
+def _verify_flash_message(cookie_val: str | None) -> str:
+    if not cookie_val or "." not in cookie_val:
+        return ""
+    b64, sig = cookie_val.rsplit(".", 1)
+    expected = _flash_sign(b64)
+    if not hmac.compare_digest(sig, expected):
+        return ""
+    pad = "=" * ((4 - len(b64) % 4) % 4)
+    try:
+        data = json.loads(base64.urlsafe_b64decode((b64 + pad).encode("ascii")).decode("utf-8"))
+        if int(data.get("exp") or 0) < int(time.time()):
+            return ""
+        return str(data.get("m") or "")
+    except Exception:  # noqa: BLE001 — malformed cookie ignored
+        return ""
+
+
+def _redirect_with_error(request: Request, url: str, message: str) -> RedirectResponse:
+    """Redirect 303 with an HMAC-signed short-lived flash cookie instead of `?err=` spoofing."""
+    resp = RedirectResponse(url=url, status_code=303)
+    resp.set_cookie(
+        FLASH_COOKIE,
+        _sign_flash_message(message),
+        max_age=_FLASH_MAX_AGE_SEC,
+        httponly=True,
+        samesite="lax",
+        secure=_is_secure_request(request),
+    )
+    return resp
+
+
+def _read_flash_error(request: Request) -> str:
+    """Verify and consume the signed flash error cookie (marks cookie for deletion on response)."""
+    raw = request.cookies.get(FLASH_COOKIE)
+    if not raw:
+        return ""
+    request.state._clear_flash_cookie = True
+    return _verify_flash_message(raw)
+
+
 @app.middleware("http")
 async def auth_and_csrf_middleware(request: Request, call_next):
     path = request.url.path
@@ -579,11 +707,24 @@ async def auth_and_csrf_middleware(request: Request, call_next):
             ):
                 return JSONResponse({"ok": False, "error": "csrf_failed"}, status_code=403)
 
-    if path in _RATE_LIMITED_PATHS or is_hook_path:
+    is_resume_path = path.startswith("/tasks/") and path.endswith("/resume")
+    if path == "/login" and request.method == "POST":
+        login_key = f"login:{request.client.host if request.client else 'unknown'}"
+        if not _login_rate_limiter.allow(login_key):
+            return JSONResponse(
+                {"ok": False, "error": "rate_limited"},
+                status_code=429,
+                headers={"Retry-After": "60"},
+            )
+
+    if path in _RATE_LIMITED_PATHS or is_hook_path or is_resume_path:
+        tenant_claims_rl = getattr(request.state, "agent_token_claims", None)
         if session_user_id is not None:
             key = f"user:{session_user_id}"
+        elif tenant_claims_rl is not None:
+            key = f"nhi:{tenant_claims_rl.jti}"
         elif request.state.a2a_authenticated:
-            key = "a2a:token"
+            key = f"api:{request.client.host if request.client else 'token'}"
         elif is_hook_path:
             key = f"hook:{path}"
         else:
@@ -622,6 +763,14 @@ async def auth_and_csrf_middleware(request: Request, call_next):
             samesite="lax",
             secure=_is_secure_request(request),
         )
+
+    if getattr(request.state, "_clear_flash_cookie", False):
+        response.delete_cookie(FLASH_COOKIE, samesite="lax")
+
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation()")
 
     return response
 

@@ -2,7 +2,6 @@
 
 import asyncio
 import re
-from urllib.parse import quote
 
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
@@ -67,7 +66,7 @@ async def router_page(request: Request, saved: bool = False):
                 or re.fullmatch(r"ollama_synced_\d+", request.query_params.get("msg") or "")
                 else None
             ),
-            "error": request.query_params.get("err"),
+            "error": m._read_flash_error(request),
             **ui_ctx,
         },
     )
@@ -91,7 +90,7 @@ async def models_add(request: Request):
         return (
             JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
             if want_json
-            else RedirectResponse(url=f"/router?err={quote(str(exc))}", status_code=303)
+            else m._redirect_with_error(request, "/router", str(exc))
         )
     log.info("custom_model_added", provider=res["model"]["provider"], model=res["model"]["model"])
     if want_json:
@@ -123,9 +122,7 @@ async def models_sync_ollama(request: Request):
     if want_json:
         return JSONResponse(res, status_code=200 if res.get("ok") else 502)
     if not res.get("ok"):
-        return RedirectResponse(
-            url=f"/router?err={quote(str(res.get('error') or 'sync failed'))}", status_code=303
-        )
+        return m._redirect_with_error(request, "/router", str(res.get("error") or "sync failed"))
     return RedirectResponse(url=f"/router?msg=ollama_synced_{res.get('added', 0)}", status_code=303)
 
 
@@ -215,7 +212,7 @@ async def settings_page(request: Request, saved: bool = False):
                 }
                 else None
             ),
-            "error": request.query_params.get("err"),
+            "error": m._read_flash_error(request),
             "locales": LOCALES,
             **ui_ctx,
         },
@@ -311,7 +308,7 @@ async def settings_budget_save(request: Request):
             return (
                 JSONResponse({"ok": False, "error": err}, status_code=400)
                 if want_json
-                else RedirectResponse(url=f"/settings?err={quote(err)}#guardrails", status_code=303)
+                else m._redirect_with_error(request, "/settings#guardrails", err)
             )
     try:
         soft_pct = float(form.get("soft_warn_pct") or 80)
@@ -347,7 +344,7 @@ async def vault_set_secret(request: Request):
         return (
             JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
             if want_json
-            else RedirectResponse(url=f"/settings?err={quote(str(exc))}#vault", status_code=303)
+            else m._redirect_with_error(request, "/settings#vault", str(exc))
         )
     log.info("vault_secret_saved", key_name=res["key_name"])
     if want_json:

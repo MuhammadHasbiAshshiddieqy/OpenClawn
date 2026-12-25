@@ -41,8 +41,17 @@ jobs:
       - name: Ruff lint
         run: uv run ruff check .
 
+      - name: Python compileall
+        run: uv run python -m compileall -q core infra memory roles security tools web scripts
+
+      - name: JS syntax check
+        run: node --check web/static/ui.js web/static/chat.js web/static/chat-history.js
+
       - name: Pytest
         run: uv run pytest -q
+
+      - name: Live E2E verification
+        run: uv run python scripts/e2e_live_test.py
 
   postgres-parity:
     runs-on: ubuntu-latest

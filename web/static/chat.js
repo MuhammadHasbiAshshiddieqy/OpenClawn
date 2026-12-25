@@ -998,21 +998,24 @@ function finalizeBody(bodyEl) {
         });
         actions.appendChild(copyBtn);
 
-        const regenBtn = document.createElement('button');
-        regenBtn.type = 'button';
-        regenBtn.className = 'msg-regen-btn';
-        regenBtn.textContent = T.regenerateBtn || 'Regenerate';
-        regenBtn.addEventListener('click', function () {
-            if (activeSingle || activeConvo || modeSelect.value !== 'single') return;
-            let prev = wrap.previousElementSibling;
-            while (prev && !prev.classList.contains('user')) prev = prev.previousElementSibling;
-            const rawPrompt = prev ? (prev.dataset.rawMessage || '') : '';
-            if (!rawPrompt) return;
-            textarea.value = rawPrompt;
-            autoGrow();
-            sendMessage();
-        });
-        actions.appendChild(regenBtn);
+        let prevUser = wrap.previousElementSibling;
+        while (prevUser && !prevUser.classList.contains('user')) prevUser = prevUser.previousElementSibling;
+        const hasTextPrompt = !!(prevUser && (prevUser.dataset.rawMessage || '').trim());
+        if (hasTextPrompt) {
+            const regenBtn = document.createElement('button');
+            regenBtn.type = 'button';
+            regenBtn.className = 'msg-regen-btn';
+            regenBtn.textContent = T.regenerateBtn || 'Regenerate';
+            regenBtn.addEventListener('click', function () {
+                if (activeSingle || activeConvo || modeSelect.value !== 'single') return;
+                const rawPrompt = prevUser.dataset.rawMessage || '';
+                if (!rawPrompt) return;
+                textarea.value = rawPrompt;
+                autoGrow();
+                sendMessage();
+            });
+            actions.appendChild(regenBtn);
+        }
 
         const eventId = bodyEl.dataset.eventId;
         if (eventId) {

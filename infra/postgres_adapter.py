@@ -70,6 +70,8 @@ class _ExecResult:
 class PostgresDatabaseManager:
     """Adapter PostgreSQL pluggable yang mengikuti interface `DatabaseManager`."""
 
+    dialect: str = "postgres"
+
     def __init__(self, config: AppConfig, pool: Any = None):
         self._url = config.database_url
         self._pool = pool

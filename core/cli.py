@@ -179,6 +179,16 @@ async def _cmd_eval(args: argparse.Namespace) -> int:
 
 
 def _cmd_serve(args: argparse.Namespace) -> int:
+    if args.workers > 1 and not getattr(args, "allow_unsafe_multiworker", False):
+        print(
+            "ERROR: OpenCLAWN uses in-process state for HITL approval futures, kill-switch "
+            "cache, SSE broker (RUNTIME_EVENTS), and background schedulers.\n"
+            "Use --workers 1 (uvloop async handles high concurrency), or pass "
+            "--allow-unsafe-multiworker only if you understand the split-brain risks.",
+            file=sys.stderr,
+        )
+        return 2
+
     import uvicorn
 
     try:
@@ -233,7 +243,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_srv = sub.add_parser("serve", help="Run OpenCLAWN server with uvloop + httptools")
     p_srv.add_argument("--host", default="127.0.0.1", help="Bind host")
     p_srv.add_argument("--port", type=int, default=8000, help="Bind port")
-    p_srv.add_argument("--workers", type=int, default=1, help="Worker processes")
+    p_srv.add_argument("--workers", type=int, default=1, help="Worker processes (default 1)")
+    p_srv.add_argument(
+        "--allow-unsafe-multiworker",
+        action="store_true",
+        help="Allow --workers > 1 despite in-process approval/SSE/scheduler state",
+    )
     p_srv.add_argument("--reload", action="store_true", help="Enable dev auto-reload")
 
     p_eval = sub.add_parser("eval", help="Run trajectory evaluation golden suite")
@@ -272,6 +287,8 @@ def _cmd_mcp_serve(args: argparse.Namespace) -> int:
 
 
 async def _cmd_doctor(args: argparse.Namespace) -> int:
+    from pathlib import Path
+
     from core.llm_client import check_ollama_reachable
 
     cfg = replace(CONFIG, db_path=args.db or CONFIG.db_path)
@@ -286,22 +303,27 @@ async def _cmd_doctor(args: argparse.Namespace) -> int:
     db_ok = False
     audit_ok = False
     audit_detail = "skipped"
-    db = create_database_manager(cfg)
-    try:
-        await db.run_migration("migrations/001_initial.sql")
-        await db.fetchone("SELECT 1 AS ok")
-        db_ok = True
-        chain_res = await AuditChain(db).verify()
-        audit_ok = bool(chain_res.get("ok"))
-        audit_detail = f"checked={chain_res.get('checked', 0)}" + (
-            f" ({chain_res.get('reason')})" if not audit_ok and chain_res.get("reason") else ""
-        )
-    except Exception as exc:  # noqa: BLE001 — doctor reports failures clearly
-        checks["database"] = {"ok": False, "detail": str(exc)}
+    if not cfg.database_url and not Path(cfg.db_path).exists():
+        checks["database"] = {
+            "ok": False,
+            "detail": f"database file not found: {cfg.db_path}",
+        }
     else:
-        checks["database"] = {"ok": True, "detail": cfg.db_path}
-    finally:
-        await db.close()
+        db = create_database_manager(cfg)
+        try:
+            await db.fetchone("SELECT 1 AS ok")
+            db_ok = True
+            chain_res = await AuditChain(db).verify()
+            audit_ok = bool(chain_res.get("ok"))
+            audit_detail = f"checked={chain_res.get('checked', 0)}" + (
+                f" ({chain_res.get('reason')})" if not audit_ok and chain_res.get("reason") else ""
+            )
+        except Exception as exc:  # noqa: BLE001 — doctor reports failures clearly
+            checks["database"] = {"ok": False, "detail": str(exc)}
+        else:
+            checks["database"] = {"ok": True, "detail": cfg.db_path}
+        finally:
+            await db.close()
     checks["audit_chain"] = {"ok": audit_ok, "detail": audit_detail}
 
     ollama_ok = await check_ollama_reachable(cfg.ollama_base, timeout=1.0)

@@ -1,7 +1,5 @@
 """Trajectory evaluation dashboard & runner routes (/evals)."""
 
-from urllib.parse import quote
-
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
@@ -31,8 +29,12 @@ async def evals_page(request: Request):
             "latest": latest,
             "builtin_cases": BUILTIN_GOLDEN_SUITE,
             "roles": m.available_roles(),
-            "notice": request.query_params.get("notice", ""),
-            "error": request.query_params.get("err", ""),
+            "notice": (
+                request.query_params.get("notice", "")
+                if request.query_params.get("notice", "") in {"passed", "failed"}
+                else ""
+            ),
+            "error": m._read_flash_error(request),
             **await m._ui_ctx("evals", request),
         },
     )
@@ -81,7 +83,7 @@ async def evals_run(request: Request):
         return (
             JSONResponse({"ok": False, "error": err}, status_code=400)
             if want_json
-            else RedirectResponse(url=f"/evals?err={quote(err)}", status_code=303)
+            else m._redirect_with_error(request, "/evals", err)
         )
 
     try:
@@ -94,7 +96,7 @@ async def evals_run(request: Request):
         return (
             JSONResponse({"ok": False, "error": err}, status_code=400)
             if want_json
-            else RedirectResponse(url=f"/evals?err={quote(err)}", status_code=303)
+            else m._redirect_with_error(request, "/evals", err)
         )
 
     report = await TrajectoryEvaluator(m.db, m.CONFIG).run_suite(

@@ -508,7 +508,11 @@ class AgentLoop:
         # 5. Route (soul-aware) + log [#1]
         self.router.threshold_offset = threshold_offset
         self.router.model_map = model_map
-        route = self.router.decide(messages, user_message)
+        route = (
+            self.router.decide(messages, user_message, has_images=True)
+            if normalized_images
+            else self.router.decide(messages, user_message)
+        )
         if override:
             ov_provider, ov_model = override
             route.reason = f"[override→{ov_provider}:{ov_model}] {route.reason}"

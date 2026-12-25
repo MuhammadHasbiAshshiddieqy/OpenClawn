@@ -6,6 +6,7 @@ from infra.config import CONFIG, AppConfig
 from infra.database import DatabaseManager
 from infra.logging import log
 from infra.settings import SettingsStore
+from infra.sql_dialect import pg_fts_query
 from infra.tenant import current_tenant_id
 from memory.hybrid_search import HybridMemoryIndex, rrf_fuse
 from memory.search import fts5_query
@@ -179,12 +180,29 @@ class MemoryManager:
                 return []
             owner_sql, owner_params = l4_owner_filter(self.user_id)
             try:
-                l4_rows = await self.db.fetchall(
-                    f"""SELECT summary FROM memory_l4
-                       WHERE role=? AND memory_l4 MATCH ? AND {owner_sql}
-                       ORDER BY rank LIMIT 3""",
-                    (self.role, match, *owner_params),
-                )
+                if getattr(self.db, "dialect", "sqlite") == "postgres":
+                    pg_q = pg_fts_query(query)
+                    if not pg_q:
+                        return []
+                    l4_rows = await self.db.fetchall(
+                        f"""SELECT summary FROM memory_l4
+                           WHERE role=?
+                             AND to_tsvector('simple', COALESCE(summary, '') || ' ' || COALESCE(full_content, ''))
+                                 @@ plainto_tsquery('simple', ?)
+                             AND {owner_sql}
+                           ORDER BY ts_rank(
+                               to_tsvector('simple', COALESCE(summary, '') || ' ' || COALESCE(full_content, '')),
+                               plainto_tsquery('simple', ?)
+                           ) DESC LIMIT 3""",
+                        (self.role, pg_q, *owner_params, pg_q),
+                    )
+                else:
+                    l4_rows = await self.db.fetchall(
+                        f"""SELECT summary FROM memory_l4
+                           WHERE role=? AND memory_l4 MATCH ? AND {owner_sql}
+                           ORDER BY rank LIMIT 3""",
+                        (self.role, match, *owner_params),
+                    )
                 return [r["summary"] for r in l4_rows]
             except Exception as e:
                 log.debug("fts5_load_skipped", role=self.role, error=str(e))

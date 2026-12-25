@@ -5,6 +5,7 @@ import re
 
 from infra.database import DatabaseManager
 from infra.logging import log
+from infra.sql_dialect import pg_fts_query
 
 SPECIFIC_TERMS = ["bug", "error", "oauth", "api", "deploy", "fix", "crash"]
 
@@ -43,11 +44,27 @@ class SessionSearch:
         if not match:  # query tanpa token kata → tak ada yang bisa dicari
             return []
         try:
-            rows = await self.db.fetchall(
-                """SELECT summary FROM memory_l4
-                   WHERE role=? AND memory_l4 MATCH ? ORDER BY rank LIMIT ?""",
-                (self.role, match, limit),
-            )
+            if getattr(self.db, "dialect", "sqlite") == "postgres":
+                pg_q = pg_fts_query(query)
+                if not pg_q:
+                    return []
+                rows = await self.db.fetchall(
+                    """SELECT summary FROM memory_l4
+                       WHERE role=?
+                         AND to_tsvector('simple', COALESCE(summary, '') || ' ' || COALESCE(full_content, ''))
+                             @@ plainto_tsquery('simple', ?)
+                       ORDER BY ts_rank(
+                           to_tsvector('simple', COALESCE(summary, '') || ' ' || COALESCE(full_content, '')),
+                           plainto_tsquery('simple', ?)
+                       ) DESC LIMIT ?""",
+                    (self.role, pg_q, pg_q, limit),
+                )
+            else:
+                rows = await self.db.fetchall(
+                    """SELECT summary FROM memory_l4
+                       WHERE role=? AND memory_l4 MATCH ? ORDER BY rank LIMIT ?""",
+                    (self.role, match, limit),
+                )
             return [r["summary"] for r in rows]
         except Exception as e:
             # FTS5 syntax error atau table belum ada → skip gracefully, tapi tetap log.

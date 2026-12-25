@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-from urllib.parse import quote
 
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
@@ -63,7 +62,7 @@ async def tools_page(request: Request):
                 if request.query_params.get("msg") in {"created", "updated", "toggled", "deleted"}
                 else ""
             ),
-            "error": request.query_params.get("error"),
+            "error": m._read_flash_error(request),
             **await m._ui_ctx("tools", request),
         },
     )
@@ -113,9 +112,7 @@ async def tools_create(request: Request):
     if want_json:
         return JSONResponse(res, status_code=200 if res.get("ok") else 400)
     if not res.get("ok"):
-        return RedirectResponse(
-            url=f"/tools?error={quote(str(res.get('error') or 'error'))}", status_code=303
-        )
+        return m._redirect_with_error(request, "/tools", str(res.get("error") or "error"))
     return RedirectResponse(url="/tools?msg=created", status_code=303)
 
 
@@ -156,9 +153,7 @@ async def tools_update(request: Request, tool_id: int):
     if want_json:
         return JSONResponse(res, status_code=200 if res.get("ok") else 400)
     if not res.get("ok"):
-        return RedirectResponse(
-            url=f"/tools?error={quote(str(res.get('error') or 'error'))}", status_code=303
-        )
+        return m._redirect_with_error(request, "/tools", str(res.get("error") or "error"))
     return RedirectResponse(url="/tools?msg=updated", status_code=303)
 
 

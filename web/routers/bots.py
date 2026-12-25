@@ -1,7 +1,6 @@
 """Orca-style Bot Builder routes: /bots, /bots/list, /bots/generate, /bots/create, /bots/quick-create, /bots/{slug}/export, /bots/{slug}/update, /bots/{slug}/delete."""
 
 from pathlib import Path
-from urllib.parse import quote
 
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
@@ -57,8 +56,12 @@ async def bots_page(request: Request):
             "tool_presets": TOOL_PRESETS,
             "policy_presets": list(POLICY_PRESETS.keys()),
             "palette": ACCENT_PALETTE,
-            "notice": request.query_params.get("notice", ""),
-            "error": request.query_params.get("error", ""),
+            "notice": (
+                request.query_params.get("notice", "")
+                if request.query_params.get("notice", "") in {"created", "updated", "deleted"}
+                else ""
+            ),
+            "error": m._read_flash_error(request),
             **await m._ui_ctx("bots", request),
         },
     )
@@ -109,10 +112,12 @@ async def bots_create(request: Request):
     except ValueError as exc:
         if want_json:
             return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
-        return RedirectResponse(url=f"/bots?error={quote(str(exc))}", status_code=303)
+        return m._redirect_with_error(request, "/bots", str(exc))
     log.info("bot_created", slug=bot["slug"], tools=len(bot["tools"]))
     if want_json:
         return JSONResponse({"ok": True, "bot": bot, "chat_url": f"/?role={bot['slug']}"})
+    from urllib.parse import quote
+
     return RedirectResponse(url=f"/?role={quote(bot['slug'])}", status_code=303)
 
 
@@ -126,7 +131,7 @@ async def bots_quick_create(request: Request):
     if not prompt:
         if want_json:
             return JSONResponse({"ok": False, "error": "prompt is required"}, status_code=400)
-        return RedirectResponse(url="/bots?error=Prompt+is+required", status_code=303)
+        return m._redirect_with_error(request, "/bots", "Prompt is required")
     use_llm = str(form.get("use_llm") or "").lower() in ("1", "true", "on", "yes")
     llm = LLMClient(Vault(db=m.db), m.CONFIG, db=m.db) if use_llm else None
     spec = await generate_bot_from_prompt(prompt, llm=llm, use_llm=use_llm)
@@ -136,15 +141,19 @@ async def bots_quick_create(request: Request):
     except ValueError as exc:
         if want_json:
             return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
-        return RedirectResponse(url=f"/bots?error={quote(str(exc))}", status_code=303)
+        return m._redirect_with_error(request, "/bots", str(exc))
     log.info("bot_quick_created", slug=bot["slug"], source=spec.get("source"))
     if want_json:
         return JSONResponse({"ok": True, "bot": bot, "chat_url": f"/?role={bot['slug']}"})
+    from urllib.parse import quote
+
     return RedirectResponse(url=f"/?role={quote(bot['slug'])}", status_code=303)
 
 
 @router.get("/bots/{slug}/export")
-async def bots_export(slug: str):
+async def bots_export(slug: str, request: Request):
+    m = get_main()
+    m._require_role(request, "member")
     clean = (slug or "").strip().lower()
     if not SLUG_RE.match(clean) or clean not in available_roles():
         return JSONResponse({"ok": False, "error": "not found"}, status_code=404)
@@ -182,7 +191,7 @@ async def bots_update(slug: str, request: Request):
     except ValueError as exc:
         if want_json:
             return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
-        return RedirectResponse(url=f"/bots?error={quote(str(exc))}", status_code=303)
+        return m._redirect_with_error(request, "/bots", str(exc))
     log.info("bot_updated", slug=bot["slug"])
     if want_json:
         return JSONResponse({"ok": True, "bot": bot})
@@ -199,7 +208,7 @@ async def bots_delete(slug: str, request: Request):
     except ValueError as exc:
         if want_json:
             return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
-        return RedirectResponse(url=f"/bots?error={quote(str(exc))}", status_code=303)
+        return m._redirect_with_error(request, "/bots", str(exc))
     if want_json:
         return JSONResponse({"ok": ok}, status_code=200 if ok else 404)
     return RedirectResponse(url="/bots?notice=deleted", status_code=303)

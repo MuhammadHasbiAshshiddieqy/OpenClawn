@@ -120,6 +120,8 @@ class DatabaseManager:
     dibutuhkan untuk exponential decay di skill_decay.py.
     """
 
+    dialect: str = "sqlite"
+
     def __init__(self, config: AppConfig):
         self._path = config.db_path
         self._conn: aiosqlite.Connection | None = None

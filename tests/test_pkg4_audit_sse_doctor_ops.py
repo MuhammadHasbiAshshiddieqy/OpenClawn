@@ -163,8 +163,18 @@ async def test_runtime_events_tenant_isolation_and_sse(tmp_path, monkeypatch):
 
 
 def test_cli_doctor_and_backup_and_compose(tmp_path, capsys):
+    import asyncio
+
     db_file = tmp_path / "ops.db"
     bkp_dir = tmp_path / "backups"
+
+    # Initialize DB first because `openclawn doctor` is strictly read-only.
+    async def _init_db():
+        d = DatabaseManager(replace(wm.CONFIG, db_path=str(db_file)))
+        await d.run_migration("migrations/001_initial.sql")
+        await d.close()
+
+    asyncio.run(_init_db())
 
     rc_doc = cli_main(["doctor", "--db", str(db_file), "--json"])
     doc_out = json.loads(capsys.readouterr().out)

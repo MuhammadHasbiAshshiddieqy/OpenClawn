@@ -1,7 +1,5 @@
 """Saved prompt template library routes (/prompts)."""
 
-from urllib.parse import quote
-
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
@@ -35,7 +33,7 @@ async def prompts_page(request: Request):
             "roles": m.available_roles(),
             "can_edit": can_edit,
             "msg": raw_msg if raw_msg in {"created", "deleted"} else "",
-            "error": request.query_params.get("err", ""),
+            "error": m._read_flash_error(request),
             **await m._ui_ctx("prompts", request),
         },
     )
@@ -83,7 +81,7 @@ async def prompts_create(request: Request):
         return (
             JSONResponse({"ok": False, "error": err}, status_code=400)
             if want_json
-            else RedirectResponse(url=f"/prompts?err={quote(err)}", status_code=303)
+            else m._redirect_with_error(request, "/prompts", err)
         )
 
     user = getattr(request.state, "user", None)
@@ -97,7 +95,7 @@ async def prompts_create(request: Request):
         return (
             JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
             if want_json
-            else RedirectResponse(url=f"/prompts?err={quote(str(exc))}", status_code=303)
+            else m._redirect_with_error(request, "/prompts", str(exc))
         )
     if want_json:
         return JSONResponse({"ok": True, "prompt": item}, status_code=200)
@@ -119,7 +117,7 @@ async def prompts_delete(template_id: int, request: Request):
         return (
             JSONResponse({"ok": False, "error": "not found or forbidden"}, status_code=404)
             if want_json
-            else RedirectResponse(url="/prompts?err=not_found", status_code=303)
+            else m._redirect_with_error(request, "/prompts", "Prompt not found or forbidden")
         )
     if want_json:
         return JSONResponse({"ok": True})

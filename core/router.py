@@ -36,6 +36,29 @@ class RouteDecision:
     soul_upgrade_hit: bool
 
 
+_NON_VISION_MODEL_PREFIXES = (
+    "deepseek-r1",
+    "qwen2.5:",
+    "qwen2.5-",
+    "llama3.1",
+    "llama3:",
+    "mistral",
+    "codellama",
+    "phi3",
+)
+
+
+def _is_vision_capable(provider: str, model: str) -> bool:
+    """Return True when the provider/model pair supports image attachments."""
+    prov = (provider or "").strip().lower()
+    if prov in ("anthropic", "gemini", "openai", "openai_compat"):
+        return True
+    mdl = (model or "").strip().lower()
+    if any(mdl.startswith(p) for p in _NON_VISION_MODEL_PREFIXES):
+        return False
+    return True
+
+
 class SmartRouter:
     """
     Soul-aware router. Audit #1: membaca soul.toml role aktif saat __init__,
@@ -114,7 +137,7 @@ class SmartRouter:
         with open(soul_path, "rb") as f:
             return tomllib.load(f)
 
-    def decide(self, messages: list, query: str) -> RouteDecision:
+    def decide(self, messages: list, query: str, *, has_images: bool = False) -> RouteDecision:
         dims = self._dimensions(messages, query)
         soul_hit = self._kw_hit(self.soul_upgrade_kw, query)
         dims["soul_upgrade_hit"] = int(soul_hit)
@@ -147,13 +170,34 @@ class SmartRouter:
         # Pakai peta aktif (default MODELS, atau override dari /router); fallback ke
         # MODELS bila tier tak ada di peta override (jaga-jaga peta korup/parsial).
         model, provider, cost = self.model_map.get(complexity, self.MODELS[complexity])
+        reason = self._explain(complexity, soul_hit)
+        if has_images and not _is_vision_capable(provider, model):
+            vision_pick = next(
+                (
+                    self.model_map.get(tier, self.MODELS[tier])
+                    for tier in (
+                        Complexity.TRIVIAL,
+                        Complexity.SIMPLE,
+                        Complexity.MODERATE,
+                        Complexity.COMPLEX,
+                        Complexity.CRITICAL,
+                    )
+                    if _is_vision_capable(
+                        self.model_map.get(tier, self.MODELS[tier])[1],
+                        self.model_map.get(tier, self.MODELS[tier])[0],
+                    )
+                ),
+                ("gemma4:e4b", "ollama", 0.0),
+            )
+            model, provider, cost = vision_pick
+            reason = f"[vision] {reason}"
 
         return RouteDecision(
             model=model,
             provider=provider,
             complexity=complexity,
             complexity_score=score,
-            reason=self._explain(complexity, soul_hit),
+            reason=reason,
             cost_per_1k=cost,
             dimensions=dims,
             soul_upgrade_hit=soul_hit,
