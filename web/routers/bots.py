@@ -81,7 +81,7 @@ async def bots_generate_preview(request: Request):
     if not prompt:
         return JSONResponse({"ok": False, "error": "prompt is required"}, status_code=400)
     use_llm = bool(body.get("use_llm", False))
-    llm = LLMClient(Vault(), m.CONFIG) if use_llm else None
+    llm = LLMClient(Vault(db=m.db), m.CONFIG, db=m.db) if use_llm else None
     spec = await generate_bot_from_prompt(prompt, llm=llm, use_llm=use_llm)
     spec["slug"] = ensure_unique_slug(spec["slug"])
     return {"ok": True, "bot": spec}
@@ -128,7 +128,7 @@ async def bots_quick_create(request: Request):
             return JSONResponse({"ok": False, "error": "prompt is required"}, status_code=400)
         return RedirectResponse(url="/bots?error=Prompt+is+required", status_code=303)
     use_llm = str(form.get("use_llm") or "").lower() in ("1", "true", "on", "yes")
-    llm = LLMClient(Vault(), m.CONFIG) if use_llm else None
+    llm = LLMClient(Vault(db=m.db), m.CONFIG, db=m.db) if use_llm else None
     spec = await generate_bot_from_prompt(prompt, llm=llm, use_llm=use_llm)
     spec["slug"] = ensure_unique_slug(spec["slug"])
     try:

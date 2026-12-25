@@ -6,6 +6,7 @@ menambah `opentelemetry-sdk` ke `pyproject.toml`.
 """
 
 from infra.database import DatabaseManager
+from infra.tenant import current_tenant_id
 
 OTEL_GENAI_SCHEMA_URL = "https://opentelemetry.io/schemas/1.28.0"
 
@@ -14,16 +15,19 @@ async def build_otel_genai_snapshot(
     db: DatabaseManager,
     service_name: str = "openclawn",
     limit: int = 50,
+    tenant_id: str | None = None,
 ) -> dict:
     """Bangun snapshot JSON OTel GenAI (metrics agregat + recent spans)."""
+    tid = current_tenant_id(tenant_id)
     rows = await db.fetchall(
         """SELECT id, session_id, role, provider, model_chosen, complexity_label,
                   tokens_in, tokens_out, latency_ms, fallback_used, had_correction,
                   agent_identity, created_at
            FROM routing_events
+           WHERE (tenant_id=? OR (?='default' AND tenant_id IS NULL))
            ORDER BY id DESC
            LIMIT ?""",
-        (limit,),
+        (tid, tid, limit),
     )
 
     recent_spans: list[dict] = []

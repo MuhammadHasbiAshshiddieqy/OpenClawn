@@ -34,7 +34,7 @@ from core.runtime_control import RUNTIME_CONTROL
 from core.starter_skills import ensure_starter_skills
 from core.sandbox_reaper import SandboxReaper
 from infra.config import CONFIG
-from infra.database import DatabaseManager
+from infra.database import create_database_manager
 from infra.i18n import translator
 from infra.logging import log, setup_logging
 from infra.settings import SettingsStore
@@ -83,7 +83,7 @@ _CSRF_EXEMPT_PATHS = {
 _RATE_LIMITED_PATHS = {"/chat/stream", "/converse/stream", "/a2a/tasks/send"}
 _rate_limiter = RateLimiter()
 
-db = DatabaseManager(CONFIG)
+db = create_database_manager(CONFIG)
 approval_gate = ApprovalGate(db, CONFIG)
 question_gate = QuestionGate(CONFIG)
 
@@ -565,6 +565,7 @@ async def auth_and_csrf_middleware(request: Request, call_next):
         if tenant_claims is not None
         else (getattr(user_obj, "tenant_id", None) or "default")
     )
+    request.state.tenant_id = resolved_tenant
     tenant_tok = CURRENT_TENANT_ID.set(resolved_tenant)
     try:
         response = await call_next(request)

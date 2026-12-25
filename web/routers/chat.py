@@ -15,6 +15,7 @@ from core.llm_client import check_ollama_reachable
 from infra.chat_sessions import ChatSessionStore
 from infra.logging import log
 from infra.settings import SettingsStore
+from infra.tenant import CURRENT_TENANT_ID, current_tenant_id
 from infra.workspace import (
     SessionWorkspaceStore,
     WorkspaceViolation,
@@ -26,6 +27,10 @@ from tools import TOOL_REGISTRY
 from web.runtime import get_main
 
 router = APIRouter()
+
+
+def _req_tenant(request: Request) -> str:
+    return current_tenant_id(getattr(request.state, "tenant_id", None))
 
 
 @router.get("/", response_class=HTMLResponse)
@@ -92,7 +97,11 @@ async def chat_stream(request: Request):
         return HTMLResponse("")
     if role not in m.available_roles():
         raise StarletteHTTPException(status_code=400, detail="role tidak dikenal")
-    existing_owner = await ChatSessionStore(m.db).get_owner(session_id)
+    req_tenant = _req_tenant(request)
+    session_store = ChatSessionStore(m.db, tenant_id=req_tenant)
+    if not await session_store.belongs_to_tenant(session_id):
+        raise StarletteHTTPException(status_code=403, detail="forbidden")
+    existing_owner = await session_store.get_owner(session_id)
     if not m._can_access_owned_resource(request, existing_owner):
         raise StarletteHTTPException(status_code=403, detail="forbidden")
 
@@ -112,6 +121,7 @@ async def chat_stream(request: Request):
             workdir_roots=workdir_roots,
             access_role=m._access_role_of(request),
             trust_mode=trust_mode,
+            tenant_id=req_tenant,
         ),
         db=m.db,
         approval=m.approval_gate,
@@ -119,12 +129,14 @@ async def chat_stream(request: Request):
     )
 
     async def generate():
-        if workdir_err:
-            yield f"event: error\ndata: {json.dumps({'text': workdir_err})}\n\n"
-            yield "event: done\ndata: [DONE]\n\n"
-            return
-        await ChatSessionStore(m.db).ensure_created(session_id, role, owner_user_id=owner_user_id)
+        tenant_tok = CURRENT_TENANT_ID.set(req_tenant)
         try:
+            if workdir_err:
+                yield f"event: error\ndata: {json.dumps({'text': workdir_err})}\n\n"
+                return
+            await ChatSessionStore(m.db, tenant_id=req_tenant).ensure_created(
+                session_id, role, owner_user_id=owner_user_id
+            )
             async for event in agent.run(message):
                 if event.type == "token":
                     yield f"event: token\ndata: {json.dumps(event.text)}\n\n"
@@ -162,6 +174,7 @@ async def chat_stream(request: Request):
             msg = json.dumps({"text": str(exc)})
             yield f"event: error\ndata: {msg}\n\n"
         finally:
+            CURRENT_TENANT_ID.reset(tenant_tok)
             yield "event: done\ndata: [DONE]\n\n"
 
     return StreamingResponse(
@@ -191,7 +204,8 @@ def _time_bucket(updated_at: str, now: datetime) -> str:
 @router.get("/chat-sessions")
 async def list_chat_sessions(request: Request):
     m = get_main()
-    sessions = await ChatSessionStore(m.db).list_active(
+    req_tenant = _req_tenant(request)
+    sessions = await ChatSessionStore(m.db, tenant_id=req_tenant).list_active(
         owner_user_id=m._session_owner_filter(request),
         strict_ownership=m.CONFIG.strict_ownership,
     )
@@ -206,7 +220,10 @@ async def list_chat_sessions(request: Request):
 @router.get("/chat-sessions/{session_id}/turns")
 async def get_chat_session_turns(request: Request, session_id: str):
     m = get_main()
-    owner = await ChatSessionStore(m.db).get_owner(session_id)
+    store = ChatSessionStore(m.db, tenant_id=_req_tenant(request))
+    if not await store.belongs_to_tenant(session_id):
+        raise StarletteHTTPException(status_code=403, detail="forbidden")
+    owner = await store.get_owner(session_id)
     if not m._can_access_owned_resource(request, owner):
         raise StarletteHTTPException(status_code=403, detail="forbidden")
     turns = await MemoryManager(role="", session_id=session_id, db=m.db).load_turns(limit=500)
@@ -217,10 +234,13 @@ async def get_chat_session_turns(request: Request, session_id: str):
 async def delete_chat_session(request: Request, session_id: str):
     m = get_main()
     m._require_role(request, "member")
-    owner = await ChatSessionStore(m.db).get_owner(session_id)
+    store = ChatSessionStore(m.db, tenant_id=_req_tenant(request))
+    if not await store.belongs_to_tenant(session_id):
+        raise StarletteHTTPException(status_code=403, detail="forbidden")
+    owner = await store.get_owner(session_id)
     if not m._can_access_owned_resource(request, owner):
         raise StarletteHTTPException(status_code=403, detail="forbidden")
-    await ChatSessionStore(m.db).soft_delete(session_id)
+    await store.soft_delete(session_id)
     return {"ok": True}
 
 
@@ -258,6 +278,7 @@ async def converse_stream(request: Request):
     except ValueError as e:
         return HTMLResponse(f"event: error\ndata: {json.dumps({'text': str(e)})}\n\n")
 
+    req_tenant = _req_tenant(request)
     current_user = getattr(request.state, "user", None)
     owner_user_id = str(current_user.id) if current_user else None
 
@@ -281,6 +302,7 @@ async def converse_stream(request: Request):
                 access_role=m._access_role_of(request),
                 persist_history=False,
                 trust_mode=trust_mode,
+                tenant_id=req_tenant,
             ),
             db=m.db,
             approval=m.approval_gate,
@@ -299,6 +321,7 @@ async def converse_stream(request: Request):
     )
 
     async def generate():
+        tenant_tok = CURRENT_TENANT_ID.set(req_tenant)
         try:
             async for ev in orch.run(message):
                 if ev.type == "turn":
@@ -331,6 +354,7 @@ async def converse_stream(request: Request):
             log.error("converse_stream_failed", session=session_id, error=str(exc))
             yield f"event: error\ndata: {json.dumps({'text': str(exc)})}\n\n"
         finally:
+            CURRENT_TENANT_ID.reset(tenant_tok)
             if m._conversations.get(session_id) is control:
                 m._conversations.pop(session_id, None)
                 m._conversation_owners.pop(session_id, None)
@@ -390,7 +414,10 @@ async def workspace_download(request: Request, path: str, session_id: str = ""):
     m = get_main()
     root = m.CONFIG.workspace_root
     if session_id:
-        owner = await ChatSessionStore(m.db).get_owner(session_id)
+        store = ChatSessionStore(m.db, tenant_id=_req_tenant(request))
+        if not await store.belongs_to_tenant(session_id):
+            raise StarletteHTTPException(status_code=403, detail="forbidden")
+        owner = await store.get_owner(session_id)
         if not m._can_access_owned_resource(request, owner):
             raise StarletteHTTPException(status_code=403, detail="forbidden")
         custom_root = await SessionWorkspaceStore(m.db).get(session_id)
@@ -416,7 +443,10 @@ async def answer(request: Request):
     text = (form.get("answer") or "").strip()
     if not session_id or not text:
         return {"ok": False, "error": "session_id dan answer wajib"}
-    owner = await ChatSessionStore(m.db).get_owner(session_id)
+    store = ChatSessionStore(m.db, tenant_id=_req_tenant(request))
+    if not await store.belongs_to_tenant(session_id):
+        return JSONResponse({"ok": False, "error": "forbidden"}, status_code=403)
+    owner = await store.get_owner(session_id)
     if not m._can_access_owned_resource(request, owner):
         return JSONResponse({"ok": False, "error": "forbidden"}, status_code=403)
     resolved = m.question_gate.resolve_by_session(session_id, text)

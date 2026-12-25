@@ -9,6 +9,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from core.skill_pack import SkillPack
 from core.starter_skills import ensure_starter_skills
 from infra.logging import log
+from infra.tenant import current_tenant_id
 from infra.users import role_at_least
 from memory.curator import SkillCuratorManager
 from memory.layers import MemoryManager
@@ -46,13 +47,16 @@ async def _load_user_profiles(m, uid: str) -> list[dict]:
 @router.get("/skills", response_class=HTMLResponse)
 async def skills_page(request: Request):
     m = get_main()
+    tid = current_tenant_id()
     rows = await m.db.fetchall(
         """SELECT id, role, skill_name, trigger_pattern, skill_content, status,
                   confidence, generator_model, version,
                   use_count, last_used_at, decay_score, created_at, visibility,
                   julianday('now') - julianday(COALESCE(last_used_at, created_at)) AS days_idle
            FROM skills
-           ORDER BY status='archived', role, decay_score DESC, skill_name"""
+           WHERE (tenant_id=? OR (?='default' AND tenant_id IS NULL))
+           ORDER BY status='archived', role, decay_score DESC, skill_name""",
+        (tid, tid),
     )
     base = m.CONFIG.skill_decay_base
     threshold = m.CONFIG.skill_archive_threshold
@@ -86,7 +90,9 @@ async def skills_page(request: Request):
            FROM curation_log ORDER BY id DESC LIMIT 20"""
     )
     uid = _caller_user_id(m, request)
-    memory_facts = await MemoryManager(role="", session_id="", db=m.db, user_id=uid).list_facts()
+    memory_facts = await MemoryManager(
+        role="", session_id="", db=m.db, user_id=uid, tenant_id=tid
+    ).list_facts()
     user_profiles = await _load_user_profiles(m, uid)
     return m.templates.TemplateResponse(
         request,
@@ -154,9 +160,11 @@ async def skills_set_visibility(request: Request):
         skill_id = 0
     visibility = (form.get("visibility") or "").strip()
     if skill_id and visibility in ("private", "shared"):
+        tid = current_tenant_id()
         cursor = await m.db.execute(
-            "UPDATE skills SET visibility=? WHERE id=? AND visibility != 'inherited'",
-            (visibility, skill_id),
+            "UPDATE skills SET visibility=? WHERE id=? AND visibility != 'inherited' "
+            "AND (tenant_id=? OR (?='default' AND tenant_id IS NULL))",
+            (visibility, skill_id, tid, tid),
         )
         if cursor.rowcount:
             log.info("skill_visibility_changed", skill_id=skill_id, visibility=visibility)
@@ -247,13 +255,14 @@ async def skills_create(request: Request):
             if want_json
             else RedirectResponse(url=f"/skills?err={quote(sec_err)}", status_code=303)
         )
+    tid = current_tenant_id()
     try:
         await m.db.execute(
             """INSERT INTO skills
-               (role, skill_name, trigger_pattern, skill_content, visibility, status,
+               (tenant_id, role, skill_name, trigger_pattern, skill_content, visibility, status,
                 confidence, generator_model, decay_score, version)
-               VALUES (?, ?, ?, ?, ?, ?, 5.0, 'manual:ui', 1.0, 1)""",
-            (role, name[:120], trigger, content, visibility, status),
+               VALUES (?, ?, ?, ?, ?, ?, ?, 5.0, 'manual:ui', 1.0, 1)""",
+            (tid, role, name[:120], trigger, content, visibility, status),
         )
     except Exception as exc:  # noqa: BLE001 — UNIQUE(tenant_id, role, skill_name)
         err = f"Gagal menyimpan skill: {exc}"
@@ -263,8 +272,9 @@ async def skills_create(request: Request):
             else RedirectResponse(url=f"/skills?err={quote(err)}", status_code=303)
         )
     row = await m.db.fetchone(
-        "SELECT id, role, skill_name, status, visibility, version FROM skills WHERE role=? AND skill_name=?",
-        (role, name[:120]),
+        "SELECT id, role, skill_name, status, visibility, version FROM skills "
+        "WHERE tenant_id=? AND role=? AND skill_name=?",
+        (tid, role, name[:120]),
     )
     log.info("skill_created_ui", role=role, skill_name=name[:120], status=status)
     if want_json:
@@ -275,11 +285,13 @@ async def skills_create(request: Request):
 @router.get("/skills/{skill_id}")
 async def skills_get(skill_id: int):
     m = get_main()
+    tid = current_tenant_id()
     row = await m.db.fetchone(
         """SELECT id, role, skill_name, trigger_pattern, skill_content, status,
                   visibility, confidence, decay_score, version, created_at
-           FROM skills WHERE id=?""",
-        (skill_id,),
+           FROM skills
+           WHERE id=? AND (tenant_id=? OR (?='default' AND tenant_id IS NULL))""",
+        (skill_id, tid, tid),
     )
     if not row:
         raise StarletteHTTPException(status_code=404, detail="skill not found")
@@ -292,8 +304,11 @@ async def skills_update(request: Request, skill_id: int):
     m._require_role(request, "admin")
     form = await request.form()
     want_json = "application/json" in (request.headers.get("accept") or "")
+    tid = current_tenant_id()
     existing = await m.db.fetchone(
-        "SELECT id, role, skill_name FROM skills WHERE id=?", (skill_id,)
+        "SELECT id, role, skill_name FROM skills "
+        "WHERE id=? AND (tenant_id=? OR (?='default' AND tenant_id IS NULL))",
+        (skill_id, tid, tid),
     )
     if not existing:
         err = "Skill tidak ditemukan"
@@ -334,8 +349,8 @@ async def skills_update(request: Request, skill_id: int):
                SET role=?, skill_name=?, trigger_pattern=?, skill_content=?,
                    status=?, visibility=?, version=version+1,
                    decay_score=CASE WHEN ?='active' THEN 1.0 ELSE decay_score END
-               WHERE id=?""",
-            (role, name[:120], trigger, content, status, visibility, status, skill_id),
+               WHERE id=? AND (tenant_id=? OR (?='default' AND tenant_id IS NULL))""",
+            (role, name[:120], trigger, content, status, visibility, status, skill_id, tid, tid),
         )
     except Exception as exc:  # noqa: BLE001
         err = f"Gagal memperbarui skill: {exc}"
@@ -364,11 +379,12 @@ async def skills_set_status(request: Request, skill_id: int):
             if want_json
             else RedirectResponse(url=f"/skills?err={quote(err)}", status_code=303)
         )
+    tid = current_tenant_id()
     cursor = await m.db.execute(
         """UPDATE skills
            SET status=?, decay_score=CASE WHEN ?='active' THEN 1.0 ELSE decay_score END
-           WHERE id=?""",
-        (status, status, skill_id),
+           WHERE id=? AND (tenant_id=? OR (?='default' AND tenant_id IS NULL))""",
+        (status, status, skill_id, tid, tid),
     )
     if not cursor.rowcount:
         return (
@@ -387,8 +403,16 @@ async def skills_delete(request: Request, skill_id: int):
     m = get_main()
     m._require_role(request, "admin")
     want_json = "application/json" in (request.headers.get("accept") or "")
-    await m.db.execute("UPDATE skills SET merged_into=NULL WHERE merged_into=?", (skill_id,))
-    cursor = await m.db.execute("DELETE FROM skills WHERE id=?", (skill_id,))
+    tid = current_tenant_id()
+    await m.db.execute(
+        "UPDATE skills SET merged_into=NULL "
+        "WHERE merged_into=? AND (tenant_id=? OR (?='default' AND tenant_id IS NULL))",
+        (skill_id, tid, tid),
+    )
+    cursor = await m.db.execute(
+        "DELETE FROM skills WHERE id=? AND (tenant_id=? OR (?='default' AND tenant_id IS NULL))",
+        (skill_id, tid, tid),
+    )
     if want_json:
         if not cursor.rowcount:
             return JSONResponse({"ok": False, "error": "skill not found"}, status_code=404)
@@ -411,8 +435,9 @@ async def list_memory_facts(request: Request, role: str | None = None):
     m = get_main()
     uid = _caller_user_id(m, request)
     active_role = role if role in m.available_roles() else None
+    tid = current_tenant_id()
     facts = await MemoryManager(
-        role=active_role or "", session_id="", db=m.db, user_id=uid
+        role=active_role or "", session_id="", db=m.db, user_id=uid, tenant_id=tid
     ).list_facts(role=active_role)
     profiles = await _load_user_profiles(m, uid)
     if active_role:
@@ -437,9 +462,9 @@ async def add_memory_fact(request: Request):
         if want_json:
             return JSONResponse({"ok": False, "error": "role dan fact wajib"}, status_code=400)
         return RedirectResponse(url="/skills", status_code=303)
-    await MemoryManager(role=role, session_id="", db=m.db, user_id=uid).add_fact(
-        fact, importance=importance
-    )
+    await MemoryManager(
+        role=role, session_id="", db=m.db, user_id=uid, tenant_id=current_tenant_id()
+    ).add_fact(fact, importance=importance)
     if want_json:
         return JSONResponse({"ok": True, "role": role, "fact": fact, "importance": importance})
     return RedirectResponse(url="/skills", status_code=303)
@@ -464,9 +489,9 @@ async def delete_memory_fact(request: Request):
         if want_json:
             return JSONResponse({"ok": False, "error": "fact_id wajib"}, status_code=400)
         return RedirectResponse(url="/skills", status_code=303)
-    deleted = await MemoryManager(role="", session_id="", db=m.db, user_id=uid).delete_fact(
-        fact_id, allow_any_owner=is_admin
-    )
+    deleted = await MemoryManager(
+        role="", session_id="", db=m.db, user_id=uid, tenant_id=current_tenant_id()
+    ).delete_fact(fact_id, allow_any_owner=is_admin)
     if want_json:
         if not deleted:
             raise StarletteHTTPException(status_code=404, detail="fact not found or forbidden")

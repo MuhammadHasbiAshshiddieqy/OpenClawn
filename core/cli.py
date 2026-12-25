@@ -12,7 +12,7 @@ from core.audit_anchor import verify_against_anchors
 from core.audit_chain import AuditChain
 from core.trajectory_eval import TrajectoryEvaluator, load_eval_suite
 from infra.config import CONFIG
-from infra.database import DatabaseManager
+from infra.database import create_database_manager
 from roles.contracts import CONTRACT_REGISTRY
 from roles.registry import available_roles
 from security.policy_engine import evaluate_tool_policy
@@ -41,7 +41,7 @@ async def _cmd_run(args: argparse.Namespace) -> int:
         return 1
 
     cfg = replace(CONFIG, db_path=args.db or CONFIG.db_path)
-    db = DatabaseManager(cfg)
+    db = create_database_manager(cfg)
     await db.run_migration("migrations/001_initial.sql")
     try:
         session_id = args.session_id or f"cli-{uuid.uuid4().hex[:12]}"
@@ -105,7 +105,7 @@ async def _cmd_run(args: argparse.Namespace) -> int:
 
 async def _cmd_audit_verify(args: argparse.Namespace) -> int:
     cfg = replace(CONFIG, db_path=args.db or CONFIG.db_path)
-    db = DatabaseManager(cfg)
+    db = create_database_manager(cfg)
     await db.run_migration("migrations/001_initial.sql")
     try:
         chain = AuditChain(db)
@@ -150,7 +150,7 @@ def _cmd_policy_test(args: argparse.Namespace) -> int:
 
 async def _cmd_eval(args: argparse.Namespace) -> int:
     cfg = replace(CONFIG, db_path=args.db or CONFIG.db_path)
-    db = DatabaseManager(cfg)
+    db = create_database_manager(cfg)
     await db.run_migration("migrations/001_initial.sql")
     try:
         suite_name, cases = load_eval_suite(args.suite or None)

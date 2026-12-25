@@ -138,14 +138,25 @@ class ChatSessionStore:
         )
         return row["owner_user_id"] if row else None
 
+    async def belongs_to_tenant(self, session_id: str) -> bool:
+        """True bila sesi belum terdaftar atau milik tenant ini (cegah IDOR lintas-tenant)."""
+        row = await self.db.fetchone(
+            "SELECT tenant_id FROM chat_sessions WHERE session_id=?", (session_id,)
+        )
+        if row is None:
+            return True
+        return (row["tenant_id"] or "default") == self.tenant_id
+
     async def soft_delete(self, session_id: str) -> None:
         """Hapus dari sidebar (soft — metadata tetap ada untuk audit trail lama),
         TAPI transkrip (`session_turns`), folder aktif (`session_workspace`), arsip
         L4 (`memory_l4`) dan checkpoint L1 sesi ini dihapus FISIK — user minta "hapus", isi percakapan harus benar hilang.
 
-        Isolasi tenant: `tenant_id=?` di WHERE mencegah tenant A menghapus sesi
-        tenant B walau menebak session_id-nya (UUID sudah sulit ditebak, ini
-        lapis kedua defense-in-depth)."""
+        Isolasi tenant: `belongs_to_tenant` dan `tenant_id=?` mencegah tenant A
+        menghapus metadata maupun isi percakapan tenant B walau menebak session_id-nya
+        (UUID sudah sulit ditebak, ini lapis kedua defense-in-depth)."""
+        if not await self.belongs_to_tenant(session_id):
+            return
         await self.db.execute(
             "UPDATE chat_sessions SET deleted_at=CURRENT_TIMESTAMP "
             "WHERE session_id=? AND tenant_id=?",

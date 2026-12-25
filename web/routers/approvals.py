@@ -9,64 +9,75 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from core.late_execute import execute_orphan_approval
 from core.tool_dispatch import build_approval_diff
+from infra.tenant import current_tenant_id
 from web.runtime import get_main
 
 router = APIRouter()
 
 
 async def _query_proposals(m, request: Request, limit: int = 50) -> list[dict]:
+    tid = current_tenant_id()
     owner_filter = m._session_owner_filter(request)
     if owner_filter is None:
         rows = await m.db.fetchall(
             """SELECT id, approval_id, session_id, tool_name, tool_input, owner_user_id, created_at
                FROM approval_log WHERE decision='proposal:pending'
+                 AND (tenant_id=? OR (?='default' AND tenant_id IS NULL))
                ORDER BY id DESC LIMIT ?""",
-            (limit,),
+            (tid, tid, limit),
         )
     elif m.CONFIG.strict_ownership:
         rows = await m.db.fetchall(
             """SELECT id, approval_id, session_id, tool_name, tool_input, owner_user_id, created_at
-               FROM approval_log WHERE decision='proposal:pending' AND owner_user_id=?
+               FROM approval_log WHERE decision='proposal:pending'
+                 AND (tenant_id=? OR (?='default' AND tenant_id IS NULL))
+                 AND owner_user_id=?
                ORDER BY id DESC LIMIT ?""",
-            (owner_filter, limit),
+            (tid, tid, owner_filter, limit),
         )
     else:
         rows = await m.db.fetchall(
             """SELECT id, approval_id, session_id, tool_name, tool_input, owner_user_id, created_at
                FROM approval_log WHERE decision='proposal:pending'
+                 AND (tenant_id=? OR (?='default' AND tenant_id IS NULL))
                  AND (owner_user_id IS NULL OR owner_user_id=?)
                ORDER BY id DESC LIMIT ?""",
-            (owner_filter, limit),
+            (tid, tid, owner_filter, limit),
         )
     return [dict(r) for r in rows]
 
 
 async def _query_history(m, request: Request, limit: int = 30) -> list[dict]:
+    tid = current_tenant_id()
     owner_filter = m._session_owner_filter(request)
     if owner_filter is None:
         rows = await m.db.fetchall(
             """SELECT id, approval_id, session_id, tool_name, decision, created_at
                FROM approval_log
                WHERE decision NOT IN ('pending', 'proposal:pending')
+                 AND (tenant_id=? OR (?='default' AND tenant_id IS NULL))
                ORDER BY id DESC LIMIT ?""",
-            (limit,),
+            (tid, tid, limit),
         )
     elif m.CONFIG.strict_ownership:
         rows = await m.db.fetchall(
             """SELECT id, approval_id, session_id, tool_name, decision, created_at
                FROM approval_log
-               WHERE decision NOT IN ('pending', 'proposal:pending') AND owner_user_id=?
+               WHERE decision NOT IN ('pending', 'proposal:pending')
+                 AND (tenant_id=? OR (?='default' AND tenant_id IS NULL))
+                 AND owner_user_id=?
                ORDER BY id DESC LIMIT ?""",
-            (owner_filter, limit),
+            (tid, tid, owner_filter, limit),
         )
     else:
         rows = await m.db.fetchall(
             """SELECT id, approval_id, session_id, tool_name, decision, created_at
                FROM approval_log
                WHERE decision NOT IN ('pending', 'proposal:pending')
+                 AND (tenant_id=? OR (?='default' AND tenant_id IS NULL))
                  AND (owner_user_id IS NULL OR owner_user_id=?)
                ORDER BY id DESC LIMIT ?""",
-            (owner_filter, limit),
+            (tid, tid, owner_filter, limit),
         )
     return [dict(r) for r in rows]
 
@@ -167,10 +178,13 @@ async def resolve_proposal(request: Request):
             else RedirectResponse(url="/approvals/center?notice=invalid", status_code=303)
         )
 
+    tid = current_tenant_id()
     row = await m.db.fetchone(
         """SELECT id, approval_id, session_id, tool_name, tool_input, owner_user_id
-           FROM approval_log WHERE id=? AND decision='proposal:pending'""",
-        (proposal_id,),
+           FROM approval_log
+           WHERE id=? AND decision='proposal:pending'
+             AND (tenant_id=? OR (?='default' AND tenant_id IS NULL))""",
+        (proposal_id, tid, tid),
     )
     if row is None:
         payload = {"ok": False, "error": "proposal not found or already resolved"}
@@ -186,8 +200,9 @@ async def resolve_proposal(request: Request):
     if action == "dismiss":
         await m.db.execute(
             "UPDATE approval_log SET decision='proposal:rejected' "
-            "WHERE id=? AND decision='proposal:pending'",
-            (proposal_id,),
+            "WHERE id=? AND decision='proposal:pending' "
+            "AND (tenant_id=? OR (?='default' AND tenant_id IS NULL))",
+            (proposal_id, tid, tid),
         )
         payload = {"ok": True, "proposal_id": proposal_id, "decision": "proposal:rejected"}
         return (
@@ -200,8 +215,9 @@ async def resolve_proposal(request: Request):
     approval_id = row["approval_id"] or uuid.uuid4().hex
     await m.db.execute(
         "UPDATE approval_log SET approval_id=?, decision='pending' "
-        "WHERE id=? AND decision='proposal:pending'",
-        (approval_id, proposal_id),
+        "WHERE id=? AND decision='proposal:pending' "
+        "AND (tenant_id=? OR (?='default' AND tenant_id IS NULL))",
+        (approval_id, proposal_id, tid, tid),
     )
     outcome = await execute_orphan_approval(
         m.db,
@@ -214,8 +230,9 @@ async def resolve_proposal(request: Request):
         # Pastikan tidak tersangkut di 'pending' bila sesi sumber (mis. autopilot) tak ada.
         await m.db.execute(
             "UPDATE approval_log SET decision='proposal:rejected' "
-            "WHERE id=? AND decision='pending'",
-            (proposal_id,),
+            "WHERE id=? AND decision='pending' "
+            "AND (tenant_id=? OR (?='default' AND tenant_id IS NULL))",
+            (proposal_id, tid, tid),
         )
     payload = {
         "ok": bool(outcome.get("ok")),
@@ -234,10 +251,12 @@ async def resolve_proposal(request: Request):
 @router.get("/approval/{approval_id}")
 async def get_approval_status(request: Request, approval_id: str):
     m = get_main()
+    tid = current_tenant_id()
     row = await m.db.fetchone(
         """SELECT approval_id, session_id, tool_name, tool_input, decision, created_at, owner_user_id
-           FROM approval_log WHERE approval_id=?""",
-        (approval_id,),
+           FROM approval_log
+           WHERE approval_id=? AND (tenant_id=? OR (?='default' AND tenant_id IS NULL))""",
+        (approval_id, tid, tid),
     )
     if row is None:
         raise StarletteHTTPException(status_code=404, detail="approval not found")
@@ -263,16 +282,21 @@ async def approve(request: Request):
     if not approval_id or decision not in ("approve", "reject"):
         return {"ok": False, "error": "approval_id dan decision (approve|reject) wajib"}
 
+    tid = current_tenant_id()
     pending = m.approval_gate.find_pending(approval_id)
     if pending is not None:
+        pending_tenant = getattr(pending, "tenant_id", None)
+        if pending_tenant and pending_tenant != tid:
+            return JSONResponse({"ok": False, "error": "forbidden"}, status_code=403)
         if not m._can_access_owned_resource(request, pending.owner_user_id):
             return JSONResponse({"ok": False, "error": "forbidden"}, status_code=403)
         resolved = m.approval_gate.resolve(approval_id, decision == "approve")
         return {"ok": resolved, "approval_id": approval_id, "decision": decision}
 
     row = await m.db.fetchone(
-        "SELECT owner_user_id FROM approval_log WHERE approval_id=? AND decision='pending'",
-        (approval_id,),
+        "SELECT owner_user_id FROM approval_log WHERE approval_id=? AND decision='pending' "
+        "AND (tenant_id=? OR (?='default' AND tenant_id IS NULL))",
+        (approval_id, tid, tid),
     )
     if row is None:
         return {"ok": False, "error": "approval tidak ditemukan atau sudah diputuskan"}

@@ -31,6 +31,7 @@ import yaml
 from infra.config import CONFIG, AppConfig
 from infra.database import DatabaseManager
 from infra.logging import log
+from infra.tenant import current_tenant_id
 from security.shield import Shield
 from security.skill_scanner import scan_skill
 from tools.web import SSRFBlockedRedirect, _outbound_client, _ssrf_guard, _stream_capped
@@ -183,23 +184,33 @@ class SkillPack:
         self.db = db
         self.config = config
 
-    async def export_skills(self, role: str | None = None, fmt: str = "pack") -> str:
+    async def export_skills(
+        self, role: str | None = None, fmt: str = "pack", tenant_id: str | None = None
+    ) -> str:
         """Render skill aktif (opsional per role) → pack Markdown atau SKILL.md.
 
         Hanya skill `active` diekspor (draft/archived tak layak dibagi). Urut nama.
         """
+        tid = current_tenant_id(tenant_id)
         if role:
             rows = await self.db.fetchall(
                 """SELECT role, skill_name, trigger_pattern, skill_content,
                           generator_model, confidence, version
-                   FROM skills WHERE status='active' AND role=? ORDER BY skill_name""",
-                (role,),
+                   FROM skills
+                   WHERE status='active' AND role=?
+                     AND (tenant_id=? OR (?='default' AND tenant_id IS NULL))
+                   ORDER BY skill_name""",
+                (role, tid, tid),
             )
         else:
             rows = await self.db.fetchall(
                 """SELECT role, skill_name, trigger_pattern, skill_content,
                           generator_model, confidence, version
-                   FROM skills WHERE status='active' ORDER BY role, skill_name"""
+                   FROM skills
+                   WHERE status='active'
+                     AND (tenant_id=? OR (?='default' AND tenant_id IS NULL))
+                   ORDER BY role, skill_name""",
+                (tid, tid),
             )
         if not rows:
             return ""
@@ -231,13 +242,16 @@ class SkillPack:
                 text = text.rstrip() + "".join(extras)
         return await self.import_pack(text, target_role=target_role)
 
-    async def import_pack(self, text: str, target_role: str | None = None) -> dict:
+    async def import_pack(
+        self, text: str, target_role: str | None = None, tenant_id: str | None = None
+    ) -> dict:
         """Impor pack Markdown → DB sebagai skill `draft` (berlapis-keamanan §1).
 
         Mengembalikan ringkasan {imported, skipped, reasons}. Tidak pernah crash:
         tiap skill divalidasi sendiri; kegagalan satu tak menjatuhkan yang lain.
         target_role override role tiap skill (mis. impor ke role tertentu).
         """
+        tid = current_tenant_id(tenant_id)
         if len(text.encode("utf-8", "ignore")) > MAX_IMPORT_BYTES:
             return {"imported": 0, "skipped": 0, "error": "pack terlalu besar"}
 
@@ -287,12 +301,13 @@ class SkillPack:
             # hanya ambil status='active'). User meninjau & mengaktifkan manual.
             try:
                 await self.db.execute(
-                    """INSERT INTO skills (role, skill_name, trigger_pattern, skill_content,
-                                           visibility, status, confidence, generator_model,
-                                           decay_score)
-                       VALUES (?,?,?,?, 'inherited', 'draft', ?, ?, 1.0)
+                    """INSERT INTO skills (tenant_id, role, skill_name, trigger_pattern,
+                                           skill_content, visibility, status, confidence,
+                                           generator_model, decay_score)
+                       VALUES (?,?,?,?,?, 'inherited', 'draft', ?, ?, 1.0)
                        ON CONFLICT(tenant_id, role, skill_name) DO NOTHING""",
                     (
+                        tid,
                         role,
                         name,
                         sk["trigger_pattern"],

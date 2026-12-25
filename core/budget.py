@@ -11,6 +11,7 @@ from core.cost_pricing import estimate_cost_usd
 from infra.config import AppConfig
 from infra.database import DatabaseManager
 from infra.settings import SettingsStore
+from infra.tenant import current_tenant_id
 
 
 @dataclass
@@ -35,12 +36,15 @@ class CostBudgetGuard:
         self.db = db
         self.config = config
 
-    async def check_today(self) -> BudgetStatus:
+    async def check_today(self, tenant_id: str | None = None) -> BudgetStatus:
+        tid = current_tenant_id(tenant_id)
         rows = await self.db.fetchall(
             """SELECT role, model_chosen, tokens_in, tokens_out
                FROM routing_events
                WHERE date(created_at) = date('now')
-                 AND tokens_in IS NOT NULL AND tokens_out IS NOT NULL"""
+                 AND tokens_in IS NOT NULL AND tokens_out IS NOT NULL
+                 AND (tenant_id=? OR (?='default' AND tenant_id IS NULL))""",
+            (tid, tid),
         )
         total_spend = 0.0
         per_role: dict[str, float] = {}

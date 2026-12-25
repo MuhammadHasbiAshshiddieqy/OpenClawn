@@ -30,7 +30,7 @@ from core.checkpoint import RunCheckpointer, make_idempotency_key
 from core.crystallizer import ConfidenceCrystallizer
 from core.llm_client import LLMClient
 from core.runtime_control import RUNTIME_CONTROL
-from infra.tenant import current_tenant_id
+from infra.tenant import CURRENT_TENANT_ID, current_tenant_id
 from memory.layers import MemoryManager, load_workspace_knowledge
 from memory.skill_decay import SkillDecayManager
 from memory.skill_feedback import SkillFeedback
@@ -115,6 +115,7 @@ class AgentConfig:
     # § Durable checkpoints (Q2 2027): ID eksekusi opsional + resume dari checkpoint.
     run_id: str | None = None
     resume_from_run_id: str | None = None
+    tenant_id: str | None = None
 
 
 @dataclass
@@ -219,14 +220,16 @@ class AgentLoop:
         self.db = db
         self.vault = Vault(db=self.db)
         self.llm = LLMClient(self.vault, config, db=self.db)
+        tid = current_tenant_id(agent_cfg.tenant_id)
         self.memory = MemoryManager(
             agent_cfg.role,
             agent_cfg.session_id,
             db,
             user_id=agent_cfg.user_id,
+            tenant_id=tid,
             config=config,
         )
-        self.decay = SkillDecayManager(agent_cfg.role, db, config)
+        self.decay = SkillDecayManager(agent_cfg.role, db, config, tenant_id=tid)
         self.router = SmartRouter(role=agent_cfg.role)
         self.auditor = RoutingAuditor(db)
         # Loop tertutup #1: offset threshold hasil kalibrasi dibaca dari DB tiap turn
@@ -237,7 +240,7 @@ class AgentLoop:
         # Telemetri tool: dicatat di _execute_tool (titik eksekusi terpusat).
         self.tool_audit = ToolAudit(db)
         self.compactor = ContextCompactor(config.max_context_tokens)
-        self.crystallizer = ConfidenceCrystallizer(agent_cfg.role, self.llm, db)
+        self.crystallizer = ConfidenceCrystallizer(agent_cfg.role, self.llm, db, tenant_id=tid)
         # Compounding (I2/I3): jembatan outcome skill antar-turn (revive + promote + refine).
         self.skill_feedback = SkillFeedback(
             agent_cfg.role, db, self.decay, self.crystallizer, config
@@ -262,7 +265,7 @@ class AgentLoop:
         # Metadata sidebar riwayat chat (§ user report: chat selalu ke-reset, tak
         # ada cara buka chat baru/lanjutkan/hapus riwayat). Hanya relevan single-agent
         # (persist_history) — lihat _post_turn untuk generate judul.
-        self.chat_sessions = ChatSessionStore(db)
+        self.chat_sessions = ChatSessionStore(db, tenant_id=tid)
         self.history: list[Turn] = []
         # Keputusan 2026-09-26: True setelah turn ini menjalankan tool pembaca
         # data privat (lihat _PRIVATE_DATA_TOOLS). Di-reset tiap awal turn.
@@ -348,108 +351,112 @@ class AgentLoop:
         # lewat tool set_workdir di turn sebelumnya (§ user request "pindah
         # direktori dinamis lewat chat", persist di session_workspace — AgentLoop
         # baru tiap request, jadi harus dimuat balik dari DB); (3) default global.
+        tenant_token = CURRENT_TENANT_ID.set(current_tenant_id(self.cfg.tenant_id))
         roots_token = None
         if self.cfg.workdir_roots is not None:
             roots_token = CURRENT_WORKDIR_ROOTS.set(tuple(self.cfg.workdir_roots))
 
         effective_override = self.cfg.workspace_override
-        if not effective_override and self.cfg.persist_history:
-            effective_override = await SessionWorkspaceStore(self.db).get(self.cfg.session_id)
-        # Audit 2026-09-25 (#1): validasi ULANG terhadap allowlist turn ini — nilai
-        # tersimpan di session_workspace bisa berasal dari sebelum perbaikan (mis.
-        # "/") atau dari user dengan hak berbeda. Tak lolos → abaikan (workspace
-        # default), bukan dipakai diam-diam.
-        if effective_override:
-            validated, err = validate_workdir_candidate(effective_override)
-            if err:
-                log.warning(
-                    "workdir_override_rejected",
-                    session=self.cfg.session_id,
-                    workdir=effective_override,
-                    reason=err,
-                )
-            effective_override = validated
-
-        ws_token = None
-        if effective_override:
-            ws_token = CURRENT_WORKSPACE_ROOT.set(effective_override)
-
-        # Sandbox image proyek adaptif (§ Prioritas 8.3): sama pola & alasan
-        # persis dengan folder kerja di atas — bila sesi ini pernah sukses
-        # `build_sandbox_image`, code_run/shell_run untuk SISA sesi (termasuk
-        # lintas restart server, dipulihkan dari session_sandbox_image) harus
-        # otomatis memakai image itu, bukan diam-diam balik ke SANDBOX_IMAGE
-        # dasar. Token di-reset di finally — sama alasan (jangan bocor ke
-        # request lain yang berbagi loop event).
-        sandbox_image = None
-        if self.cfg.persist_history:
-            sandbox_image = await SessionSandboxImageStore(self.db).get(self.cfg.session_id)
-        img_token = None
-        if sandbox_image:
-            img_token = CURRENT_SANDBOX_IMAGE.set(sandbox_image)
-
-        # Sandbox PERSISTEN (§ Fase 3, sandbox lifecycle — owner disetujui
-        # eksplisit): sama pola & alasan persis dengan dua ContextVar di atas.
-        # Bila sesi ini pernah sukses `sandbox_persist_enable`, code_run untuk
-        # SISA sesi (termasuk lintas restart server — container Docker & baris
-        # DB sama-sama bertahan lintas restart proses app) otomatis exec ke
-        # container itu, bukan diam-diam balik ke ephemeral. `touch()` menandai
-        # container ini BENAR-BENAR dipakai turn ini (dibaca `core/sandbox_reaper.py`
-        # untuk keputusan idle/destroy) — dan bila sempat di-pause karena idle,
-        # bangunkan otomatis DI SINI, transparan bagi model (tak perlu tool baru
-        # untuk "resume", `code_run` biasa saja cukup).
-        # Audit produksi 2026-09-15: seluruh blok ini dibungkus try/except — Docker
-        # yang sepenuhnya tak tersedia (binary hilang/daemon berhenti) membuat
-        # `resume_persistent` RAISE `SandboxUnavailable` (bukan return dict error),
-        # dan itu terjadi SEBELUM `try/finally` di bawah mulai. Tanpa guard ini,
-        # SETIAP turn berikutnya untuk sesi itu crash total sebelum LLM sempat
-        # dipanggil sama sekali (tak ada routing/audit/jawaban) — DAN kondisi
-        # `state='paused'` di DB tak pernah berubah, jadi sesi itu rusak PERMANEN
-        # sampai operator turun tangan manual. Melanggar CLAUDE.md §1.3 ("setiap
-        # dependency eksternal punya kegagalan yang anggun") — dependency Docker
-        # di sini diperlakukan berbeda dari di titik lain (mis. `_execute_tool`
-        # sudah menangkap SEMUA exception tool). Fail-safe: log lalu lanjut TANPA
-        # persist_token (turn ini jatuh ke jalur ephemeral seperti sesi yang tak
-        # pernah opt-in — `code_run` tetap bisa gagal anggun lewat `_execute_tool`
-        # seperti biasa, bukan menjatuhkan seluruh turn).
-        persist_token = None
-        if self.cfg.persist_history:
-            try:
-                container = await SessionSandboxContainerStore(self.db).get(self.cfg.session_id)
-                if container is not None:
-                    await SessionSandboxContainerStore(self.db).touch(self.cfg.session_id)
-                    if container["state"] == "paused":
-                        sandbox = DockerSandbox()
-                        result = await sandbox.resume_persistent(container["container_id"])
-                        if result["ok"]:
-                            await SessionSandboxContainerStore(self.db).set_state(
-                                self.cfg.session_id, "running"
-                            )
-                        else:
-                            log.warning(
-                                "sandbox_persistent_resume_failed",
-                                session=self.cfg.session_id,
-                                error=result["error"],
-                            )
-                    persist_token = CURRENT_PERSISTENT_SANDBOX.set(container["container_id"])
-            except Exception as e:  # noqa: BLE001 — Docker mati tak boleh jatuhkan seluruh turn
-                log.warning(
-                    "sandbox_persistent_restore_failed",
-                    session=self.cfg.session_id,
-                    error=str(e),
-                )
         try:
-            async for ev in self._run(user_message):
-                yield ev
+            if not effective_override and self.cfg.persist_history:
+                effective_override = await SessionWorkspaceStore(self.db).get(self.cfg.session_id)
+            # Audit 2026-09-25 (#1): validasi ULANG terhadap allowlist turn ini — nilai
+            # tersimpan di session_workspace bisa berasal dari sebelum perbaikan (mis.
+            # "/") atau dari user dengan hak berbeda. Tak lolos → abaikan (workspace
+            # default), bukan dipakai diam-diam.
+            if effective_override:
+                validated, err = validate_workdir_candidate(effective_override)
+                if err:
+                    log.warning(
+                        "workdir_override_rejected",
+                        session=self.cfg.session_id,
+                        workdir=effective_override,
+                        reason=err,
+                    )
+                effective_override = validated
+
+            ws_token = None
+            if effective_override:
+                ws_token = CURRENT_WORKSPACE_ROOT.set(effective_override)
+
+            # Sandbox image proyek adaptif (§ Prioritas 8.3): sama pola & alasan
+            # persis dengan folder kerja di atas — bila sesi ini pernah sukses
+            # `build_sandbox_image`, code_run/shell_run untuk SISA sesi (termasuk
+            # lintas restart server, dipulihkan dari session_sandbox_image) harus
+            # otomatis memakai image itu, bukan diam-diam balik ke SANDBOX_IMAGE
+            # dasar. Token di-reset di finally — sama alasan (jangan bocor ke
+            # request lain yang berbagi loop event).
+            sandbox_image = None
+            if self.cfg.persist_history:
+                sandbox_image = await SessionSandboxImageStore(self.db).get(self.cfg.session_id)
+            img_token = None
+            if sandbox_image:
+                img_token = CURRENT_SANDBOX_IMAGE.set(sandbox_image)
+
+            # Sandbox PERSISTEN (§ Fase 3, sandbox lifecycle — owner disetujui
+            # eksplisit): sama pola & alasan persis dengan dua ContextVar di atas.
+            # Bila sesi ini pernah sukses `sandbox_persist_enable`, code_run untuk
+            # SISA sesi (termasuk lintas restart server — container Docker & baris
+            # DB sama-sama bertahan lintas restart proses app) otomatis exec ke
+            # container itu, bukan diam-diam balik ke ephemeral. `touch()` menandai
+            # container ini BENAR-BENAR dipakai turn ini (dibaca `core/sandbox_reaper.py`
+            # untuk keputusan idle/destroy) — dan bila sempat di-pause karena idle,
+            # bangunkan otomatis DI SINI, transparan bagi model (tak perlu tool baru
+            # untuk "resume", `code_run` biasa saja cukup).
+            # Audit produksi 2026-09-15: seluruh blok ini dibungkus try/except — Docker
+            # yang sepenuhnya tak tersedia (binary hilang/daemon berhenti) membuat
+            # `resume_persistent` RAISE `SandboxUnavailable` (bukan return dict error),
+            # dan itu terjadi SEBELUM `try/finally` di bawah mulai. Tanpa guard ini,
+            # SETIAP turn berikutnya untuk sesi itu crash total sebelum LLM sempat
+            # dipanggil sama sekali (tak ada routing/audit/jawaban) — DAN kondisi
+            # `state='paused'` di DB tak pernah berubah, jadi sesi itu rusak PERMANEN
+            # sampai operator turun tangan manual. Melanggar CLAUDE.md §1.3 ("setiap
+            # dependency eksternal punya kegagalan yang anggun") — dependency Docker
+            # di sini diperlakukan berbeda dari di titik lain (mis. `_execute_tool`
+            # sudah menangkap SEMUA exception tool). Fail-safe: log lalu lanjut TANPA
+            # persist_token (turn ini jatuh ke jalur ephemeral seperti sesi yang tak
+            # pernah opt-in — `code_run` tetap bisa gagal anggun lewat `_execute_tool`
+            # seperti biasa, bukan menjatuhkan seluruh turn).
+            persist_token = None
+            if self.cfg.persist_history:
+                try:
+                    container = await SessionSandboxContainerStore(self.db).get(self.cfg.session_id)
+                    if container is not None:
+                        await SessionSandboxContainerStore(self.db).touch(self.cfg.session_id)
+                        if container["state"] == "paused":
+                            sandbox = DockerSandbox()
+                            result = await sandbox.resume_persistent(container["container_id"])
+                            if result["ok"]:
+                                await SessionSandboxContainerStore(self.db).set_state(
+                                    self.cfg.session_id, "running"
+                                )
+                            else:
+                                log.warning(
+                                    "sandbox_persistent_resume_failed",
+                                    session=self.cfg.session_id,
+                                    error=result["error"],
+                                )
+                        persist_token = CURRENT_PERSISTENT_SANDBOX.set(container["container_id"])
+                except Exception as e:  # noqa: BLE001 — Docker mati tak boleh jatuhkan seluruh turn
+                    log.warning(
+                        "sandbox_persistent_restore_failed",
+                        session=self.cfg.session_id,
+                        error=str(e),
+                    )
+            try:
+                async for ev in self._run(user_message):
+                    yield ev
+            finally:
+                if ws_token is not None:
+                    CURRENT_WORKSPACE_ROOT.reset(ws_token)
+                if img_token is not None:
+                    CURRENT_SANDBOX_IMAGE.reset(img_token)
+                if persist_token is not None:
+                    CURRENT_PERSISTENT_SANDBOX.reset(persist_token)
         finally:
-            if ws_token is not None:
-                CURRENT_WORKSPACE_ROOT.reset(ws_token)
-            if img_token is not None:
-                CURRENT_SANDBOX_IMAGE.reset(img_token)
-            if persist_token is not None:
-                CURRENT_PERSISTENT_SANDBOX.reset(persist_token)
             if roots_token is not None:
                 CURRENT_WORKDIR_ROOTS.reset(roots_token)
+            CURRENT_TENANT_ID.reset(tenant_token)
 
     async def _run(self, user_message: str) -> AsyncGenerator[AgentEvent, None]:
         start = time.monotonic()

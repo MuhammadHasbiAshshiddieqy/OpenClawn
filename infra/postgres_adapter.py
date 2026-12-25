@@ -5,11 +5,48 @@ Tidak menambah dependency `asyncpg` ke `pyproject.toml` (per CLAUDE.md §8).
 dapat menyuntikkan mock pool secara langsung tanpa server Postgres hidup.
 """
 
+import re
 from pathlib import Path
 from typing import Any
 
 from infra.config import AppConfig
 from infra.sql_dialect import translate_sql_to_postgres
+
+_INSERT_TABLE_RE = re.compile(r"^\s*INSERT\s+INTO\s+\"?(\w+)\"?", re.IGNORECASE)
+_TABLES_WITH_ID_PK: frozenset[str] = frozenset(
+    {
+        "memory_l1",
+        "memory_l2",
+        "session_turns",
+        "skills",
+        "memory_l4",
+        "routing_events",
+        "role_handoffs",
+        "approval_log",
+        "audit_chain",
+        "calibration_log",
+        "tool_invocations",
+        "crystallization_log",
+        "conversations",
+        "agent_todos",
+        "task_nodes",
+        "agent_blockers",
+        "autopilots",
+        "autopilot_runs",
+        "curation_log",
+        "skill_versions",
+        "skill_usage_pending",
+        "user_model",
+        "mcp_servers",
+        "agent_events",
+        "users",
+        "custom_tools",
+        "eval_runs",
+        "webhook_triggers",
+        "webhook_events",
+        "memory_embeddings",
+    }
+)
 
 
 class _ExecResult:
@@ -51,6 +88,22 @@ class PostgresDatabaseManager:
     async def execute(self, sql: str, params: tuple = ()) -> _ExecResult:
         pool = await self.conn()
         pg_sql = translate_sql_to_postgres(sql)
+        m = _INSERT_TABLE_RE.match(pg_sql)
+        if (
+            m
+            and m.group(1).lower() in _TABLES_WITH_ID_PK
+            and "returning " not in pg_sql.lower()
+            and hasattr(pool, "fetchval")
+        ):
+            ret_sql = f"{pg_sql.rstrip('; \t\r\n')} RETURNING id"
+            ret_id = await pool.fetchval(ret_sql, *params)
+            if "app_settings" in sql.lower():
+                self._kv_cache.clear()
+            if isinstance(ret_id, int) and not isinstance(ret_id, bool):
+                return _ExecResult(status="INSERT 0 1", lastrowid=ret_id)
+            if ret_id is None:
+                return _ExecResult(status="INSERT 0 0", lastrowid=None)
+            return _ExecResult(status="INSERT 0 1", lastrowid=None)
         status = await pool.execute(pg_sql, *params)
         if "app_settings" in sql.lower():
             self._kv_cache.clear()

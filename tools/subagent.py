@@ -16,6 +16,7 @@ import time
 import uuid
 
 from infra.config import CONFIG
+from infra.tenant import current_tenant_id
 from roles.registry import available_roles
 from security.approval import ApprovalGate
 from tools.base import Tool
@@ -148,6 +149,7 @@ class SpawnSubagentTool(Tool):
                 access_role=access_role,
                 subagent_depth=parent_depth + 1,
                 allowed_tools_override=allowed_override,
+                tenant_id=current_tenant_id(),
             )
             started = time.monotonic()
             content_parts: list[str] = []

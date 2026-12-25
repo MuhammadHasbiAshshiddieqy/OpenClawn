@@ -9,6 +9,7 @@ Read-only & extractable (CLAUDE.md §1.6): hanya bergantung `DatabaseManager`.
 """
 
 from infra.database import DatabaseManager
+from infra.tenant import current_tenant_id
 
 # Batas default item linimasa agar query & render tetap ringan (token/UI-first).
 DEFAULT_LIMIT = 60
@@ -52,6 +53,7 @@ class ActivityTimeline:
         role: str | None = None,
         limit: int = DEFAULT_LIMIT,
         owner_user_id: str | None = None,
+        tenant_id: str | None = None,
     ) -> list[dict]:
         """Linimasa terbaru. `role=None` → semua peran. Fail-soft: tabel hilang → lewati sumber.
 
@@ -61,6 +63,8 @@ class ActivityTimeline:
         """
         events: list[dict] = []
         owner = owner_user_id
+        tid = current_tenant_id(tenant_id)
+        tenant_clause = "(tenant_id = ? OR (? = 'default' AND tenant_id IS NULL))"
 
         # 1. Routing: tiap keputusan model (dengan koreksi bila ada).
         events += await self._query(
@@ -70,7 +74,7 @@ class ActivityTimeline:
                       CASE had_correction WHEN 1 THEN 'corrected' ELSE 'ok' END AS outcome,
                       created_at
                FROM routing_events""",
-            [("role = ?", role), ("user_id = ?", owner)],
+            [("role = ?", role), ("user_id = ?", owner), (tenant_clause, tid)],
             limit,
         )
 
@@ -82,7 +86,7 @@ class ActivityTimeline:
                       outcome,
                       created_at
                FROM tool_invocations""",
-            [("role = ?", role), ("user_id = ?", owner)],
+            [("role = ?", role), ("user_id = ?", owner), (tenant_clause, tid)],
             limit,
         )
 

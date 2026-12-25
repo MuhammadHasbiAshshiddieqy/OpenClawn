@@ -18,6 +18,7 @@ from core.otel_adapter import build_otel_genai_snapshot
 from core.prometheus_metrics import render_prometheus_metrics
 from core.tool_audit import ToolAudit
 from infra.logging import log
+from infra.tenant import current_tenant_id
 from web.runtime import get_main
 
 router = APIRouter()
@@ -26,10 +27,11 @@ router = APIRouter()
 @router.get("/evidence/{event_id}")
 async def get_turn_evidence(request: Request, event_id: int):
     m = get_main()
+    tid = current_tenant_id()
     row = await m.db.fetchone(
         "SELECT id, session_id, role, user_id, evidence_json, created_at "
-        "FROM routing_events WHERE id=?",
-        (event_id,),
+        "FROM routing_events WHERE id=? AND (tenant_id=? OR (?='default' AND tenant_id IS NULL))",
+        (event_id, tid, tid),
     )
     if row is None:
         raise StarletteHTTPException(status_code=404, detail="evidence not found")
@@ -163,7 +165,12 @@ async def submit_human_feedback(event_id: int, request: Request):
             {"ok": False, "error": "rating harus 1-5"},
             status_code=400,
         )
-    row = await m.db.fetchone("SELECT id, user_id FROM routing_events WHERE id=?", (event_id,))
+    tid = current_tenant_id()
+    row = await m.db.fetchone(
+        "SELECT id, user_id FROM routing_events "
+        "WHERE id=? AND (tenant_id=? OR (?='default' AND tenant_id IS NULL))",
+        (event_id, tid, tid),
+    )
     if row is None:
         raise StarletteHTTPException(status_code=404, detail="event not found")
     owner = row["user_id"] if row["user_id"] and row["user_id"] != "default" else None

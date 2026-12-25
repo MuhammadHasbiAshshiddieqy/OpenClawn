@@ -27,6 +27,7 @@ from core.tool_audit import ToolAudit
 from infra.config import AppConfig
 from infra.database import DatabaseManager
 from infra.logging import log
+from infra.tenant import current_tenant_id
 from infra.workspace import (
     CURRENT_WORKSPACE_ROOT,
     SessionWorkspaceStore,
@@ -56,10 +57,13 @@ async def execute_orphan_approval(
     `workdir_roots`: allowlist folder kerja milik user yang MENYETUJUI (web/main.py
     § `_workdir_roots_for`) — None → default config (audit 2026-09-25 #1).
     """
+    tid = current_tenant_id()
     row = await db.fetchone(
         """SELECT session_id, tool_name, tool_input
-           FROM approval_log WHERE approval_id=? AND decision='pending'""",
-        (approval_id,),
+           FROM approval_log
+           WHERE approval_id=? AND decision='pending'
+             AND (tenant_id=? OR (?='default' AND tenant_id IS NULL))""",
+        (approval_id, tid, tid),
     )
     if row is None:
         return {"ok": False, "error": "approval tidak ditemukan atau sudah diputuskan"}
@@ -118,7 +122,8 @@ async def execute_orphan_approval(
 
     # Policy bisa saja berubah SELAMA approval ini tersangkut (kadang berbulan-
     # bulan) — evaluasi ULANG deny di sini, jangan percaya keputusan lama.
-    policy_decision = PolicyEngine(soul.get("policy", {})).evaluate(tool_name, tool_input)
+    policy_engine = PolicyEngine(soul.get("policy", {}))
+    policy_decision = policy_engine.evaluate(tool_name, tool_input)
     if policy_decision.action == "deny":
         await approval_gate.finalize_orphan(approval_id, "rejected")
         return {"ok": False, "error": f"ditolak oleh policy: {policy_decision.reason}"}
@@ -147,9 +152,14 @@ async def execute_orphan_approval(
     token = CURRENT_WORKSPACE_ROOT.set(workdir)
     outcome = "ok"
     started = time.monotonic()
+    exec_input = (
+        {**tool_input, "_role": role, "_policy_engine": policy_engine}
+        if tool_name.startswith("mcp__")
+        else tool_input
+    )
     try:
         result = await asyncio.wait_for(
-            tool.execute(tool_input, vault=Vault(), db=db),
+            tool.execute(exec_input, vault=Vault(db=db), db=db),
             timeout=config.tool_timeout_sec,
         )
     except asyncio.TimeoutError:
