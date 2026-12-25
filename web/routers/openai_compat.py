@@ -194,6 +194,16 @@ async def chat_completions(request: Request):
     session_id = explicit_session_id or f"v1-{uuid.uuid4().hex[:16]}"
     if explicit_session_id:
         session_store = ChatSessionStore(m.db, tenant_id=req_tenant)
+        if (
+            explicit_session_id.startswith(("autopilot-", "a2a-", "hook-", "mcp-"))
+            and await session_store.get_meta(explicit_session_id) is None
+        ):
+            return _openai_error(
+                "Session forbidden",
+                403,
+                err_type="permission_error",
+                code="session_forbidden",
+            )
         if not await session_store.belongs_to_tenant(explicit_session_id):
             return _openai_error(
                 "Session forbidden for current tenant",
@@ -247,6 +257,7 @@ async def chat_completions(request: Request):
             tokens_in = 0
             tokens_out = 0
             had_error = False
+            run_stream = None
             try:
                 head = _chunk_payload(
                     completion_id,
@@ -319,6 +330,11 @@ async def chat_completions(request: Request):
                 yield f"data: {json.dumps(err_payload)}\n\n"
                 yield "data: [DONE]\n\n"
             finally:
+                if run_stream is not None:
+                    try:
+                        await run_stream.aclose()
+                    except BaseException:  # noqa: BLE001 — cleanup on stream abort
+                        pass
                 CURRENT_TENANT_ID.reset(tenant_tok)
 
         return StreamingResponse(

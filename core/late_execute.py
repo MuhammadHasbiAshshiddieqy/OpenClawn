@@ -37,7 +37,7 @@ from roles.registry import available_roles
 from security.approval import ApprovalGate
 from security.policy_engine import PolicyEngine
 from security.vault import Vault
-from tools import TOOL_REGISTRY
+from tools import TOOL_REGISTRY, resolve_tool
 
 
 async def execute_orphan_approval(
@@ -72,10 +72,17 @@ async def execute_orphan_approval(
 
     session_id = row["session_id"]
     tool_name = row["tool_name"]
-    tool_input = json.loads(row["tool_input"]) if row["tool_input"] else {}
+    raw_in = json.loads(row["tool_input"]) if row["tool_input"] else {}
+    tool_input = (
+        {k: v for k, v in raw_in.items() if not str(k).startswith("_")}
+        if isinstance(raw_in, dict)
+        else {}
+    )
 
     session_row = await db.fetchone(
-        "SELECT role FROM chat_sessions WHERE session_id=?", (session_id,)
+        "SELECT role FROM chat_sessions "
+        "WHERE session_id=? AND (tenant_id=? OR (?='default' AND tenant_id IS NULL))",
+        (session_id, tid, tid),
     )
     if session_row is None:
         await approval_gate.finalize_orphan(approval_id, "rejected")
@@ -107,7 +114,7 @@ async def execute_orphan_approval(
             "error": f"soul.toml role '{role}' tidak ditemukan — ditolak (fail-closed)",
         }
 
-    tool = TOOL_REGISTRY.get(tool_name)
+    tool = resolve_tool(tool_name, tid, registry=TOOL_REGISTRY)
     if not tool:
         await approval_gate.finalize_orphan(approval_id, "rejected")
         return {"ok": False, "error": f"tool '{tool_name}' tidak dikenal"}
@@ -152,14 +159,13 @@ async def execute_orphan_approval(
     token = CURRENT_WORKSPACE_ROOT.set(workdir)
     outcome = "ok"
     started = time.monotonic()
-    exec_input = (
-        {**tool_input, "_role": role, "_policy_engine": policy_engine}
-        if tool_name.startswith("mcp__")
-        else tool_input
-    )
+    exec_input = {**tool_input, "_tenant_id": tid}
+    if tool_name.startswith("mcp__"):
+        exec_input["_role"] = role
+        exec_input["_policy_engine"] = policy_engine
     try:
         result = await asyncio.wait_for(
-            tool.execute(exec_input, vault=Vault(db=db), db=db),
+            tool.execute(exec_input, vault=Vault(db=db, tenant_id=tid), db=db),
             timeout=config.tool_timeout_sec,
         )
     except asyncio.TimeoutError:

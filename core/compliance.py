@@ -113,7 +113,7 @@ class ComplianceReporter:
                    FROM eval_runs WHERE tenant_id=? ORDER BY id DESC LIMIT 1""",
                 (tid,),
             ),
-            GuardrailConfigStore(self.db).get_enabled(),
+            GuardrailConfigStore(self.db, tenant_id=tid).get_enabled(),
             CostBudgetGuard(self.db, self.config).check_today(tenant_id=tid),
         )
         budget = budget_status.to_dict()

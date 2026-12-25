@@ -261,9 +261,12 @@ async def studio_roles_json():
     m = get_main()
     roles_data = _load_all_roles_studio(m)
     identities = await RoutingAuditor(m.db).identity_report()
+    tid = current_tenant_id()
     return {
         "roles": roles_data,
-        "all_tools": sorted(TOOL_REGISTRY.keys()),
+        "all_tools": sorted(
+            {t.name for t in TOOL_REGISTRY.values() if getattr(t, "tenant_id", None) in (None, tid)}
+        ),
         "identities": identities,
     }
 

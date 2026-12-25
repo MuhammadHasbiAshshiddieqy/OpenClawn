@@ -88,7 +88,7 @@ def load_workspace_knowledge(workspace_root: str) -> str:
 # lama diabaikan saat membaca (tak dihapus — bukan data yang boleh dibuang diam-diam).
 CHECKPOINT_KEY = "last_summary"
 # Klausa SQL: baris L1 yang boleh dilihat sesi ini = key non-checkpoint (fakta
-# role bersama) + checkpoint milik sesi ini sendiri. GLOB (bukan LIKE) karena
+# role bersama) + checkpoint milik sesi ini sendiri. SUBSTR (bukan LIKE) karena
 # '_' di "last_summary" adalah wildcard LIKE.
 L1_VISIBLE_SQL = "(key = ? OR (key != 'last_summary' AND SUBSTR(key, 1, 13) != 'last_summary:'))"
 
@@ -97,22 +97,26 @@ def checkpoint_key(session_id: str) -> str:
     return f"{CHECKPOINT_KEY}:{session_id}"
 
 
-def l4_owner_filter(user_id: str) -> tuple[str, tuple]:
-    """Klausa SQL (+ parameter) yang membatasi arsip L4 ke sesi milik `user_id`.
-
-    Audit 2026-09-25 (#2): arsip L4 SEBELUMNYA dicari lintas SEMUA sesi satu
-    role — ringkasan percakapan user lain bisa muncul di prompt. `"default"` =
-    auth nonaktif (single-user): semua sesi KECUALI yang tercatat milik user
-    login tertentu. User login: hanya sesi yang `owner_user_id`-nya dia."""
+def l4_owner_filter(user_id: str, tenant_id: str | None = None) -> tuple[str, tuple]:
+    """Klausa SQL (+ parameter) yang membatasi arsip L4 ke sesi milik `user_id` & tenant aktif."""
+    tid = current_tenant_id(tenant_id)
     if not user_id or user_id == "default":
+        if tid == "default":
+            return (
+                "session_id NOT IN (SELECT session_id FROM chat_sessions "
+                "WHERE owner_user_id IS NOT NULL "
+                "OR (tenant_id IS NOT NULL AND tenant_id != 'default'))",
+                (),
+            )
         return (
-            "session_id NOT IN (SELECT session_id FROM chat_sessions "
-            "WHERE owner_user_id IS NOT NULL)",
-            (),
+            "session_id IN (SELECT session_id FROM chat_sessions "
+            "WHERE owner_user_id IS NULL AND tenant_id = ?)",
+            (tid,),
         )
     return (
-        "session_id IN (SELECT session_id FROM chat_sessions WHERE owner_user_id = ?)",
-        (user_id,),
+        "session_id IN (SELECT session_id FROM chat_sessions "
+        "WHERE owner_user_id = ? AND (tenant_id = ? OR (? = 'default' AND tenant_id IS NULL)))",
+        (user_id, tid, tid),
     )
 
 
@@ -178,7 +182,7 @@ class MemoryManager:
         async def _load_l4() -> list[str]:
             if not need_l4:
                 return []
-            owner_sql, owner_params = l4_owner_filter(self.user_id)
+            owner_sql, owner_params = l4_owner_filter(self.user_id, tenant_id=tid)
             try:
                 if getattr(self.db, "dialect", "sqlite") == "postgres":
                     pg_q = pg_fts_query(query)

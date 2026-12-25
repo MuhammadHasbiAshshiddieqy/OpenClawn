@@ -59,7 +59,7 @@ class CostBudgetGuard:
             per_role[role] = round(per_role.get(role, 0.0) + est, 6)
 
         total_spend = round(total_spend, 6)
-        cfg = await SettingsStore(self.db).get_budget_config(self.config)
+        cfg = await SettingsStore(self.db, tenant_id=tid).get_budget_config(self.config)
         budget = cfg["daily_budget_usd"]
         soft_warn_pct = cfg["budget_soft_warn_pct"]
         hard_stop_enabled = cfg["budget_hard_stop"]

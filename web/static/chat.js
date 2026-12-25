@@ -491,9 +491,11 @@ async function runSingle(message, images) {
     if (stopBtn) stopBtn.hidden = false;
     sendBtn.hidden = true;
 
+    const mySessionId = form.session_id.value;
     const bodyEl = newAssistantBubble(form.role.value);
     const wrapEl = bodyEl.parentElement;
     let raw = '';
+    let guardrailBlocked = false;
     let watchdog;
     const arm = () => {
         clearTimeout(watchdog);
@@ -537,6 +539,7 @@ async function runSingle(message, images) {
                 let g = {}; try { g = JSON.parse(data); } catch (_) {}
                 if (g.text === 'blocked') {
                     const msg = g.detail || 'Blocked by guardrail';
+                    guardrailBlocked = true;
                     raw = msg;
                     const pendingId = _rafPending.get(bodyEl);
                     if (pendingId !== undefined) { cancelAnimationFrame(pendingId); _rafPending.delete(bodyEl); }
@@ -557,7 +560,7 @@ async function runSingle(message, images) {
             }
         });
         clearTimeout(watchdog);
-        flushMarkdownRender(bodyEl);
+        if (!guardrailBlocked) flushMarkdownRender(bodyEl);
         if (!bodyEl.innerHTML.trim()) {
             wrapEl.remove();
             if (statusLine.className.indexOf('error') === -1) {
@@ -570,9 +573,13 @@ async function runSingle(message, images) {
     } catch (err) {
         clearTimeout(watchdog);
         if (err.name === 'AbortError') {
-            if (bodyEl.innerHTML.trim()) finalizeBody(bodyEl);
-            else wrapEl.remove();
-            appendAction('<span class="status-tag stop">' + T.statusHalt + '</span> ' + T.convoStopped, 'error', null);
+            const pendingId = _rafPending.get(bodyEl);
+            if (pendingId !== undefined) { cancelAnimationFrame(pendingId); _rafPending.delete(bodyEl); }
+            if (form.session_id.value === mySessionId) {
+                if (bodyEl.innerHTML.trim()) finalizeBody(bodyEl);
+                else wrapEl.remove();
+                appendAction('<span class="status-tag stop">' + T.statusHalt + '</span> ' + T.convoStopped, 'error', null);
+            }
         } else {
             appendAction('<span class="status-tag stop">' + T.statusErr + '</span> ' + T.errorDisconnected, 'error', wrapEl);
             if (!bodyEl.innerHTML.trim()) wrapEl.remove();
@@ -615,7 +622,9 @@ async function runConversation(message, pattern) {
     if (stopBtn) stopBtn.hidden = false;
     sendBtn.hidden = true;
 
+    const mySessionId = form.session_id.value;
     let currentBody = null, currentWrap = null, currentRaw = '';
+    let guardrailBlocked = false;
     try {
         const resp = await fetch('/converse/stream', { method: 'POST', body, signal: controller.signal });
         if (!resp.ok || !resp.body) { showStatus(T.errorHttp + ' ' + resp.status, 'error'); return; }
@@ -627,6 +636,7 @@ async function runConversation(message, pattern) {
                 currentBody = newAssistantBubble(d.role);
                 currentWrap = currentBody.parentElement;
                 currentRaw = '';
+                guardrailBlocked = false;
                 showStatus('<span class="status-tag think">' + T.statusGen + '</span> ' + fillT(T.statusAnswering, escapeHtml((d.label || d.role || '').toUpperCase())));
             } else if (evType === 'thinking') {
                 if (!currentBody) { currentBody = newAssistantBubble(d.role); currentWrap = currentBody.parentElement; }
@@ -643,6 +653,7 @@ async function runConversation(message, pattern) {
             } else if (evType === 'guardrail') {
                 if (d.text === 'blocked') {
                     const msg = d.detail || 'Blocked by guardrail';
+                    guardrailBlocked = true;
                     if (!currentBody) { currentBody = newAssistantBubble(d.role); currentWrap = currentBody.parentElement; }
                     currentRaw = msg;
                     const pendingId = _rafPending.get(currentBody);
@@ -670,11 +681,13 @@ async function runConversation(message, pattern) {
             }
             smartScroll();
         });
-        flushMarkdownRender(currentBody);
+        if (!guardrailBlocked) flushMarkdownRender(currentBody);
         hideStatus();
     } catch (err) {
         if (err.name === 'AbortError') {
-            appendAction('<span class="status-tag stop">' + T.statusHalt + '</span> ' + T.convoStopped, 'error', null);
+            if (form.session_id.value === mySessionId) {
+                appendAction('<span class="status-tag stop">' + T.statusHalt + '</span> ' + T.convoStopped, 'error', null);
+            }
         } else {
             appendAction('<span class="status-tag stop">' + T.statusErr + '</span> ' + T.errorDisconnected, 'error', null);
         }

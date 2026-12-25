@@ -40,6 +40,16 @@ def _is_number(val: Any) -> bool:
     return isinstance(val, (int, float)) and not isinstance(val, bool)
 
 
+def _norm_path_prefix_match(actual: str, expected: str) -> bool:
+    """Normalized POSIX path prefix match with segment-boundary safety."""
+    a = _norm_path(actual)
+    e = _norm_path(expected)
+    if e == "/":
+        return a.startswith("/")
+    e_clean = e.rstrip("/")
+    return a == e_clean or a.startswith(e_clean + "/")
+
+
 def _norm_url_prefix_match(actual: str, expected: str) -> bool:
     """Case-insensitive scheme+host prefix check with host-boundary safety."""
     try:
@@ -93,7 +103,7 @@ def _match(condition: dict, tool_input: dict) -> bool:
             if exp_s.lower().startswith(("http://", "https://")):
                 matched = _norm_url_prefix_match(act_s, exp_s)
             elif field in _PATH_FIELDS or exp_s.startswith("/"):
-                matched = _norm_path(act_s).startswith(_norm_path(exp_s))
+                matched = _norm_path_prefix_match(act_s, exp_s)
             else:
                 matched = act_s.startswith(exp_s)
             return matched if op == "prefix" else not matched

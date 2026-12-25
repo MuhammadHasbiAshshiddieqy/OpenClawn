@@ -103,10 +103,27 @@ class TaskGraphSubmitTool(Tool):
             except (OSError, ValueError):
                 parent_allowed_tools = None
 
+        caller_override = input_data.get("_allowed_tools_override")
+        if caller_override is not None:
+            caller_set = frozenset(str(t) for t in caller_override)
+            parent_allowed_tools = (
+                (parent_allowed_tools & caller_set)
+                if parent_allowed_tools is not None
+                else caller_set
+            )
+        if parent_allowed_tools is not None:
+            parent_allowed_tools = parent_allowed_tools - {"task_graph_submit"}
+
+        from infra.tenant import current_tenant_id
+
         executor = TaskGraphExecutor(
             db=db,
             config=CONFIG,
             agent_factory=lambda cfg: _build_agent(cfg, db),
+            access_role=input_data.get("_access_role"),
+            workspace_override=input_data.get("_workspace_override"),
+            workdir_roots=input_data.get("_workdir_roots"),
+            tenant_id=current_tenant_id(input_data.get("_tenant_id")),
             subagent_depth=int(input_data.get("_subagent_depth") or 0) + 1,
             parent_allowed_tools=parent_allowed_tools,
         )

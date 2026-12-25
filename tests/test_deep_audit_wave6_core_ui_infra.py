@@ -489,7 +489,8 @@ def test_frontend_and_deployment_configs_hardened(tmp_path: Path):
     assert "127.0.0.1:8000:8000" in compose
     assert "127.0.0.1:3000:3000" in compose
     assert "127.0.0.1:5432:5432" in compose
-    assert "${POSTGRES_PASSWORD:?" in compose
+    assert "${POSTGRES_PASSWORD:-}" in compose
+    assert "roles-data:/app/roles" in compose
     assert "OPENCLAWN_ROLE" not in compose
 
     d_role = Path("Dockerfile.role").read_text(encoding="utf-8")

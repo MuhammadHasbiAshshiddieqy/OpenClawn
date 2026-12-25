@@ -77,3 +77,27 @@ TOOL_REGISTRY: dict[str, Tool] = {
     "spawn_subagent": SpawnSubagentTool(),
     "report_blocker": ReportBlockerTool(),
 }
+
+
+def resolve_tool(
+    name: str,
+    tenant_id: str | None = None,
+    *,
+    registry: dict[str, Tool] | None = None,
+) -> Tool | None:
+    """Resolve tool by bare name within `tenant_id`, preferring suffixed tenant registration."""
+    from infra.tenant import current_tenant_id
+
+    reg = TOOL_REGISTRY if registry is None else registry
+    tid = current_tenant_id(tenant_id)
+    if tid != "default":
+        suffixed = reg.get(f"{name}@{tid}")
+        if suffixed is not None:
+            return suffixed
+    tool = reg.get(name)
+    if tool is None:
+        return None
+    tool_tid = getattr(tool, "tenant_id", None)
+    if tool_tid is not None and tool_tid != tid:
+        return None
+    return tool

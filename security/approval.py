@@ -113,6 +113,7 @@ class ApprovalGate:
         self._pending[approval_id] = pending
         decision = "cancelled"
         approved = False
+        inserted = False
         try:
             cursor = await self.db.execute(
                 """INSERT INTO approval_log
@@ -132,6 +133,7 @@ class ApprovalGate:
                     node_id,
                 ),
             )
+            inserted = True
             await self.chain.append(
                 ENTRY_APPROVAL_REQUESTED,
                 {
@@ -170,15 +172,16 @@ class ApprovalGate:
                 log.warning(
                     "approval_timeout", session=session_id, tool=tool_name, approval_id=approval_id
                 )
-            except asyncio.CancelledError:
-                decision = "cancelled"
+        except asyncio.CancelledError:
+            decision = "cancelled"
+            if inserted:
                 try:
                     await asyncio.shield(
                         self._record_decision(approval_id, "cancelled", tenant_id=tid)
                     )
                 except Exception:  # noqa: BLE001 — loop shutdown
                     pass
-                raise
+            raise
         finally:
             self._pending.pop(approval_id, None)
 

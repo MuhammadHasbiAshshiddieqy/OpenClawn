@@ -223,7 +223,7 @@ async def metrics_otel_json(request: Request, limit: int = 50):
     if m.CONFIG.auth_active and not m.CONFIG.metrics_token:
         user = getattr(request.state, "user", None)
         if user is None:
-            valid, _uid = m.verify_session_token(
+            valid, uid = m.verify_session_token(
                 request.cookies.get(m.SESSION_COOKIE),
                 m.CONFIG.session_secret,
                 max_age_sec=(
@@ -232,7 +232,7 @@ async def metrics_otel_json(request: Request, limit: int = 50):
                     else m.SESSION_MAX_AGE_SEC
                 ),
             )
-            if not valid:
+            if not valid or uid is not None:
                 return JSONResponse(
                     {"ok": False, "error": "unauthorized"},
                     status_code=401,

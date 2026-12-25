@@ -25,9 +25,16 @@ _VAULT_KEY_RE = re.compile(r"^[A-Z][A-Z0-9_]{1,63}$")
 
 
 _BLOCKED_METADATA_HOSTS = frozenset(
-    {"169.254.169.254", "169.254.170.2", "metadata.google.internal", "fd00:ec2::254"}
+    {
+        "169.254.169.254",
+        "169.254.170.2",
+        "100.100.100.200",
+        "metadata.google.internal",
+        "fd00:ec2::254",
+    }
 )
 _NAT64_WELL_KNOWN = ipaddress.ip_network("64:ff9b::/96")
+_NAT64_LOCAL_USE = ipaddress.ip_network("64:ff9b:1::/48")
 
 
 def _normalize_base_url(raw: str) -> str:
@@ -41,16 +48,31 @@ def _normalize_base_url(raw: str) -> str:
         raise ValueError("base_url atau port tidak valid") from exc
     if parsed.scheme not in ("http", "https") or not parsed.hostname:
         raise ValueError("base_url harus diawali http:// atau https:// dan punya host valid")
-    host = parsed.hostname.lower()
+    host = parsed.hostname.rstrip(".").lower()
     if host in _BLOCKED_METADATA_HOSTS:
         raise ValueError("base_url tidak boleh menunjuk ke endpoint metadata cloud")
     try:
         ip = ipaddress.ip_address(host)
-        if ip.is_link_local or (isinstance(ip, ipaddress.IPv6Address) and ip in _NAT64_WELL_KNOWN):
+    except ValueError:
+        return url
+    candidates = [ip]
+    if isinstance(ip, ipaddress.IPv6Address):
+        if ip in _NAT64_WELL_KNOWN or ip in _NAT64_LOCAL_USE:
             raise ValueError("base_url tidak boleh menunjuk ke alamat link-local/metadata/NAT64")
-    except ValueError as exc:
-        if "base_url" in str(exc):
-            raise
+        if ip.ipv4_mapped is not None:
+            candidates.append(ip.ipv4_mapped)
+        if ip.sixtofour is not None:
+            candidates.append(ip.sixtofour)
+        if ip.teredo is not None:
+            candidates.extend(ip.teredo)
+    for cand in candidates:
+        if (
+            str(cand) in _BLOCKED_METADATA_HOSTS
+            or cand.is_link_local
+            or cand.is_multicast
+            or cand.is_unspecified
+        ):
+            raise ValueError("base_url tidak boleh menunjuk ke alamat link-local/metadata/NAT64")
     return url
 
 

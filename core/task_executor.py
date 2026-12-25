@@ -56,6 +56,7 @@ class TaskGraphExecutor:
         agent_factory: AgentFactory,
         *,
         workdir_roots: tuple[str, ...] | None = None,
+        workspace_override: str | None = None,
         access_role: str | None = None,
         tenant_id: str | None = None,
         subagent_depth: int = 0,
@@ -67,10 +68,15 @@ class TaskGraphExecutor:
         # Pemilik graph yang sedang dijalankan — diwariskan ke setiap subtask.
         self._owner_user_id: str | None = None
         self._workdir_roots = workdir_roots
+        self._workspace_override = workspace_override
         self._access_role = access_role
         self._tenant_id = tenant_id
         self._subagent_depth = subagent_depth
-        self._parent_allowed_tools = parent_allowed_tools
+        self._parent_allowed_tools = (
+            (parent_allowed_tools - {"task_graph_submit"})
+            if parent_allowed_tools is not None
+            else None
+        )
 
     async def run(
         self,
@@ -291,6 +297,7 @@ class TaskGraphExecutor:
                     persist_history=False,
                     task_id=task_id,
                     node_id=node.node_id,
+                    workspace_override=self._workspace_override,
                     workdir_roots=self._workdir_roots,
                     access_role=self._access_role,
                     tenant_id=current_tenant_id(self._tenant_id),

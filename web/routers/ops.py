@@ -97,7 +97,7 @@ async def control_status():
 @router.post("/control/kill-switch")
 async def control_kill_switch(request: Request):
     m = get_main()
-    m._require_role(request, "admin")
+    m._require_host_admin(request)
     want_json = "application/json" in (request.headers.get("accept") or "")
     ctype = (request.headers.get("content-type") or "").lower()
     raw_enabled: str | bool | None = None
@@ -292,7 +292,7 @@ async def mcp_page(request: Request):
 @router.post("/mcp/add")
 async def mcp_add(request: Request):
     m = get_main()
-    m._require_role(request, "admin")
+    m._require_host_admin(request)
     form = await request.form()
     name = (form.get("name") or "").strip()
     transport = (form.get("transport") or "stdio").strip()
@@ -316,7 +316,7 @@ async def mcp_add(request: Request):
 @router.post("/mcp/toggle")
 async def mcp_toggle(request: Request):
     m = get_main()
-    m._require_role(request, "admin")
+    m._require_host_admin(request)
     form = await request.form()
     try:
         sid = int(form.get("server_id") or 0)
@@ -333,7 +333,7 @@ async def mcp_toggle(request: Request):
 @router.post("/mcp/delete")
 async def mcp_delete(request: Request):
     m = get_main()
-    m._require_role(request, "admin")
+    m._require_host_admin(request)
     form = await request.form()
     try:
         sid = int(form.get("server_id") or 0)

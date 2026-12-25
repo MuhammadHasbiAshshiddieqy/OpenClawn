@@ -173,9 +173,7 @@ class MCPRegistry:
             row_tid = str(row.get("tenant_id") or "default")
             for spec in specs:
                 tool = MCPTool(spec, client, tenant_id=row_tid)
-                reg_key = tool.name
-                if reg_key in TOOL_REGISTRY:
-                    reg_key = f"{tool.name}@{row_tid}"
+                reg_key = f"{tool.name}@{row_tid}" if row_tid != "default" else tool.name
                 TOOL_REGISTRY[reg_key] = tool
                 total_tools += 1
             log.info("mcp_server_loaded", server=cfg.name, tenant=row_tid, tools=len(specs))

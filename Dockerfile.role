@@ -11,7 +11,6 @@ COPY --from=dockercli /usr/local/libexec/docker/cli-plugins/docker-buildx /usr/l
 
 WORKDIR /app
 
-COPY pyproject.toml .
 # Build tahan jaringan lambat/flaky (timeout baca PyPI terlihat saat verifikasi
 # end-to-end 2026-09-26) — default pip 15s/5 retry terlalu ketat.
 ENV PIP_DEFAULT_TIMEOUT=120 PIP_RETRIES=10

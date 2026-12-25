@@ -323,9 +323,11 @@ class CustomToolRegistry:
         count = 0
         for row in rows:
             spec = _row_to_spec(row)
-            reg_key = spec.registry_name
-            if reg_key in TOOL_REGISTRY:
-                reg_key = f"{spec.registry_name}@{spec.tenant_id}"
+            reg_key = (
+                f"{spec.registry_name}@{spec.tenant_id}"
+                if spec.tenant_id != "default"
+                else spec.registry_name
+            )
             TOOL_REGISTRY[reg_key] = CustomHTTPTool(spec)
             count += 1
         if count:

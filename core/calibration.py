@@ -188,12 +188,7 @@ class CalibrationStore:
             return 0  # fail-safe: nilai korup → anggap netral, jangan crash router
 
     async def _set_offset(self, value: int) -> None:
-        await self.db.execute(
-            """INSERT INTO app_settings (key, value) VALUES (?, ?)
-               ON CONFLICT(key) DO UPDATE SET value=excluded.value,
-               updated_at=CURRENT_TIMESTAMP""",
-            (ROUTER_OFFSET_KEY, str(value)),
-        )
+        await SettingsStore(self.db).set(ROUTER_OFFSET_KEY, str(value))
 
     async def apply(self, delta: int, reason: str, source: str = "calibration") -> dict:
         """Geser offset sebesar `delta`, catat ke audit log. Return state baru.

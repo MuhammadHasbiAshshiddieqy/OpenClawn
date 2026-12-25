@@ -155,7 +155,7 @@
                         <td>
                             {% if s.visibility == 'inherited' %}
                             <span class="tag" title="{{ t('skills.visibility_inherited_hint') }}">{{ t('skills.visibility_inherited') }}</span>
-                            {% else %}
+                            {% elif is_admin %}
                             <form method="post" action="/skills/set-visibility" class="inline-form">
                                 <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                                 <input type="hidden" name="skill_id" value="{{ s.id }}">
@@ -164,6 +164,8 @@
                                     {{ t('skills.visibility_shared') if s.visibility == 'shared' else t('skills.visibility_private') }}
                                 </button>
                             </form>
+                            {% else %}
+                            <span class="tag">{{ t('skills.visibility_shared') if s.visibility == 'shared' else t('skills.visibility_private') }}</span>
                             {% endif %}
                         </td>
                         <td>
@@ -288,7 +290,7 @@
                         <td class="num-cell">{{ c.judge_confidence or '—' }}{% if c.judge_confidence %}/5{% endif %}</td>
                         <td class="muted reason-cell">{{ c.reasoning }}</td>
                         <td class="action-cell">
-                            {% if c.action == 'merge' and c.status == 'pending' and not ns.pending_shown %}
+                            {% if is_admin and c.action == 'merge' and c.status == 'pending' and not ns.pending_shown %}
                             {% set ns.pending_shown = true %}
                             <form method="post" action="/skills/apply-merge" class="inline-form">
                                 <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
@@ -296,7 +298,7 @@
                                 <input type="hidden" name="curation_id" value="{{ c.id }}">
                                 <button type="submit" class="btn-ghost btn-sm">{{ t('skills.apply') }}</button>
                             </form>
-                            {% elif c.action == 'merge' and c.status == 'applied' and not ns.applied_shown %}
+                            {% elif is_admin and c.action == 'merge' and c.status == 'applied' and not ns.applied_shown %}
                             {% set ns.applied_shown = true %}
                             <form method="post" action="/skills/revert-merge" class="inline-form">
                                 <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
@@ -317,6 +319,7 @@
         <h2>{{ t('memory.title') }}</h2>
         <p class="muted section-lead">{{ t('memory.subtitle') }}</p>
         <div class="card">
+            {% if can_edit %}
             <form method="post" action="/memory/facts" class="field-stack" style="margin-bottom: 18px;">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                 <div class="sim-grid">
@@ -345,6 +348,7 @@
                     <button type="submit" class="btn-primary">{{ t('memory.add_btn') }}</button>
                 </div>
             </form>
+            {% endif %}
 
             {% if not memory_facts %}
             <div class="empty-state muted">{{ t('memory.no_facts') }}</div>
@@ -366,11 +370,13 @@
                             <td>{{ f.fact }}</td>
                             <td class="num-cell">{{ f.importance }}</td>
                             <td class="action-cell">
+                                {% if can_edit %}
                                 <form method="post" action="/memory/facts/delete" class="inline-form">
                                     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                                     <input type="hidden" name="fact_id" value="{{ f.id }}">
                                     <button type="submit" class="btn-ghost btn-sm">{{ t('memory.delete_btn') }}</button>
                                 </form>
+                                {% endif %}
                             </td>
                         </tr>
                         {% endfor %}
@@ -391,11 +397,13 @@
                             <strong>{{ prof.role|upper }}</strong>
                             <span class="muted">v{{ prof.version }}</span>
                         </div>
+                        {% if can_edit %}
                         <form method="post" action="/memory/profile/clear" class="inline-form">
                             <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                             <input type="hidden" name="role" value="{{ prof.role }}">
                             <button type="submit" class="btn-ghost btn-sm">{{ t('memory.clear_profile_btn') }}</button>
                         </form>
+                        {% endif %}
                     </div>
                     <p class="pre-wrap" style="margin:0;">{{ prof.profile }}</p>
                 </div>

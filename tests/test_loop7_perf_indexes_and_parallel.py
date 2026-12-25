@@ -120,7 +120,7 @@ async def test_runtime_control_kill_switch_uses_kv_cache_and_invalidates(db):
 @pytest.mark.asyncio
 async def test_compliance_agbom_reports_hard_stopped_and_scopes_tenant(db):
     cfg = AppConfig(db_path=":memory:", session_secret="s" * 32)
-    await SettingsStore(db).set_budget_config(0.001, 0.8, True)
+    await SettingsStore(db, tenant_id="tenant-a").set_budget_config(0.001, 0.8, True)
     await db.execute(
         "INSERT INTO routing_events "
         "(session_id, role, user_id, tenant_id, query_text, complexity_label, model_chosen, provider, "

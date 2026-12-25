@@ -8,6 +8,7 @@ services:
       - "127.0.0.1:8000:8000"
     volumes:
       - ./data:/app/data
+      - roles-data:/app/roles
     env_file:
       - .env
     restart: unless-stopped
@@ -76,7 +77,7 @@ services:
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-openclawn}
       POSTGRES_USER: ${POSTGRES_USER:-openclawn}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
     ports:
       - "127.0.0.1:5432:5432"
     volumes:
@@ -93,6 +94,7 @@ services:
 volumes:
   connector-data:
   postgres-data:
+  roles-data:
 
   # Sandbox image di-build terpisah — tidak dijalankan sebagai service,
   # hanya dipakai oleh DockerSandbox.run_python() via docker run

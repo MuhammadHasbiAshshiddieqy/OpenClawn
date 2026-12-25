@@ -1138,18 +1138,19 @@ class AgentLoop:
         approval_id: str | None = None,
         bypass_approval: bool = False,
     ) -> dict:
-        tool = TOOL_REGISTRY.get(name)
+        public_input = {k: v for k, v in (input_data or {}).items() if not str(k).startswith("_")}
+        tid = current_tenant_id(self.cfg.tenant_id)
+        from tools import resolve_tool
+
+        tool = resolve_tool(name, tid)
         if not tool:
             return {"error": f"Tool '{name}' tidak ditemukan"}
 
         if not self._tool_allowed(name):
             return {"error": f"Tool '{name}' tidak diizinkan untuk role {self.cfg.role}"}
 
-        # ask_user: klarifikasi interaktif lewat QuestionGate (menggantikan stub lama).
-        # Tool-nya tetap menyediakan schema, tapi eksekusi nyata menunggu jawaban user
-        # via Future yang di-resolve Web UI — pola sama ApprovalGate.
         if name == "ask_user":
-            question = str(input_data.get("question", "")).strip()
+            question = str(public_input.get("question", "")).strip()
             if not question:
                 return {"error": "ask_user butuh field 'question'"}
             owner_uid = (
@@ -1158,84 +1159,26 @@ class AgentLoop:
             answer = await self.question_gate.ask(
                 self.cfg.session_id,
                 question,
-                tenant_id=current_tenant_id(self.cfg.tenant_id),
+                tenant_id=tid,
                 owner_user_id=owner_uid,
             )
             return {"answer": answer}
 
-        # Validasi input vs schema SEBELUM approval/eksekusi: model lokal sering
-        # kirim argumen salah bentuk. Pesan jelas balik ke model agar ia memperbaiki,
-        # bukan menunggu approval lalu gagal. (Tidak menjalankan tool → tanpa telemetri.)
-        schema_err = _validate_tool_input(tool, input_data)
+        schema_err = _validate_tool_input(tool, public_input)
         if schema_err:
             return {"error": schema_err}
 
-        # Policy Engine (TODO.md § Prioritas 3): kondisi TAMBAHAN di atas allow-list
-        # & requires_approval statis — dicek SEBELUM approval/eksekusi (§ prasyarat
-        # "runtime, bukan library" TREND.md). deny → tolak SEBELUM sempat memicu
-        # approval sama sekali (lebih ketat, bukan cuma menunggu approval untuk
-        # sesuatu yang memang harus ditolak mutlak).
-        policy_decision = self.policy_engine.evaluate(name, input_data)
+        policy_decision = self.policy_engine.evaluate(name, public_input)
         if policy_decision.action == "deny":
             return {"error": f"Tool '{name}' ditolak oleh policy: {policy_decision.reason}"}
         policy_forces_approval = policy_decision.action == "require_approval"
 
-        # Tool internal per-sesi (todo_write, report_blocker, set_workdir,
-        # build_sandbox_image § Prioritas 8.3, sandbox_persist_enable § Fase 3):
-        # suntik konteks sesi/role. Tool tak menerima ini via signature execute;
-        # model tak perlu — & tak boleh — mengarang session_id/role (sumber
-        # kebenaran = AgentLoop, bukan output model).
-        if name in (
-            "todo_write",
-            "report_blocker",
-            "set_workdir",
-            "memory_search",
-            "memory_write",
-            "build_sandbox_image",
-            "task_graph_submit",
-            "spawn_subagent",
-            "sandbox_persist_enable",
-        ):
-            input_data = {
-                **input_data,
-                "_session_id": self.cfg.session_id,
-                "_role": self.cfg.role,
-            }
-        # task_graph_submit, spawn_subagent, memory_search, dan memory_write butuh identitas user.
-        if name in ("task_graph_submit", "spawn_subagent", "memory_search", "memory_write"):
-            input_data = {**input_data, "_user_id": self.cfg.user_id}
-        if name == "spawn_subagent":
-            input_data = {
-                **input_data,
-                "_access_role": self.cfg.access_role,
-                "_subagent_depth": self.cfg.subagent_depth,
-                "_workspace_override": self.cfg.workspace_override,
-                "_workdir_roots": self.cfg.workdir_roots,
-            }
-        # Audit 2026-09-25 (#11): db_query butuh access_role user sesi (admin-only
-        # saat auth aktif). Disuntik sistem — model tak bisa mengarangnya karena
-        # nilai dari model ditimpa di sini.
-        if name == "db_query":
-            input_data = {**input_data, "_access_role": self.cfg.access_role}
-        # Q3 2027: Inline MCP Policy Gateway metadata (dibuang sebelum call remote).
-        if name.startswith("mcp__"):
-            input_data = {
-                **input_data,
-                "_role": self.cfg.role,
-                "_policy_engine": self.policy_engine,
-            }
-
         if tool.requires_approval or policy_forces_approval or self._taint_requires_approval(name):
-            # Autopilot (§1, §17): tidak ada manusia untuk approve → JANGAN eksekusi.
-            # Antri sebagai proposal pending agar user meninjau nanti. Tanpa ini,
-            # ApprovalGate.request() akan menggantung sampai timeout lalu DENY —
-            # "rusak", bukan "aman". Di sini aman secara eksplisit: aksi destruktif
-            # terjadwal jadi PROPOSAL, bukan eksekusi diam-diam.
             if self.cfg.autopilot:
                 await self.approval.queue_proposal(
                     self.cfg.session_id,
                     name,
-                    input_data,
+                    public_input,
                     task_id=self.cfg.task_id,
                     node_id=self.cfg.node_id,
                     owner_user_id=self.cfg.user_id if self.cfg.user_id != "default" else None,
@@ -1248,37 +1191,24 @@ class AgentLoop:
                         "Lanjutkan tanpa hasil aksi ini."
                     ),
                 }
-            # Trust mode (§ user request otonomi): caller (_run_tool_loop) sudah
-            # menghitung bypass_approval dan MENGECUALIKAN _TRUST_MODE_EXEMPT
-            # (code_run) — di sini hanya eksekusi keputusan itu, bukan mengevaluasi
-            # ulang. Tool tetap benar-benar dijalankan (beda dari autopilot di atas).
-            # `not policy_forces_approval` adalah defense-in-depth KEDUA (sama pola
-            # _TRUST_MODE_EXEMPT — dicek independen di titik status-emission
-            # _run_tool_loop DAN di titik eksekusi ini): bila caller keliru meneruskan
-            # bypass_approval=True untuk tool yang di-force approval oleh policy,
-            # jalur ini tetap menolak bypass — policy tak boleh bergantung SEMATA
-            # pada caller menghitung dengan benar.
             if (
                 bypass_approval
-                and not _trust_mode_exempt(name, input_data)
+                and not _trust_mode_exempt(name, public_input)
                 and not policy_forces_approval
             ):
                 approved = await self.approval.auto_approve(
                     self.cfg.session_id,
                     name,
-                    input_data,
+                    public_input,
                     agent_identity=self.agent_identity,
                     task_id=self.cfg.task_id,
                     node_id=self.cfg.node_id,
                 )
             else:
-                # Audit produksi 2026-07-29: teruskan identitas user (bila ada,
-                # "default" = auth nonaktif/tak ada user login) agar web/main.py
-                # bisa menggerbangi GET /approvals & POST /approve per-user.
                 approved = await self.approval.request(
                     self.cfg.session_id,
                     name,
-                    input_data,
+                    public_input,
                     approval_id=approval_id,
                     owner_user_id=self.cfg.user_id if self.cfg.user_id != "default" else None,
                     agent_identity=self.agent_identity,
@@ -1288,14 +1218,41 @@ class AgentLoop:
             if not approved:
                 return {"error": f"Tool '{name}' ditolak oleh user"}
 
-        # Jaring pengaman §1.3: timeout + tangkap SEMUA exception → error dict yang
-        # anggun + telemetri. Satu tool yang menggantung/melempar tidak menjatuhkan turn.
+        exec_input = {**public_input, "_tenant_id": tid}
+        if name in (
+            "todo_write",
+            "report_blocker",
+            "set_workdir",
+            "memory_search",
+            "memory_write",
+            "build_sandbox_image",
+            "task_graph_submit",
+            "spawn_subagent",
+            "sandbox_persist_enable",
+        ):
+            exec_input["_session_id"] = self.cfg.session_id
+            exec_input["_role"] = self.cfg.role
+        if name in ("task_graph_submit", "spawn_subagent", "memory_search", "memory_write"):
+            exec_input["_user_id"] = self.cfg.user_id
+        if name in ("spawn_subagent", "task_graph_submit"):
+            exec_input["_access_role"] = self.cfg.access_role
+            exec_input["_subagent_depth"] = self.cfg.subagent_depth
+            exec_input["_task_id"] = self.cfg.task_id
+            exec_input["_workspace_override"] = self.cfg.workspace_override
+            exec_input["_workdir_roots"] = self.cfg.workdir_roots
+            exec_input["_allowed_tools_override"] = self.cfg.allowed_tools_override
+        if name == "db_query":
+            exec_input["_access_role"] = self.cfg.access_role
+        if name.startswith("mcp__"):
+            exec_input["_role"] = self.cfg.role
+            exec_input["_policy_engine"] = self.policy_engine
+
         started = time.monotonic()
         outcome = "ok"
         try:
             timeout = getattr(tool, "timeout_sec", None) or self.config.tool_timeout_sec
             result = await asyncio.wait_for(
-                tool.execute(input_data, vault=self.vault, db=self.db),
+                tool.execute(exec_input, vault=self.vault, db=self.db),
                 timeout=timeout,
             )
             result = self._truncate_tool_output(result)
@@ -1336,7 +1293,14 @@ class AgentLoop:
 
     def _tool_allowed(self, name: str) -> bool:
         cfg = getattr(self, "cfg", None)
-        tool_obj = TOOL_REGISTRY.get(name)
+        from tools import resolve_tool
+
+        tid = current_tenant_id(getattr(cfg, "tenant_id", None)) if cfg is not None else None
+        tool_obj = resolve_tool(name, tid)
+        if tool_obj is None and cfg is not None:
+            raw_obj = TOOL_REGISTRY.get(name)
+            if raw_obj is not None and getattr(raw_obj, "tenant_id", None) not in (None, tid):
+                return False
         tool_tenant = getattr(tool_obj, "tenant_id", None)
         if tool_tenant is not None and cfg is not None:
             if tool_tenant != current_tenant_id(getattr(cfg, "tenant_id", None)):
@@ -1355,7 +1319,19 @@ class AgentLoop:
 
     def _tools_for_role(self) -> list:
         """Nit #1: hanya kirim schema tool yang diizinkan ke LLM."""
-        return [t.schema() for n, t in TOOL_REGISTRY.items() if self._tool_allowed(n)]
+        cfg = getattr(self, "cfg", None)
+        tid = current_tenant_id(getattr(cfg, "tenant_id", None)) if cfg is not None else "default"
+        seen: set[str] = set()
+        out: list = []
+        for t in TOOL_REGISTRY.values():
+            if t.name in seen:
+                continue
+            if getattr(t, "tenant_id", None) not in (None, tid):
+                continue
+            if self._tool_allowed(t.name):
+                seen.add(t.name)
+                out.append(t.schema())
+        return out
 
     async def _post_turn(
         self, user_message: str, turn: Turn, active_skills: list, history_snapshot: list

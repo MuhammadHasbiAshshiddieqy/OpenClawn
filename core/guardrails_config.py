@@ -21,14 +21,15 @@ GUARDRAILS_KEY = "guardrails_enabled"
 class GuardrailConfigStore:
     """Baca/tulis peta nama_rail→bool. Tanpa config → semua aktif."""
 
-    def __init__(self, db: DatabaseManager):
+    def __init__(self, db: DatabaseManager, tenant_id: str | None = None):
         self.db = db
+        self._tenant_id = tenant_id
 
     async def get_enabled(self) -> dict[str, bool]:
         """Peta aktif rail. Rail tak dikenal di config diabaikan; rail yang hilang
         dari config dianggap AKTIF (fail-safe: keamanan default-on)."""
         enabled = dict(DEFAULT_ENABLED)
-        raw_val = await SettingsStore(self.db).get(GUARDRAILS_KEY)
+        raw_val = await SettingsStore(self.db, tenant_id=self._tenant_id).get(GUARDRAILS_KEY)
         if not raw_val:
             return enabled
         try:
@@ -44,9 +45,11 @@ class GuardrailConfigStore:
     async def set_enabled(self, mapping: dict[str, bool]) -> dict:
         """Simpan on/off. Hanya rail yang dikenal disimpan. Return ringkasan."""
         clean = {name: bool(mapping[name]) for name in BUILTIN_RAILS if name in mapping}
-        await SettingsStore(self.db).set(GUARDRAILS_KEY, json.dumps(clean))
+        await SettingsStore(self.db, tenant_id=self._tenant_id).set(
+            GUARDRAILS_KEY, json.dumps(clean)
+        )
         return {"saved": clean}
 
     async def reset(self) -> None:
         """Hapus config → semua rail kembali aktif (default)."""
-        await SettingsStore(self.db).set(GUARDRAILS_KEY, None)
+        await SettingsStore(self.db, tenant_id=self._tenant_id).set(GUARDRAILS_KEY, None)

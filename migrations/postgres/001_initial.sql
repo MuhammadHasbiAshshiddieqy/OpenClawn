@@ -1,5 +1,5 @@
 -- migrations/postgres/001_initial.sql
--- PostgreSQL parity schema matching migrations/001_initial.sql (31 tables).
+-- PostgreSQL parity schema matching migrations/001_initial.sql (41 tables).
 
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
 

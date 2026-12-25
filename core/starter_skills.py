@@ -210,6 +210,11 @@ async def ensure_starter_skills(db: DatabaseManager, *, force: bool = False) -> 
         if cur.rowcount:
             seeded += 1
 
+    if getattr(db, "dialect", "sqlite") == "postgres":
+        await db.execute(
+            "SELECT setval(pg_get_serial_sequence('skills', 'id'), "
+            "GREATEST((SELECT COALESCE(MAX(id), 1) FROM skills), 1))"
+        )
     await db.execute(
         """INSERT INTO app_settings (key, value) VALUES (?, '1')
            ON CONFLICT(key) DO UPDATE SET value='1', updated_at=CURRENT_TIMESTAMP""",

@@ -54,7 +54,7 @@
                     <span class="muted" style="font-size:.78rem;">max {{ trends.max_latency }}ms · {{ trends.max_turns }} {{ t('metrics.trends_turns') }}</span>
                 </div>
                 <svg viewBox="0 0 560 120" width="100%" height="120" role="img" aria-label="{{ t('metrics.trends_latency') }}" style="display:block;background:var(--panel-2);border-radius:8px;">
-                    <polyline fill="none" stroke="var(--ok, #10b981)" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round" points="{{ trends.latency_points }}" />
+                    <polyline fill="none" stroke="var(--green)" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round" points="{{ trends.latency_points }}" />
                 </svg>
                 <div class="muted" style="display:flex;justify-content:space-between;font-size:.72rem;margin-top:4px;">
                     <span>{{ trends.series[0].date }}</span>
@@ -192,7 +192,8 @@
             </li>
             {% endfor %}
         </ul>
-        {% if is_admin and calibration.net_offset_delta != 0 %}
+        {% if calibration.net_offset_delta != 0 %}
+        {% if is_admin %}
         <form method="post" action="/calibration/apply" class="inline-form apply-form">
             <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
             <input type="hidden" name="delta" value="{{ calibration.net_offset_delta }}">
@@ -203,6 +204,7 @@
             </button>
             <span class="muted">{{ t('metrics.apply_note') }}</span>
         </form>
+        {% endif %}
         {% else %}
         <p class="muted">{{ t('metrics.no_clear_direction') }}</p>
         {% endif %}

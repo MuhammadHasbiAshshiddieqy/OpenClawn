@@ -118,6 +118,7 @@ class RuntimeControl:
                 f"Global kill-switch {'ACTIVATED' if self._kill_switch else 'CLEARED'}",
                 f"aborted_runs={aborted}",
                 {"active": self._kill_switch, "aborted_runs": aborted},
+                tenant_id="default",
             )
         return {"kill_switch": self._kill_switch, "aborted_runs": aborted}
 

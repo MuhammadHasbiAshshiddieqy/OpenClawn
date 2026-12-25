@@ -269,7 +269,7 @@ async def send_notification(
     if ssrf_err:
         if not dry_run and hook.get("id") is not None:
             await NotificationWebhookStore(db).record_delivery(
-                int(hook["id"]), False, "blocked", ssrf_err
+                int(hook["id"]), False, "blocked", ssrf_err, tenant_id=hook.get("tenant_id")
             )
         return {"ok": False, "dry_run": dry_run, "ssrf_ok": False, "error": ssrf_err}
 
@@ -314,7 +314,11 @@ async def send_notification(
                 }
             if hook.get("id") is not None:
                 await NotificationWebhookStore(db).record_delivery(
-                    int(hook["id"]), False, "error", "secret_not_configured"
+                    int(hook["id"]),
+                    False,
+                    "error",
+                    "secret_not_configured",
+                    tenant_id=hook.get("tenant_id"),
                 )
             return {
                 "ok": False,
@@ -341,14 +345,14 @@ async def send_notification(
         err = None if ok else (resp.text[:200] or status_text)
         if hook.get("id") is not None:
             await NotificationWebhookStore(db).record_delivery(
-                int(hook["id"]), ok, status_text, err
+                int(hook["id"]), ok, status_text, err, tenant_id=hook.get("tenant_id")
             )
         return {"ok": ok, "status_code": resp.status_code, "error": err}
     except Exception as exc:  # noqa: BLE001 — fail-soft webhook delivery
         err_msg = str(exc)[:300]
         if hook.get("id") is not None:
             await NotificationWebhookStore(db).record_delivery(
-                int(hook["id"]), False, "error", err_msg
+                int(hook["id"]), False, "error", err_msg, tenant_id=hook.get("tenant_id")
             )
         return {"ok": False, "status_code": None, "error": err_msg}
     finally:

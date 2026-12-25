@@ -353,31 +353,6 @@
         }
     }
 
-    if (resumeBtn) {
-        resumeBtn.addEventListener('click', async () => {
-            if (!currentTaskId) return;
-            resumeBtn.disabled = true;
-            resumeBtn.textContent = app.dataset.labelResuming || 'Resuming…';
-            try {
-                const res = await fetch('/tasks/' + encodeURIComponent(currentTaskId) + '/resume', {
-                    method: 'POST',
-                    headers: {
-                        'Accept': 'application/json',
-                        'X-CSRF-Token': csrfToken()
-                    }
-                });
-                if (!res.ok) {
-                    resumeBtn.disabled = false;
-                    resumeBtn.textContent = app.dataset.labelResumeErr || 'Failed to resume task graph';
-                    return;
-                }
-                await loadTask(currentTaskId);
-            } catch (_) {
-                resumeBtn.disabled = false;
-                resumeBtn.textContent = app.dataset.labelResumeErr || 'Failed to resume task graph';
-            }
-        });
-    }
     app.querySelectorAll('.task-list-item').forEach(btn => {
         btn.addEventListener('click', () => loadTask(btn.dataset.taskId));
     });

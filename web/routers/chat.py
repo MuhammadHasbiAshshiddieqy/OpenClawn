@@ -169,6 +169,7 @@ async def chat_stream(request: Request):
 
     async def generate():
         tenant_tok = CURRENT_TENANT_ID.set(req_tenant)
+        run_stream = None
         try:
             if workdir_err:
                 yield f"event: error\ndata: {json.dumps({'text': workdir_err})}\n\n"
@@ -214,6 +215,11 @@ async def chat_stream(request: Request):
             msg = json.dumps({"text": str(exc)})
             yield f"event: error\ndata: {msg}\n\n"
         finally:
+            if run_stream is not None:
+                try:
+                    await run_stream.aclose()
+                except BaseException:  # noqa: BLE001 — cleanup on stream abort
+                    pass
             CURRENT_TENANT_ID.reset(tenant_tok)
         yield "event: done\ndata: [DONE]\n\n"
 
@@ -469,8 +475,10 @@ async def converse_stream(request: Request):
         m._conversations[session_id] = control
         m._conversation_owners[session_id] = owner_user_id
         m._conversation_tenants[session_id] = req_tenant
+        orch_stream = None
         try:
-            async for ev in orch.run(message):
+            orch_stream = orch.run(message)
+            async for ev in orch_stream:
                 if ev.type == "turn":
                     payload = json.dumps({"role": ev.role, "label": ev.text, "turn": ev.turn_index})
                     yield f"event: turn\ndata: {payload}\n\n"
@@ -504,6 +512,11 @@ async def converse_stream(request: Request):
             log.error("converse_stream_failed", session=session_id, error=str(exc))
             yield f"event: error\ndata: {json.dumps({'text': str(exc)})}\n\n"
         finally:
+            if orch_stream is not None:
+                try:
+                    await orch_stream.aclose()
+                except BaseException:  # noqa: BLE001 — cleanup on stream abort
+                    pass
             CURRENT_TENANT_ID.reset(tenant_tok)
             if m._conversations.get(session_id) is control:
                 m._conversations.pop(session_id, None)

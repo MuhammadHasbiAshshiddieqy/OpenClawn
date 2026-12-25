@@ -126,7 +126,7 @@ _ADDED_COLUMNS: dict[str, list[tuple[str, str]]] = {
         # Audit produksi 2026-07-29: sudah di CREATE TABLE untuk DB baru — baris
         # ini menambal DB LAMA (dibuat sebelum kolom ini ada).
         ("owner_user_id", "TEXT"),
-        ("pinned", "INTEGER DEFAULT 0"),
+        ("pinned", "INTEGER NOT NULL DEFAULT 0"),
     ],
 }
 

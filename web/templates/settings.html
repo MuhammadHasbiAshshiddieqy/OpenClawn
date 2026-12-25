@@ -145,7 +145,7 @@
                     {% for rail in guardrails_meta %}
                     <div class="switch-row">
                         <label>
-                            <input type="checkbox" name="rail_{{ rail.name }}" value="1" {{ 'checked' if guardrails_enabled.get(rail.name, True) else '' }}>
+                            <input type="checkbox" name="rail_{{ rail.name }}" value="1" {{ 'checked' if guardrails_enabled.get(rail.name, True) else '' }} {{ 'disabled' if not is_admin else '' }}>
                             <code>{{ rail.name }}</code>
                         </label>
                         <span class="tag">{{ rail.stage|upper }}</span>
@@ -186,16 +186,16 @@
                         <div class="field">
                             <label for="budget_daily_usd">{{ t('budget.limit_label') }}</label>
                             <input type="number" step="0.01" min="0" id="budget_daily_usd" name="daily_budget_usd"
-                                   value="{{ budget_cfg.daily_budget_usd if budget_cfg.daily_budget_usd is not none else '' }}" placeholder="e.g. 5.00">
+                                   value="{{ budget_cfg.daily_budget_usd if budget_cfg.daily_budget_usd is not none else '' }}" placeholder="e.g. 5.00" {{ 'disabled' if not is_admin else '' }}>
                         </div>
                         <div class="field">
                             <label for="soft_warn_pct">{{ t('budget.warn_label') }}</label>
                             <input type="number" min="5" max="100" id="soft_warn_pct" name="soft_warn_pct"
-                                   value="{{ (budget_cfg.budget_soft_warn_pct * 100)|round|int }}">
+                                   value="{{ (budget_cfg.budget_soft_warn_pct * 100)|round|int }}" {{ 'disabled' if not is_admin else '' }}>
                         </div>
                     </div>
                     <label class="inline-check">
-                        <input type="checkbox" name="budget_hard_stop" value="1" {{ 'checked' if budget_cfg.budget_hard_stop else '' }}>
+                        <input type="checkbox" name="budget_hard_stop" value="1" {{ 'checked' if budget_cfg.budget_hard_stop else '' }} {{ 'disabled' if not is_admin else '' }}>
                         <span>{{ t('budget.hard_stop_label') }}</span>
                     </label>
                     {% if is_admin %}

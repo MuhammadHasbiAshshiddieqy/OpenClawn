@@ -142,11 +142,24 @@ class SpawnSubagentTool(Tool):
             except (OSError, ValueError):
                 parent_allowed = None
 
+        caller_override = input_data.get("_allowed_tools_override")
+        caller_override_set = (
+            frozenset(str(t) for t in caller_override) if caller_override is not None else None
+        )
+
         async def _run_one(spec: dict) -> dict:
             sub_id = uuid.uuid4().hex[:8]
             child_session = f"{session_id}:sub:{sub_id}"
             effective_read_only = bool(spec["read_only"] or parent_role == "security")
-            allowed_override = READ_ONLY_SUBAGENT_TOOLS if effective_read_only else parent_allowed
+            base_allowed = READ_ONLY_SUBAGENT_TOOLS if effective_read_only else parent_allowed
+            if caller_override_set is not None:
+                allowed_override: frozenset[str] | None = (
+                    (base_allowed & caller_override_set)
+                    if base_allowed is not None
+                    else caller_override_set
+                )
+            else:
+                allowed_override = base_allowed
             cfg = AgentConfig(
                 role=spec["role"],
                 session_id=child_session,

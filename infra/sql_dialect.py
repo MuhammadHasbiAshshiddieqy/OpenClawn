@@ -213,7 +213,11 @@ def _rewrite_date(args_str: str) -> str:
 
 def translate_sql_to_postgres(sql: str) -> str:
     """Terjemahkan query SQLite umum ke dialek PostgreSQL (`$1, $2, ...`)."""
-    has_insert_or_ignore = bool(_INSERT_OR_IGNORE_RE.search(sql))
+    has_insert_or_ignore = any(
+        _INSERT_OR_IGNORE_RE.search(chunk)
+        for is_lit, chunk in _split_sql_literals(sql)
+        if not is_lit
+    )
     working = _rewrite_julianday_diff(sql)
     working = _replace_func_calls(working, "julianday", _rewrite_julianday)
     working = _replace_func_calls(working, "datetime", _rewrite_datetime)
