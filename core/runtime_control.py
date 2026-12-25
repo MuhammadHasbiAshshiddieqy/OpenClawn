@@ -6,6 +6,7 @@ import asyncio
 import time
 from dataclasses import dataclass, field
 
+from core.event_bus import RUNTIME_EVENTS
 from core.notifications import dispatch_event_background
 from infra.database import DatabaseManager
 from infra.logging import log
@@ -105,6 +106,11 @@ class RuntimeControl:
                     run.pause_event.set()
                     aborted += 1
         log.warning("runtime_kill_switch_changed", active=self._kill_switch, aborted_runs=aborted)
+        RUNTIME_EVENTS.publish_nowait(
+            "kill_switch_changed",
+            {"active": self._kill_switch, "aborted_runs": aborted},
+            tenant_id="*",
+        )
         if db is not None:
             dispatch_event_background(
                 db,
@@ -132,10 +138,21 @@ class RuntimeControl:
             tenant_id=tenant_id,
         )
         self._runs[run_id] = run
+        RUNTIME_EVENTS.publish_nowait(
+            "run_changed",
+            {"run_id": run_id, "role": role, "status": run.status},
+            tenant_id=tenant_id,
+        )
         return run
 
     def unregister_run(self, run_id: str) -> None:
-        self._runs.pop(run_id, None)
+        run = self._runs.pop(run_id, None)
+        if run is not None:
+            RUNTIME_EVENTS.publish_nowait(
+                "run_changed",
+                {"run_id": run_id, "role": run.role, "status": "done"},
+                tenant_id=run.tenant_id,
+            )
 
     def update_tokens(self, run_id: str, tokens_in: int, tokens_out: int) -> None:
         run = self._runs.get(run_id)
@@ -151,6 +168,11 @@ class RuntimeControl:
             return False
         run.status = "paused"
         run.pause_event.clear()
+        RUNTIME_EVENTS.publish_nowait(
+            "run_changed",
+            {"run_id": run_id, "role": run.role, "status": "paused"},
+            tenant_id=run.tenant_id,
+        )
         return True
 
     def resume_run(self, run_id: str, *, tenant_id: str | None = None) -> bool:
@@ -161,6 +183,11 @@ class RuntimeControl:
             return False
         run.status = "running"
         run.pause_event.set()
+        RUNTIME_EVENTS.publish_nowait(
+            "run_changed",
+            {"run_id": run_id, "role": run.role, "status": "running"},
+            tenant_id=run.tenant_id,
+        )
         return True
 
     def abort_run(self, run_id: str, *, tenant_id: str | None = None) -> bool:
@@ -172,6 +199,11 @@ class RuntimeControl:
         run.status = "aborted"
         run.abort_event.set()
         run.pause_event.set()
+        RUNTIME_EVENTS.publish_nowait(
+            "run_changed",
+            {"run_id": run_id, "role": run.role, "status": "aborted"},
+            tenant_id=run.tenant_id,
+        )
         return True
 
     def list_active_runs(self, tenant_id: str | None = None) -> list[dict]:

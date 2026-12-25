@@ -15,7 +15,7 @@
     <img src="https://img.shields.io/badge/license-MIT-green" alt="MIT License">
     <img src="https://img.shields.io/badge/LLM-Ollama%20%2B%20Gemini%20%2B%20Claude-purple" alt="Hybrid LLM">
     <img src="https://img.shields.io/badge/tools-41%20%2B%20custom%20%2B%20MCP-orange" alt="41+ Tools">
-    <img src="https://img.shields.io/badge/tests-1420%2B%20passing-brightgreen" alt="Tests">
+    <img src="https://img.shields.io/badge/tests-1450%2B%20passing-brightgreen" alt="Tests">
   </p>
 </div>
 
@@ -151,6 +151,10 @@ uv run openclawn serve --port 8000
 # uv run openclawn eval [--live]
 # uv run openclawn audit-verify
 # uv run openclawn policy-test --role dev --tool code_run
+# uv run openclawn mcp-serve          # expose OpenCLAWN as a governed MCP server (stdio)
+# uv run openclawn doctor [--json]    # runtime & security diagnostics
+# uv run openclawn backup --keep 7    # SQLite WAL-safe online backup
+# OpenAI-compatible gateway: GET /v1/models & POST /v1/chat/completions
 ```
 
 Open **http://localhost:8000** to chat · **http://localhost:8000/metrics** for the routing calibration dashboard.

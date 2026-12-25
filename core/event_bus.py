@@ -59,3 +59,47 @@ class EventBus:
             except Exception as exc:  # noqa: BLE001 — satu handler gagal, jangan jatuhkan yang lain
                 log.error("event_bus_handler_failed", topic=topic, error=str(exc))
         await self.events.put(Event(topic=topic, payload=payload))
+
+
+class RuntimeEventBroker:
+    """Tenant-isolated non-blocking pub/sub broker feeding GET /events/stream SSE."""
+
+    def __init__(self, max_queue_size: int = 64) -> None:
+        self._max_queue_size = max_queue_size
+        self._streams: dict[str, set[asyncio.Queue[dict]]] = {}
+
+    def subscribe_stream(self, tenant_id: str = "default") -> asyncio.Queue[dict]:
+        tid = (tenant_id or "default").strip() or "default"
+        q: asyncio.Queue[dict] = asyncio.Queue(maxsize=self._max_queue_size)
+        self._streams.setdefault(tid, set()).add(q)
+        return q
+
+    def unsubscribe_stream(self, tenant_id: str, q: asyncio.Queue[dict]) -> None:
+        tid = (tenant_id or "default").strip() or "default"
+        bucket = self._streams.get(tid)
+        if bucket:
+            bucket.discard(q)
+            if not bucket:
+                self._streams.pop(tid, None)
+
+    def publish_nowait(self, topic: str, payload: dict, *, tenant_id: str = "default") -> None:
+        """Broadcast non-blockingly without ever raising. `tenant_id='*'` reaches all tenants."""
+        event = {"topic": topic, "payload": payload}
+        if tenant_id == "*":
+            targets = [q for bucket in list(self._streams.values()) for q in list(bucket)]
+        else:
+            tid = (tenant_id or "default").strip() or "default"
+            targets = list(self._streams.get(tid, ()))
+        for q in targets:
+            if q.full():
+                try:
+                    q.get_nowait()
+                except asyncio.QueueEmpty:
+                    pass
+            try:
+                q.put_nowait(event)
+            except asyncio.QueueFull:
+                pass
+
+
+RUNTIME_EVENTS = RuntimeEventBroker()

@@ -1,12 +1,14 @@
 """Operations routes: /conversations, /activity, /blockers/resolve, /autopilots*, /mcp*."""
 
+import asyncio
 import json
 import shlex
 
 from fastapi import APIRouter, Request
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
 
 from core.activity import OWNED_SESSIONS_SQL, ActivityTimeline
+from core.event_bus import RUNTIME_EVENTS
 from core.mcp_registry import MCPRegistry
 from core.runtime_control import RUNTIME_CONTROL
 from infra.logging import log
@@ -327,3 +329,34 @@ async def mcp_delete(request: Request):
         await reg.delete(sid)
         await reg.load_all()
     return RedirectResponse(url="/mcp", status_code=303)
+
+
+@router.get("/events/stream")
+async def runtime_events_stream(request: Request, once: int = 0):
+    """Tenant-isolated real-time SSE stream backed by RUNTIME_EVENTS broker."""
+    m = get_main()
+    m._require_role(request, "viewer")
+    tid = current_tenant_id(getattr(request.state, "tenant_id", None))
+
+    async def _gen():
+        yield 'event: connected\ndata: {"ok": true}\n\n'
+        if once:
+            return
+        q = RUNTIME_EVENTS.subscribe_stream(tid)
+        try:
+            while True:
+                if await request.is_disconnected():
+                    break
+                try:
+                    ev = await asyncio.wait_for(q.get(), timeout=20.0)
+                    yield f"event: {ev['topic']}\ndata: {json.dumps(ev['payload'])}\n\n"
+                except asyncio.TimeoutError:
+                    yield ": heartbeat\n\n"
+        finally:
+            RUNTIME_EVENTS.unsubscribe_stream(tid, q)
+
+    return StreamingResponse(
+        _gen(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )

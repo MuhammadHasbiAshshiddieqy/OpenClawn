@@ -245,6 +245,23 @@
         }, 20000);
     }
 
+    // ── Real-time SSE broker subscription (falls back to polling cleanly) ──
+    if (typeof EventSource !== 'undefined') {
+        try {
+            const es = new EventSource('/events/stream');
+            es.addEventListener('approval_changed', function (ev) {
+                refreshApprovalsBadge();
+                window.dispatchEvent(new CustomEvent('openclawn:approval-changed', { detail: ev.data }));
+            });
+            es.addEventListener('kill_switch_changed', function (ev) {
+                window.dispatchEvent(new CustomEvent('openclawn:control-changed', { detail: ev.data }));
+            });
+            es.addEventListener('run_changed', function (ev) {
+                window.dispatchEvent(new CustomEvent('openclawn:control-changed', { detail: ev.data }));
+            });
+        } catch (_) {}
+    }
+
     // ── Tabbed panel controller (.tabs-bar / .tab-btn / .tab-panel) ─────────
     document.querySelectorAll('.tabs-bar').forEach(function (bar) {
         const btns = Array.from(bar.querySelectorAll('.tab-btn[data-tab]'));

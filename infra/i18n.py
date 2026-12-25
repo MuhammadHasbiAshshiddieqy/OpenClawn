@@ -1681,6 +1681,26 @@ STRINGS: dict[str, dict[str, str]] = {
         "en": "Alert Webhook Dry-Run",
         "id": "Hasil Dry-Run Webhook Alert",
     },
+    "metrics.trends_title": {
+        "en": "14-Day Cost & Latency Trends",
+        "id": "Tren Biaya & Latensi 14 Hari",
+    },
+    "metrics.trends_cost": {"en": "Daily Cost (USD)", "id": "Biaya Harian (USD)"},
+    "metrics.trends_latency": {"en": "Daily Avg Latency", "id": "Rata-rata Latensi Harian"},
+    "metrics.trends_turns": {"en": "turns max", "id": "maks giliran"},
+    "metrics.audit_exp_title": {"en": "Audit Trail Explorer", "id": "Penjelajah Jejak Audit"},
+    "metrics.audit_exp_csv": {"en": "Export CSV", "id": "Ekspor CSV"},
+    "metrics.audit_exp_jsonl": {"en": "Export JSONL", "id": "Ekspor JSONL"},
+    "metrics.audit_exp_tool": {"en": "Tool / Model", "id": "Tool / Model"},
+    "metrics.audit_exp_decision": {"en": "Decision / Outcome", "id": "Keputusan / Hasil"},
+    "metrics.audit_exp_days": {"en": "Days", "id": "Hari"},
+    "metrics.audit_exp_filter": {"en": "Filter", "id": "Filter"},
+    "metrics.audit_exp_empty": {
+        "en": "No audit records match the current filter.",
+        "id": "Tidak ada catatan audit yang cocok dengan filter.",
+    },
+    "metrics.audit_exp_kind": {"en": "Kind", "id": "Jenis"},
+    "metrics.audit_exp_detail": {"en": "Detail", "id": "Detail"},
 }
 
 

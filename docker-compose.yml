@@ -70,8 +70,31 @@ services:
     restart: unless-stopped
     profiles: ["connector"]  # opt-in: `docker compose --profile connector up`
 
+  # PostgreSQL 16 (opt-in production database profile):
+  # `docker compose --profile postgres up -d`
+  # Set OPENCLAWN_DATABASE_URL=postgresql://openclawn:change-me@postgres:5432/openclawn
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-openclawn}
+      POSTGRES_USER: ${POSTGRES_USER:-openclawn}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-openclawn}
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./migrations/postgres/001_initial.sql:/docker-entrypoint-initdb.d/001_initial.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER:-openclawn} -d $${POSTGRES_DB:-openclawn}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+    profiles: ["postgres"]
+
 volumes:
   connector-data:
+  postgres-data:
 
   # Sandbox image di-build terpisah — tidak dijalankan sebagai service,
   # hanya dipakai oleh DockerSandbox.run_python() via docker run

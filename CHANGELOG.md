@@ -9,7 +9,18 @@ pre-release (`-alpha`) menjadi rilis stabil pertama.
 
 ## [1.0.0] - 2026-12-25
 
-### Summary — Full Q1–Q4 2027 Roadmap & 10 Continuous Hardening Loops
+### Summary — Full Q1–Q4 2027 Roadmap, 10 Hardening Loops, UI/UX Waves 1–3 & Platform Expansion Packages 1–4
+- **Platform Expansion (Packages 1–4):**
+  - **#1 OpenAI-Compatible Governed Gateway (`web/routers/openai_compat.py`):** `GET /v1/models` and `POST /v1/chat/completions` (streaming SSE & non-streaming, Bearer/NHI scoped token auth, always `autopilot=True` & `trust_mode=False`, SSRF-safe base64 `image_url` support).
+  - **#2 OpenCLAWN as MCP Server (`core/mcp_server.py`):** `openclawn mcp-serve` stdio server exposing 5 governed tools (`openclawn_list_roles`, `openclawn_policy_test`, `openclawn_audit_verify`, `openclawn_memory_search`, `openclawn_run_role`).
+  - **#3 Outbound Alert Webhooks (`core/notifications.py`):** SSRF-guarded Slack/Discord/Generic webhooks (`notification_webhooks` table, SQLite + PostgreSQL), Vault HMAC-SHA256 signing, dry-run tester in `/triggers`, and non-blocking hooks for approvals, kill-switch, budget alerts, and proposals.
+  - **#4 Parallel Read-Only Tool Execution:** `can_parallelize_tool_batch()` with `asyncio.Semaphore(4)` in `core/agent_loop.py` while preserving taint isolation.
+  - **#5 Multimodal Vision (`core/vision.py`):** strict PNG/JPEG/WebP/GIF validation (max 4 images / 4 MB) across Anthropic, Gemini, Ollama, and OpenAI adapters with drag-drop/paste/thumbnail previews in Chat (never storing base64 blobs in DB checkpoints).
+  - **#6 Chat Session Productivity:** search, pin, inline rename, Markdown/JSON export (`GET /chat-sessions/{id}/export`), and bubble Edit/Regenerate.
+  - **#7 Saved Prompt Library (`/prompts`):** Shield-checked reusable prompt templates callable via `/prompt <slug>` slash commands.
+  - **#8 Audit Trail Explorer & 14-Day SVG Trends:** filterable admin Audit Explorer on `/metrics`, CSV (formula-injection safe) & JSONL exports (`GET /audit/export`), and zero-dependency inline SVG cost/latency trend charts (`GET /metrics/trends`).
+  - **#9 Real-Time EventBus SSE Push:** tenant-isolated `RUNTIME_EVENTS` broker powering `GET /events/stream` connected to sidebar badge, `/approvals/center`, and `/activity` with polling fallback.
+  - **#10 Ops CLI & Postgres Compose Profile:** `openclawn doctor [--json]`, `openclawn backup [--keep N] [--list]`, and opt-in `profiles: ["postgres"]` `postgres:16-alpine` service in `docker-compose.yml`.
 - **Single-source release version (`infra/version.py`):** `APP_VERSION` (`1.0.0`) wired into FastAPI `app.version`, `GET /health`, `/.well-known/agent.json`, and AgBOM compliance exports (`/compliance/agbom`, `/compliance/report`), eliminating stale hardcoded version strings.
 - **Multi-tenant isolation & DB parity (Loop 1):** `CURRENT_TENANT_ID` propagation across SSE/`AgentLoop`/subagents, SQL tenant filters across approvals/skills/budget/OTel/activity/metrics, `create_database_manager()` wiring, PostgreSQL `RETURNING id` parity, `Vault(db=db)` in late-execute & bots, and dynamic sandbox profile creation.
 - **Persistent NHI revocation & auth UX (Loop 2):** `UserStore.get_by_id_any_tenant()`, `revoked_agent_tokens` table (SQLite + PostgreSQL) with admin mint/copy/revoke UI in `/studio`, CSRF + redirect handling on `/approve` forms, and bilingual `kill_switch`/`aborted` labels.

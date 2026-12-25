@@ -3,6 +3,8 @@
 import argparse
 import asyncio
 import json
+import os
+import shutil
 import sys
 import uuid
 from dataclasses import replace
@@ -248,6 +250,17 @@ def build_parser() -> argparse.ArgumentParser:
     p_mcp = sub.add_parser("mcp-serve", help="Run OpenCLAWN as a governed MCP server over stdio")
     p_mcp.add_argument("--db", default="", help="Optional SQLite DB path")
 
+    p_doc = sub.add_parser("doctor", help="Run local runtime health and security diagnostics")
+    p_doc.add_argument("--db", default="", help="Optional SQLite DB path")
+    p_doc.add_argument("--json", action="store_true", help="Output structured JSON")
+
+    p_bkp = sub.add_parser("backup", help="Create or list SQLite WAL-safe online backups")
+    p_bkp.add_argument("--db", default="", help="Optional SQLite DB path")
+    p_bkp.add_argument("--dir", default="data/backups", help="Backup directory")
+    p_bkp.add_argument("--keep", type=int, default=7, help="Number of newest backups to keep")
+    p_bkp.add_argument("--list", action="store_true", help="List existing backups instead")
+    p_bkp.add_argument("--json", action="store_true", help="Output structured JSON")
+
     return parser
 
 
@@ -255,6 +268,114 @@ def _cmd_mcp_serve(args: argparse.Namespace) -> int:
     from core.mcp_server import serve_mcp_stdio
 
     asyncio.run(serve_mcp_stdio(db_path=args.db or ""))
+    return 0
+
+
+async def _cmd_doctor(args: argparse.Namespace) -> int:
+    from core.llm_client import check_ollama_reachable
+
+    cfg = replace(CONFIG, db_path=args.db or CONFIG.db_path)
+    py_ok = sys.version_info >= (3, 12)
+    checks: dict[str, dict] = {
+        "python": {
+            "ok": py_ok,
+            "detail": f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}",
+        }
+    }
+
+    db_ok = False
+    audit_ok = False
+    audit_detail = "skipped"
+    db = create_database_manager(cfg)
+    try:
+        await db.run_migration("migrations/001_initial.sql")
+        await db.fetchone("SELECT 1 AS ok")
+        db_ok = True
+        chain_res = await AuditChain(db).verify()
+        audit_ok = bool(chain_res.get("ok"))
+        audit_detail = f"checked={chain_res.get('checked', 0)}" + (
+            f" ({chain_res.get('reason')})" if not audit_ok and chain_res.get("reason") else ""
+        )
+    except Exception as exc:  # noqa: BLE001 — doctor reports failures clearly
+        checks["database"] = {"ok": False, "detail": str(exc)}
+    else:
+        checks["database"] = {"ok": True, "detail": cfg.db_path}
+    finally:
+        await db.close()
+    checks["audit_chain"] = {"ok": audit_ok, "detail": audit_detail}
+
+    ollama_ok = await check_ollama_reachable(cfg.ollama_base, timeout=1.0)
+    checks["ollama"] = {"ok": ollama_ok, "detail": cfg.ollama_base}
+    checks["encryption_key"] = {
+        "ok": bool(os.environ.get("OPENCLAWN_ENCRYPTION_KEY")),
+        "detail": "configured" if os.environ.get("OPENCLAWN_ENCRYPTION_KEY") else "missing",
+    }
+    checks["auth"] = {
+        "ok": True,
+        "detail": "enabled" if cfg.auth_active else "disabled (localhost only)",
+    }
+    checks["cloud_keys"] = {
+        "ok": True,
+        "detail": {
+            "anthropic": bool(os.environ.get("ANTHROPIC_API_KEY")),
+            "gemini": bool(os.environ.get("GOOGLE_API_KEY")),
+            "tavily": bool(os.environ.get("TAVILY_API_KEY")),
+        },
+    }
+    checks["sandbox"] = {
+        "ok": bool(shutil.which("docker") or shutil.which("wasmtime")),
+        "detail": {
+            "docker": bool(shutil.which("docker")),
+            "runsc": bool(shutil.which("runsc")),
+            "wasmtime": bool(shutil.which("wasmtime")),
+        },
+    }
+    overall_ok = py_ok and db_ok and audit_ok
+    payload = {"ok": overall_ok, "checks": checks}
+    if args.json:
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+    else:
+        print(f"openclawn doctor: {'OK' if overall_ok else 'ISSUES'}")
+        for name, info in checks.items():
+            mark = "✓" if info["ok"] else "✗"
+            print(f"  {mark} {name}: {info['detail']}")
+    return 0 if overall_ok else 1
+
+
+def _cmd_backup(args: argparse.Namespace) -> int:
+    from infra.backup import backup_database, list_backups, prune_old_backups
+
+    if args.list:
+        items = [{"path": str(p), "bytes": p.stat().st_size} for p in list_backups(args.dir)]
+        if args.json:
+            print(json.dumps({"ok": True, "backups": items}, indent=2))
+        elif not items:
+            print("No backups found.")
+        else:
+            for item in items:
+                print(f"{item['path']} ({item['bytes']} bytes)")
+        return 0
+
+    src = args.db or CONFIG.db_path
+    keep = max(1, int(args.keep))
+    try:
+        dest = backup_database(src, args.dir)
+        pruned = prune_old_backups(args.dir, keep=keep)
+    except FileNotFoundError as exc:
+        err = {"ok": False, "error": str(exc)}
+        print(json.dumps(err) if args.json else f"ERROR: {exc}", file=sys.stderr)
+        return 1
+    payload = {
+        "ok": True,
+        "backup_path": str(dest),
+        "bytes": dest.stat().st_size,
+        "pruned": [str(p) for p in pruned],
+        "keep": keep,
+    }
+    if args.json:
+        print(json.dumps(payload, indent=2))
+    else:
+        print(f"Backup created: {dest} ({payload['bytes']} bytes), pruned={len(pruned)}")
     return 0
 
 
@@ -273,6 +394,10 @@ def main(argv: list[str] | None = None) -> int:
         return asyncio.run(_cmd_eval(args))
     if args.command == "mcp-serve":
         return _cmd_mcp_serve(args)
+    if args.command == "doctor":
+        return asyncio.run(_cmd_doctor(args))
+    if args.command == "backup":
+        return _cmd_backup(args)
     return 1
 
 

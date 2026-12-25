@@ -31,6 +31,40 @@
         </div>
     </div>
 
+    {% if trends and trends.series %}
+    <section class="page-section">
+        <h2>{{ t('metrics.trends_title') }}</h2>
+        <div class="sim-grid">
+            <div class="card">
+                <div class="section-head-row" style="margin-bottom:6px;">
+                    <strong>{{ t('metrics.trends_cost') }}</strong>
+                    <span class="muted" style="font-size:.78rem;">max ${{ '%.5f'|format(trends.max_cost) }}</span>
+                </div>
+                <svg viewBox="0 0 560 120" width="100%" height="120" role="img" aria-label="{{ t('metrics.trends_cost') }}" style="display:block;background:var(--panel-2);border-radius:8px;">
+                    <polyline fill="none" stroke="var(--accent)" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round" points="{{ trends.cost_points }}" />
+                </svg>
+                <div class="muted" style="display:flex;justify-content:space-between;font-size:.72rem;margin-top:4px;">
+                    <span>{{ trends.series[0].date }}</span>
+                    <span>{{ trends.series[-1].date }}</span>
+                </div>
+            </div>
+            <div class="card">
+                <div class="section-head-row" style="margin-bottom:6px;">
+                    <strong>{{ t('metrics.trends_latency') }}</strong>
+                    <span class="muted" style="font-size:.78rem;">max {{ trends.max_latency }}ms · {{ trends.max_turns }} {{ t('metrics.trends_turns') }}</span>
+                </div>
+                <svg viewBox="0 0 560 120" width="100%" height="120" role="img" aria-label="{{ t('metrics.trends_latency') }}" style="display:block;background:var(--panel-2);border-radius:8px;">
+                    <polyline fill="none" stroke="var(--ok, #10b981)" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round" points="{{ trends.latency_points }}" />
+                </svg>
+                <div class="muted" style="display:flex;justify-content:space-between;font-size:.72rem;margin-top:4px;">
+                    <span>{{ trends.series[0].date }}</span>
+                    <span>{{ trends.series[-1].date }}</span>
+                </div>
+            </div>
+        </div>
+    </section>
+    {% endif %}
+
     <section class="page-section">
         <div class="table-wrap">
             <table>
@@ -323,6 +357,74 @@
             </div>
             <div id="audit-chain-status" class="audit-result" hidden aria-live="polite"></div>
         </div>
+    </section>
+
+    <section class="page-section">
+        <div class="section-head-row">
+            <h2>{{ t('metrics.audit_exp_title') }}</h2>
+            <div class="audit-actions">
+                <a class="btn-ghost btn-sm" href="/audit/export?format=csv&amp;role={{ audit_filters.role }}&amp;tool={{ audit_filters.tool }}&amp;decision={{ audit_filters.decision }}&amp;days={{ audit_filters.days }}">{{ t('metrics.audit_exp_csv') }}</a>
+                <a class="btn-ghost btn-sm" href="/audit/export?format=jsonl&amp;role={{ audit_filters.role }}&amp;tool={{ audit_filters.tool }}&amp;decision={{ audit_filters.decision }}&amp;days={{ audit_filters.days }}">{{ t('metrics.audit_exp_jsonl') }}</a>
+            </div>
+        </div>
+        <div class="card" style="margin-bottom:12px;">
+            <form method="get" action="/metrics" class="sim-grid" style="align-items:end;">
+                <div class="field">
+                    <label for="ae-role">{{ t('metrics.role_col_role') }}</label>
+                    <select id="ae-role" name="audit_role">
+                        <option value="">{{ t('activity.all_roles') }}</option>
+                        {% for r in roles %}<option value="{{ r }}" {{ 'selected' if audit_filters.role == r else '' }}>{{ r|upper }}</option>{% endfor %}
+                    </select>
+                </div>
+                <div class="field">
+                    <label for="ae-tool">{{ t('metrics.audit_exp_tool') }}</label>
+                    <input type="text" id="ae-tool" name="audit_tool" value="{{ audit_filters.tool }}" placeholder="code_run / gemini">
+                </div>
+                <div class="field">
+                    <label for="ae-decision">{{ t('metrics.audit_exp_decision') }}</label>
+                    <input type="text" id="ae-decision" name="audit_decision" value="{{ audit_filters.decision }}" placeholder="approved / routed">
+                </div>
+                <div class="field">
+                    <label for="ae-days">{{ t('metrics.audit_exp_days') }}</label>
+                    <div style="display:flex;gap:8px;">
+                        <input type="number" id="ae-days" name="audit_days" min="1" max="365" value="{{ audit_filters.days }}">
+                        <button type="submit" class="btn-primary btn-sm">{{ t('metrics.audit_exp_filter') }}</button>
+                    </div>
+                </div>
+            </form>
+        </div>
+        {% if not audit_rows %}
+        <div class="empty-state muted">{{ t('metrics.audit_exp_empty') }}</div>
+        {% else %}
+        <div class="table-wrap">
+            <table>
+                <thead>
+                    <tr>
+                        <th>{{ t('metrics.time') }}</th>
+                        <th>{{ t('metrics.audit_exp_kind') }}</th>
+                        <th>{{ t('metrics.role_col_role') }}</th>
+                        <th>{{ t('metrics.audit_exp_tool') }}</th>
+                        <th>{{ t('metrics.audit_exp_decision') }}</th>
+                        <th>{{ t('metrics.avg_latency') }}</th>
+                        <th>{{ t('metrics.audit_exp_detail') }}</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for row in audit_rows %}
+                    <tr>
+                        <td class="muted num-cell" style="white-space:nowrap;">{{ row.created_at }}</td>
+                        <td><span class="tag">{{ row.kind }}</span></td>
+                        <td>{{ row.role|upper if row.role else '—' }}</td>
+                        <td><code>{{ row.tool or '—' }}</code></td>
+                        <td><span class="tag {{ 'status-error' if 'reject' in row.decision or 'error' in row.decision or 'block' in row.decision else ('status-active' if 'approve' in row.decision or row.decision == 'ok' else '') }}">{{ row.decision }}</span></td>
+                        <td class="num-cell muted">{{ (row.latency_ms|string + 'ms') if row.latency_ms is not none else '—' }}</td>
+                        <td class="muted" style="max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">{{ row.detail or '—' }}</td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% endif %}
     </section>
     {% endif %}
 </div>

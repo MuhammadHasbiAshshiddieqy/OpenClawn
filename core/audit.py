@@ -1,5 +1,7 @@
+import asyncio
 import json
 import re
+from datetime import UTC, datetime, timedelta
 
 from infra.database import DatabaseManager
 from infra.tenant import current_tenant_id
@@ -441,3 +443,199 @@ class RoutingAuditor:
             """,
             (tid, tid),
         )
+
+    async def daily_trends(self, days: int = 14, tenant_id: str | None = None) -> dict:
+        """Compute daily cost, turn count, and avg latency trends with inline SVG polyline coords."""
+        clamped_days = max(1, min(90, int(days)))
+        tid = current_tenant_id(tenant_id)
+        now = datetime.now(UTC).date()
+        day_keys = [(now - timedelta(days=i)).isoformat() for i in range(clamped_days - 1, -1, -1)]
+        buckets: dict[str, dict] = {
+            d: {"date": d, "turns": 0, "cost_usd": 0.0, "latency_sum": 0.0, "latency_count": 0}
+            for d in day_keys
+        }
+        rows = await self.db.fetchall(
+            """SELECT created_at, cost_usd, latency_ms, tokens_in, tokens_out, model_chosen
+               FROM routing_events
+               WHERE (tenant_id=? OR (?='default' AND tenant_id IS NULL))
+               ORDER BY id DESC LIMIT 3000""",
+            (tid, tid),
+        )
+        for r in rows:
+            raw_ts = str(r.get("created_at") or "")
+            day = raw_ts[:10]
+            bucket = buckets.get(day)
+            if bucket is None:
+                continue
+            bucket["turns"] += 1
+            recorded_cost = float(r.get("cost_usd") or 0.0)
+            if recorded_cost <= 0.0:
+                est = estimate_cost_usd(
+                    str(r.get("model_chosen") or ""),
+                    int(r.get("tokens_in") or 0),
+                    int(r.get("tokens_out") or 0),
+                )
+                recorded_cost = float(est or 0.0)
+            bucket["cost_usd"] += recorded_cost
+            lat = r.get("latency_ms")
+            if lat is not None:
+                bucket["latency_sum"] += float(lat)
+                bucket["latency_count"] += 1
+
+        series: list[dict] = []
+        for d in day_keys:
+            b = buckets[d]
+            avg_lat = round(b["latency_sum"] / b["latency_count"], 1) if b["latency_count"] else 0.0
+            series.append(
+                {
+                    "date": d,
+                    "turns": b["turns"],
+                    "cost_usd": round(b["cost_usd"], 5),
+                    "avg_latency_ms": avg_lat,
+                }
+            )
+
+        max_cost = max((s["cost_usd"] for s in series), default=0.0)
+        max_latency = max((s["avg_latency_ms"] for s in series), default=0.0)
+        max_turns = max((s["turns"] for s in series), default=0)
+
+        def _polyline(values: list[float], max_val: float, w: int = 560, h: int = 120) -> str:
+            if not values:
+                return ""
+            pad_x, pad_y = 14.0, 12.0
+            usable_w = w - 2 * pad_x
+            usable_h = h - 2 * pad_y
+            n = len(values)
+            pts: list[str] = []
+            for i, v in enumerate(values):
+                x = pad_x + (usable_w * i / max(1, n - 1)) if n > 1 else w / 2.0
+                ratio = (v / max_val) if max_val > 0 else 0.0
+                y = (h - pad_y) - ratio * usable_h
+                pts.append(f"{x:.1f},{y:.1f}")
+            return " ".join(pts)
+
+        return {
+            "days": clamped_days,
+            "series": series,
+            "max_cost": round(max_cost, 5),
+            "max_latency": round(max_latency, 1),
+            "max_turns": max_turns,
+            "cost_points": _polyline([s["cost_usd"] for s in series], max_cost),
+            "latency_points": _polyline([s["avg_latency_ms"] for s in series], max_latency),
+        }
+
+    async def audit_explorer(
+        self,
+        *,
+        role: str = "",
+        tool: str = "",
+        decision: str = "",
+        days: int = 30,
+        limit: int = 200,
+        tenant_id: str | None = None,
+    ) -> list[dict]:
+        """Combine routing, approval, and tool audit records with tenant isolation and filters."""
+        tid = current_tenant_id(tenant_id)
+        clamped_days = max(1, min(365, int(days)))
+        clamped_limit = max(1, min(1000, int(limit)))
+        cutoff = (datetime.now(UTC) - timedelta(days=clamped_days)).strftime("%Y-%m-%d")
+
+        role_f = (role or "").strip().lower()
+        tool_f = (tool or "").strip().lower()
+        dec_f = (decision or "").strip().lower()
+
+        routing_rows, approval_rows, tool_rows = await asyncio.gather(
+            self.db.fetchall(
+                """SELECT created_at, session_id, role, model_chosen, complexity_label,
+                          had_correction, cost_usd, latency_ms, routing_reason
+                   FROM routing_events
+                   WHERE (tenant_id=? OR (?='default' AND tenant_id IS NULL))
+                   ORDER BY id DESC LIMIT 400""",
+                (tid, tid),
+            ),
+            self.db.fetchall(
+                """SELECT created_at, session_id, tool_name, decision, tool_input, agent_identity
+                   FROM approval_log
+                   WHERE (tenant_id=? OR (?='default' AND tenant_id IS NULL))
+                   ORDER BY id DESC LIMIT 400""",
+                (tid, tid),
+            ),
+            self.db.fetchall(
+                """SELECT created_at, session_id, role, tool_name, outcome, latency_ms
+                   FROM tool_invocations
+                   WHERE (tenant_id=? OR (?='default' AND tenant_id IS NULL))
+                   ORDER BY id DESC LIMIT 400""",
+                (tid, tid),
+            ),
+        )
+
+        combined: list[dict] = []
+        for r in routing_rows:
+            dec_lbl = "corrected" if r.get("had_correction") else "routed"
+            combined.append(
+                {
+                    "kind": "routing",
+                    "created_at": str(r.get("created_at") or ""),
+                    "session_id": str(r.get("session_id") or ""),
+                    "role": str(r.get("role") or ""),
+                    "tool": str(r.get("model_chosen") or ""),
+                    "decision": dec_lbl,
+                    "detail": f"{r.get('complexity_label') or ''} · {str(r.get('routing_reason') or '')[:120]}",
+                    "cost_usd": round(float(r.get("cost_usd") or 0.0), 5),
+                    "latency_ms": r.get("latency_ms"),
+                }
+            )
+        for a in approval_rows:
+            ident = str(a.get("agent_identity") or "")
+            role_guess = ident.split("@", 1)[0] if "@" in ident else ""
+            combined.append(
+                {
+                    "kind": "approval",
+                    "created_at": str(a.get("created_at") or ""),
+                    "session_id": str(a.get("session_id") or ""),
+                    "role": role_guess,
+                    "tool": str(a.get("tool_name") or ""),
+                    "decision": str(a.get("decision") or ""),
+                    "detail": str(a.get("tool_input") or "")[:140],
+                    "cost_usd": 0.0,
+                    "latency_ms": None,
+                }
+            )
+        for t in tool_rows:
+            combined.append(
+                {
+                    "kind": "tool",
+                    "created_at": str(t.get("created_at") or ""),
+                    "session_id": str(t.get("session_id") or ""),
+                    "role": str(t.get("role") or ""),
+                    "tool": str(t.get("tool_name") or ""),
+                    "decision": str(t.get("outcome") or ""),
+                    "detail": "",
+                    "cost_usd": 0.0,
+                    "latency_ms": t.get("latency_ms"),
+                }
+            )
+
+        filtered: list[dict] = []
+        for item in combined:
+            ts = item["created_at"]
+            if ts and ts[:10] < cutoff:
+                continue
+            if role_f and item["role"].lower() != role_f:
+                continue
+            if tool_f and tool_f not in item["tool"].lower():
+                continue
+            if dec_f and dec_f not in item["decision"].lower():
+                continue
+            filtered.append(item)
+
+        filtered.sort(key=lambda x: x["created_at"], reverse=True)
+        return filtered[:clamped_limit]
+
+
+def sanitize_csv_cell(val: object) -> str:
+    """Neutralize CSV formula injection (Excel/Sheets) by prefixing dangerous leaders."""
+    s = "" if val is None else str(val)
+    if s and s[0] in ("=", "+", "-", "@", "\t", "\r"):
+        return "'" + s
+    return s

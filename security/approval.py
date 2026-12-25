@@ -9,6 +9,7 @@ from core.audit_chain import (
     ENTRY_APPROVAL_REQUESTED,
     AuditChain,
 )
+from core.event_bus import RUNTIME_EVENTS
 from core.notifications import dispatch_event_background
 from infra.database import DatabaseManager
 from infra.config import AppConfig
@@ -154,6 +155,11 @@ class ApprovalGate:
             {"approval_id": approval_id, "tool_name": tool_name, "session_id": session_id},
             tenant_id=tid,
         )
+        RUNTIME_EVENTS.publish_nowait(
+            "approval_changed",
+            {"action": "pending", "approval_id": approval_id, "tool_name": tool_name},
+            tenant_id=tid,
+        )
 
         try:
             approved = await asyncio.wait_for(
@@ -197,6 +203,11 @@ class ApprovalGate:
             {"approval_id": approval_id, "decision": decision},
             ref_table="approval_log",
             ref_id=None,
+        )
+        RUNTIME_EVENTS.publish_nowait(
+            "approval_changed",
+            {"action": "decided", "approval_id": approval_id, "decision": decision},
+            tenant_id=current_tenant_id(),
         )
         return True
 
@@ -370,6 +381,11 @@ class ApprovalGate:
                 {"tool_name": tool_name, "session_id": session_id, "task_id": task_id},
                 tenant_id=tid,
             )
+            RUNTIME_EVENTS.publish_nowait(
+                "approval_changed",
+                {"action": "proposal", "tool_name": tool_name, "session_id": session_id},
+                tenant_id=tid,
+            )
         except Exception as e:  # noqa: BLE001 — antrian proposal bukan jalur kritis
             log.error("proposal_queue_failed", session=session_id, tool=tool_name, error=str(e))
 
@@ -386,6 +402,11 @@ class ApprovalGate:
         pending = self._pending.get(approval_id)
         if pending and not pending.future.done():
             pending.future.set_result(approved)
+            RUNTIME_EVENTS.publish_nowait(
+                "approval_changed",
+                {"action": "resolved", "approval_id": approval_id, "approved": approved},
+                tenant_id=pending.tenant_id,
+            )
             return True
         return False
 

@@ -152,8 +152,7 @@
     const tokEl = document.getElementById('ctrl-total-tokens');
     const badgeEl = document.getElementById('ctrl-kill-badge');
     if (!countEl || !tokEl || !badgeEl) return;
-    setInterval(function () {
-        if (document.visibilityState !== 'visible') return;
+    function refreshControlStatus() {
         fetch('/control/status')
             .then(function (r) { return r.ok ? r.json() : null; })
             .then(function (data) {
@@ -164,6 +163,11 @@
                 badgeEl.textContent = data.kill_switch ? badgeEl.dataset.labelActive : badgeEl.dataset.labelReady;
             })
             .catch(function () {});
+    }
+    window.addEventListener('openclawn:control-changed', refreshControlStatus);
+    setInterval(function () {
+        if (document.visibilityState !== 'visible') return;
+        refreshControlStatus();
     }, 4000);
 })();
 </script>

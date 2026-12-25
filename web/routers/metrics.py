@@ -1,14 +1,16 @@
 """Metrics, evidence, feedback, audit chain, and calibration routes."""
 
 import asyncio
+import csv
 import hmac
+import io
 import json
 
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from core.audit import RoutingAuditor
+from core.audit import RoutingAuditor, sanitize_csv_cell
 from core.audit_anchor import verify_against_anchors, write_anchor
 from core.audit_chain import AuditChain
 from core.budget import CostBudgetGuard
@@ -48,7 +50,13 @@ async def get_turn_evidence(request: Request, event_id: int):
 
 
 @router.get("/metrics", response_class=HTMLResponse)
-async def metrics(request: Request):
+async def metrics(
+    request: Request,
+    audit_role: str = "",
+    audit_tool: str = "",
+    audit_decision: str = "",
+    audit_days: int = 30,
+):
     m = get_main()
     auditor = RoutingAuditor(m.db)
     store = CalibrationStore(m.db)
@@ -60,6 +68,7 @@ async def metrics(request: Request):
         budget_status,
         current_offset,
         history,
+        trends,
         ui_ctx,
     ) = await asyncio.gather(
         auditor.calibration_report(),
@@ -69,8 +78,18 @@ async def metrics(request: Request):
         CostBudgetGuard(m.db, m.CONFIG).check_today(),
         store.get_offset(),
         store.history(),
+        auditor.daily_trends(days=14),
         m._ui_ctx("metrics", request),
     )
+    audit_rows: list[dict] = []
+    if ui_ctx.get("is_admin"):
+        audit_rows = await auditor.audit_explorer(
+            role=audit_role,
+            tool=audit_tool,
+            decision=audit_decision,
+            days=audit_days,
+            limit=100,
+        )
     calibration = RoutingCalibrator().summary(report)
     calibration["current_offset"] = current_offset
     calibration["history"] = history
@@ -85,8 +104,72 @@ async def metrics(request: Request):
             "tool_stats": tool_stats,
             "cost_savings": cost_savings,
             "budget": budget_status.to_dict(),
+            "trends": trends,
+            "audit_rows": audit_rows,
+            "audit_filters": {
+                "role": audit_role,
+                "tool": audit_tool,
+                "decision": audit_decision,
+                "days": max(1, min(365, int(audit_days))),
+            },
+            "roles": m.available_roles(),
             **ui_ctx,
         },
+    )
+
+
+@router.get("/metrics/trends")
+async def metrics_trends_json(days: int = 14):
+    m = get_main()
+    return await RoutingAuditor(m.db).daily_trends(days=days)
+
+
+@router.get("/audit/export")
+async def audit_export(
+    request: Request,
+    format: str = "csv",
+    role: str = "",
+    tool: str = "",
+    decision: str = "",
+    days: int = 30,
+):
+    m = get_main()
+    m._require_role(request, "admin")
+    fmt = (format or "csv").strip().lower()
+    if fmt not in ("csv", "jsonl"):
+        return JSONResponse({"ok": False, "error": "format must be csv or jsonl"}, status_code=400)
+    rows = await RoutingAuditor(m.db).audit_explorer(
+        role=role, tool=tool, decision=decision, days=days, limit=1000
+    )
+    if fmt == "jsonl":
+        body = "\n".join(json.dumps(r, ensure_ascii=False, default=str) for r in rows)
+        if body:
+            body += "\n"
+        return PlainTextResponse(
+            body,
+            media_type="application/x-ndjson; charset=utf-8",
+            headers={"Content-Disposition": 'attachment; filename="openclawn-audit.jsonl"'},
+        )
+    buf = io.StringIO()
+    cols = [
+        "created_at",
+        "kind",
+        "session_id",
+        "role",
+        "tool",
+        "decision",
+        "cost_usd",
+        "latency_ms",
+        "detail",
+    ]
+    writer = csv.writer(buf)
+    writer.writerow(cols)
+    for r in rows:
+        writer.writerow([sanitize_csv_cell(r.get(c)) for c in cols])
+    return PlainTextResponse(
+        buf.getvalue(),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="openclawn-audit.csv"'},
     )
 
 

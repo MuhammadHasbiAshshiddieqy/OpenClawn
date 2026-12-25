@@ -207,14 +207,19 @@
         enabled = !enabled;
         btn.textContent = enabled ? btn.dataset.labelOn : btn.dataset.labelOff;
     });
-    setInterval(function () {
-        if (!enabled || document.visibilityState !== 'visible') return;
+    function checkApprovalsNow() {
+        if (!enabled) return;
         fetch('/approvals/summary')
             .then(function (r) { return r.ok ? r.json() : null; })
             .then(function (data) {
                 if (data && data.total_pending !== initTotal) window.location.reload();
             })
             .catch(function () {});
+    }
+    window.addEventListener('openclawn:approval-changed', checkApprovalsNow);
+    setInterval(function () {
+        if (!enabled || document.visibilityState !== 'visible') return;
+        checkApprovalsNow();
     }, 5000);
 })();
 </script>
