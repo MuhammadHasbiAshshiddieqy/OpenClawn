@@ -15,7 +15,7 @@
     <img src="https://img.shields.io/badge/license-MIT-green" alt="MIT License">
     <img src="https://img.shields.io/badge/LLM-Ollama%20%2B%20Gemini%20%2B%20Claude-purple" alt="Hybrid LLM">
     <img src="https://img.shields.io/badge/tools-41%20%2B%20custom%20%2B%20MCP-orange" alt="41+ Tools">
-    <img src="https://img.shields.io/badge/tests-1450%2B%20passing-brightgreen" alt="Tests">
+    <img src="https://img.shields.io/badge/tests-1520%2B%20passing-brightgreen" alt="Tests">
   </p>
 </div>
 
@@ -595,7 +595,7 @@ openclawn/
 │                   # ops · studio · settings · bots · evals · triggers · a2a)
 │                   # HTMX templates · static/chat.js + chat-history.js · SSE
 ├── migrations/     # 001_initial.sql · 002_multi_tenant.sql · postgres/001_initial.sql
-└── tests/          # 1420+ tests — innovations, 41-tool matrix, web, compounding, guardrails, RBAC, tenant, NHI, DAG resume, evals, perf, E2E
+└── tests/          # 1520+ tests — innovations, 41-tool matrix, web, compounding, guardrails, RBAC, tenant, NHI, DAG resume, evals, perf, E2E, security waves 1–8
 ```
 
 The 4 core innovations are stable; everything above (multi-agent, autopilots, skill
