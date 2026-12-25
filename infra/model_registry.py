@@ -78,6 +78,31 @@ def _parse_ip_literal(host: str) -> ipaddress.IPv4Address | ipaddress.IPv6Addres
         return None
 
 
+def _idna_ascii_host(raw_host: str) -> str:
+    """Normalize Unicode/IDNA host (incl. U+3002/U+FF0E/U+FF61 dots) to ASCII."""
+    lower = (raw_host or "").strip().lower()
+    if ":" in lower:  # IPv6 literal (with optional %zone)
+        return lower.rstrip(".")
+    try:
+        ascii_host = lower.encode("idna").decode("ascii")
+    except UnicodeError as exc:
+        raise ValueError("base_url memiliki hostname IDNA tidak valid") from exc
+    return ascii_host.rstrip(".")
+
+
+def _canonicalize_url_host(url: str, ascii_host: str) -> str:
+    """Return URL with non-IPv6 hostname replaced by its IDNA-normalized ASCII form."""
+    parsed = urlparse(url)
+    raw_host = parsed.hostname or ""
+    if ":" in raw_host or raw_host.lower() == ascii_host:
+        return url
+    try:
+        norm = str(httpx.URL(url)).rstrip("/")
+        return norm
+    except httpx.InvalidURL as exc:
+        raise ValueError("base_url tidak valid") from exc
+
+
 def _normalize_base_url(raw: str) -> str:
     url = (raw or "").strip().rstrip("/")
     if not url:
@@ -89,21 +114,32 @@ def _normalize_base_url(raw: str) -> str:
         raise ValueError("base_url atau port tidak valid") from exc
     if parsed.scheme not in ("http", "https") or not parsed.hostname:
         raise ValueError("base_url harus diawali http:// atau https:// dan punya host valid")
-    host = parsed.hostname.rstrip(".").lower()
+    host = _idna_ascii_host(parsed.hostname)
     if host in _BLOCKED_METADATA_HOSTS:
         raise ValueError("base_url tidak boleh menunjuk ke endpoint metadata cloud")
     ip = _parse_ip_literal(host)
     if ip is not None:
         _check_ip_allowed(ip)
-    return url
+    normalized = _canonicalize_url_host(url, host)
+    try:
+        httpx_host = _idna_ascii_host(httpx.URL(normalized).host)
+    except httpx.InvalidURL as exc:
+        raise ValueError("base_url tidak valid") from exc
+    if httpx_host in _BLOCKED_METADATA_HOSTS:
+        raise ValueError("base_url tidak boleh menunjuk ke endpoint metadata cloud")
+    h_ip = _parse_ip_literal(httpx_host)
+    if h_ip is not None:
+        _check_ip_allowed(h_ip)
+    return normalized
 
 
 def validate_base_url_dns(url: str) -> None:
     """Resolve hostname at call time and reject metadata/link-local/NAT64/multicast IPs."""
     parsed = urlparse((url or "").strip())
-    host = (parsed.hostname or "").rstrip(".").lower()
-    if not host:
+    raw_host = parsed.hostname or ""
+    if not raw_host:
         return
+    host = _idna_ascii_host(raw_host)
     if host in _BLOCKED_METADATA_HOSTS:
         raise ValueError("base_url tidak boleh menunjuk ke endpoint metadata cloud")
     ip = _parse_ip_literal(host)

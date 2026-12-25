@@ -370,6 +370,12 @@ async def test_notifications_ssrf_l4_dialect_policy_approval_and_stores(tmp_path
         "http://0251.0376.0251.0376/v1",
         "http://0xa9fea9fe/v1",
         "http://169.254.43518/v1",
+        "http://metadata\u3002google\u3002internal/v1",
+        "http://metadata\uff0egoogle\uff0einternal/v1",
+        "http://metadata\uff61google\uff61internal/v1",
+        "http://169\u3002254\u3002169\u3002254/v1",
+        "http://0xa9\u30020xfe\u30020xa9\u30020xfe/v1",
+        "http://0251\u30020376\u30020251\u30020376/v1",
     ):
         with pytest.raises(ValueError):
             _normalize_base_url(bad_url)
