@@ -87,6 +87,7 @@
                         {% if is_admin %}
                         <td class="action-cell">
                             <div class="action-group-inline">
+                                <button type="button" class="btn-ghost btn-sm trigger-test-btn" data-trigger-id="{{ tr.id }}" data-trigger-slug="{{ tr.slug }}">{{ t('triggers.test_btn') }}</button>
                                 <form method="post" action="/triggers/{{ tr.id }}/toggle" class="inline-form">
                                     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                                     <input type="hidden" name="enabled" value="{{ '0' if tr.enabled else '1' }}">
@@ -103,6 +104,23 @@
                     {% endfor %}
                 </tbody>
             </table>
+        </div>
+        {% endif %}
+        {% if is_admin and triggers %}
+        <div class="card field-stack" id="trigger-test-result" hidden style="margin-top:12px;"
+             data-csrf="{{ csrf_token }}"
+             data-running="{{ t('triggers.test_running') }}"
+             data-secret-ok="{{ t('triggers.test_secret_ok') }}"
+             data-secret-missing="{{ t('triggers.test_secret_missing') }}"
+             data-sig-ok="{{ t('triggers.test_sig_ok') }}"
+             data-sig-fail="{{ t('triggers.test_sig_fail') }}"
+             data-shield-ok="{{ t('triggers.test_shield_ok') }}"
+             data-shield-blocked="{{ t('triggers.test_shield_blocked') }}">
+            <div class="section-head-row" style="margin-bottom:0;">
+                <strong>{{ t('triggers.test_result_title') }}: <code id="trigger-test-slug"></code></strong>
+                <div id="trigger-test-badges" style="display:flex;gap:6px;flex-wrap:wrap;"></div>
+            </div>
+            <pre id="trigger-test-prompt" class="code-preview" style="white-space:pre-wrap;"></pre>
         </div>
         {% endif %}
     </section>
@@ -139,4 +157,61 @@
         {% endif %}
     </section>
 </div>
+{% if is_admin and triggers %}
+<script>
+(function () {
+    const card = document.getElementById('trigger-test-result');
+    if (!card) return;
+    const slugEl = document.getElementById('trigger-test-slug');
+    const badgesEl = document.getElementById('trigger-test-badges');
+    const promptEl = document.getElementById('trigger-test-prompt');
+    function csrfToken() {
+        if (card.dataset.csrf) return card.dataset.csrf;
+        const m = document.cookie.match(/(?:^|;\s*)openclawn_csrf=([^;]+)/);
+        return m ? decodeURIComponent(m[1]) : '';
+    }
+    function addBadge(label, ok) {
+        const span = document.createElement('span');
+        span.className = 'tag ' + (ok ? 'status-active' : 'status-error');
+        span.textContent = label;
+        badgesEl.appendChild(span);
+    }
+    document.querySelectorAll('.trigger-test-btn').forEach(btn => {
+        btn.addEventListener('click', async () => {
+            const id = btn.dataset.triggerId;
+            slugEl.textContent = btn.dataset.triggerSlug || id;
+            badgesEl.innerHTML = '';
+            promptEl.textContent = card.dataset.running || 'Testing…';
+            card.hidden = false;
+            try {
+                const res = await fetch('/triggers/' + encodeURIComponent(id) + '/test', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'Accept': 'application/json',
+                        'X-CSRF-Token': csrfToken()
+                    },
+                    body: JSON.stringify({})
+                });
+                const data = await res.json();
+                badgesEl.innerHTML = '';
+                if (!res.ok && data.error) {
+                    addBadge(data.error, false);
+                    promptEl.textContent = '';
+                    return;
+                }
+                addBadge(data.secret_configured ? card.dataset.secretOk : card.dataset.secretMissing, !!data.secret_configured);
+                addBadge(data.signature_verified ? card.dataset.sigOk : (card.dataset.sigFail + ' (' + (data.signature_reason || '') + ')'), !!data.signature_verified);
+                addBadge(data.shield_ok ? card.dataset.shieldOk : (card.dataset.shieldBlocked + ' (' + (data.shield_error || '') + ')'), !!data.shield_ok);
+                promptEl.textContent = data.rendered_prompt || '';
+            } catch (err) {
+                badgesEl.innerHTML = '';
+                addBadge(String(err), false);
+                promptEl.textContent = '';
+            }
+        });
+    });
+})();
+</script>
+{% endif %}
 {% endblock %}

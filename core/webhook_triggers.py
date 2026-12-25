@@ -166,6 +166,15 @@ class WebhookTriggerStore:
             ((slug or "").strip().lower(),),
         )
 
+    async def get_by_id(self, trigger_id: int, tenant_id: str | None = None) -> dict | None:
+        tid = current_tenant_id(tenant_id)
+        return await self.db.fetchone(
+            """SELECT id, tenant_id, slug, name, source_type, role, prompt_template,
+                      secret_vault_key, enabled, last_triggered_at, created_at
+               FROM webhook_triggers WHERE id=? AND tenant_id=?""",
+            (trigger_id, tid),
+        )
+
     async def set_enabled(
         self, trigger_id: int, enabled: bool, tenant_id: str | None = None
     ) -> bool:

@@ -24,6 +24,7 @@ from infra.model_registry import ModelRegistry, SUPPORTED_PROVIDERS
 from infra.settings import SettingsStore
 from infra.tenant import current_tenant_id
 from infra.users import UserStore
+from memory.hybrid_search import HybridMemoryIndex
 from roles.contracts import CONTRACT_REGISTRY
 from security.agent_token import (
     extract_jti,
@@ -35,6 +36,7 @@ from security.guardrails import BUILTIN_RAILS
 from security.policy_engine import evaluate_tool_policy
 from security.vault import VaultStore, is_encryption_configured
 from tools import TOOL_REGISTRY
+from tools.sandbox import sandbox_profile_info
 from web.runtime import get_main
 
 
@@ -536,6 +538,9 @@ async def settings_page(request: Request, saved: bool = False):
     vault_store = VaultStore(m.db)
     vault_keys = await vault_store.list_keys()
     provider_keys = await vault_store.provider_key_status()
+    hybrid_retrieval = await store.get_hybrid_retrieval(m.CONFIG)
+    hybrid_stats = await HybridMemoryIndex(m.db, m.CONFIG).stats()
+    sandbox_info = sandbox_profile_info(m.CONFIG)
     return m.templates.TemplateResponse(
         request,
         "settings.html",
@@ -543,6 +548,9 @@ async def settings_page(request: Request, saved: bool = False):
             "known_models": known_models,
             "current": current,
             "compaction": compaction,
+            "hybrid_retrieval": hybrid_retrieval,
+            "hybrid_stats": hybrid_stats,
+            "sandbox_info": sandbox_info,
             "guardrails_enabled": guardrails_enabled,
             "guardrails_meta": guardrails_meta,
             "budget_cfg": budget_cfg,
@@ -576,8 +584,27 @@ async def settings_save(request: Request):
 
     await store.set_compaction_mode((form.get("compaction_mode") or "off").strip())
     await store.set_ui_locale((form.get("ui_locale") or "en").strip())
+    if form.get("hybrid_retrieval_present") == "1" or "hybrid_retrieval" in form:
+        enabled = str(form.get("hybrid_retrieval") or "").strip().lower() in (
+            "1",
+            "true",
+            "on",
+            "yes",
+        )
+        await store.set_hybrid_retrieval(enabled)
 
     return RedirectResponse(url="/settings?saved=true#general", status_code=303)
+
+
+@router.post("/settings/reindex-embeddings")
+async def settings_reindex_embeddings(request: Request):
+    m = get_main()
+    m._require_role(request, "admin")
+    res = await HybridMemoryIndex(m.db, m.CONFIG).reindex_l2_facts()
+    log.info("l2_embeddings_reindexed", **res)
+    if "application/json" in (request.headers.get("accept") or ""):
+        return JSONResponse(res)
+    return RedirectResponse(url="/settings?msg=reindexed#general", status_code=303)
 
 
 @router.post("/settings/guardrails")

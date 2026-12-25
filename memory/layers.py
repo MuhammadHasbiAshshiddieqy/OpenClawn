@@ -5,6 +5,7 @@ from pathlib import Path
 from infra.config import CONFIG, AppConfig
 from infra.database import DatabaseManager
 from infra.logging import log
+from infra.settings import SettingsStore
 from infra.tenant import current_tenant_id
 from memory.hybrid_search import HybridMemoryIndex, rrf_fuse
 from memory.search import fts5_query
@@ -136,6 +137,12 @@ class MemoryManager:
     def _tid(self) -> str:
         return current_tenant_id(self._tenant_id)
 
+    async def _hybrid_enabled(self) -> bool:
+        try:
+            return await SettingsStore(self.db).get_hybrid_retrieval(self.config)
+        except Exception:  # noqa: BLE001 — fail-soft if app_settings missing
+            return bool(self.config.hybrid_retrieval_enabled)
+
     async def load_context(self, query: str, skills: list) -> dict:
         own_key = checkpoint_key(self.session_id)
         uid = self.user_id or "default"
@@ -186,7 +193,7 @@ class MemoryManager:
         l1_rows, l2_rows, l4 = await asyncio.gather(_load_l1(), _load_l2(), _load_l4())
         l1 = {(CHECKPOINT_KEY if r["key"] == own_key else r["key"]): r["value"] for r in l1_rows}
         l2 = _rank_l2_facts(l2_rows, query)
-        if self.config.hybrid_retrieval_enabled and query and l2_rows:
+        if query and l2_rows and await self._hybrid_enabled():
             try:
                 vec_hits = await HybridMemoryIndex(self.db, self.config).search(
                     self.role, query, top_k=10, source_kind="l2", tenant_id=tid
@@ -250,7 +257,7 @@ class MemoryManager:
             "INSERT INTO memory_l2 (tenant_id, role, user_id, fact, importance, locale) VALUES (?,?,?,?,?,?)",
             (tid, self.role, uid, fact, importance, locale),
         )
-        if self.config.hybrid_retrieval_enabled and cur.lastrowid is not None:
+        if cur.lastrowid is not None and await self._hybrid_enabled():
             try:
                 await HybridMemoryIndex(self.db, self.config).upsert(
                     self.role, "l2", str(cur.lastrowid), fact, tenant_id=tid

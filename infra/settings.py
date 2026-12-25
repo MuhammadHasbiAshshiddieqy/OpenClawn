@@ -34,6 +34,7 @@ _KEY_UI_LOCALE = "ui_locale"
 _KEY_BUDGET_DAILY = "budget_daily_usd"
 _KEY_BUDGET_WARN = "budget_soft_warn_pct"
 _KEY_BUDGET_HARD = "budget_hard_stop"
+_KEY_HYBRID_RETRIEVAL = "hybrid_retrieval_enabled"
 
 # Mode compaction yang valid (lihat core/compactor.py). off = truncation lama (aman).
 COMPACTION_MODES = ("off", "local", "cloud")
@@ -172,3 +173,13 @@ class SettingsStore:
         await self.set(_KEY_BUDGET_DAILY, None)
         await self.set(_KEY_BUDGET_WARN, None)
         await self.set(_KEY_BUDGET_HARD, None)
+
+    async def get_hybrid_retrieval(self, fallback_config=None) -> bool:
+        """Runtime toggle for local hybrid RRF/embedding retrieval."""
+        raw = await self.get(_KEY_HYBRID_RETRIEVAL)
+        if raw is None or raw.strip() == "":
+            return bool(getattr(fallback_config, "hybrid_retrieval_enabled", False))
+        return raw.strip().lower() in ("1", "true", "on", "yes")
+
+    async def set_hybrid_retrieval(self, enabled: bool) -> None:
+        await self.set(_KEY_HYBRID_RETRIEVAL, "1" if enabled else "0")

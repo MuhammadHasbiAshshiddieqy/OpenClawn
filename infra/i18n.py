@@ -479,6 +479,26 @@ STRINGS: dict[str, dict[str, str]] = {
         "Jika model terpilih tidak tersedia, OpenCLAWN turun ke fallback chain.",
     },
     "settings.compaction_label": {"en": "Compaction:", "id": "Compaction:"},
+    "settings.hybrid_label": {
+        "en": "Hybrid local memory retrieval (RRF + embeddings)",
+        "id": "Pencarian memori lokal hibrida (RRF + embeddings)",
+    },
+    "settings.hybrid_hint": {
+        "en": "Combines keyword ranking with local Ollama or zero-dependency hashed vectors.",
+        "id": "Menggabungkan peringkat kata kunci dengan Ollama lokal atau vektor hash tanpa dependency.",
+    },
+    "settings.runtime_title": {
+        "en": "Runtime Capabilities (Memory & Sandbox)",
+        "id": "Kapabilitas Runtime (Memori & Sandbox)",
+    },
+    "settings.sandbox_profile_label": {"en": "Sandbox Profile", "id": "Profil Sandbox"},
+    "settings.sandbox_runtime_label": {"en": "Effective Runtime", "id": "Runtime Aktif"},
+    "settings.embeddings_label": {"en": "Indexed L2 Embeddings", "id": "Embedding L2 Terindeks"},
+    "settings.reindex_btn": {"en": "Re-index L2 embeddings", "id": "Indeks ulang embedding L2"},
+    "settings.msg_reindexed": {
+        "en": "L2 memory embeddings re-indexed.",
+        "id": "Embedding memori L2 berhasil diindeks ulang.",
+    },
     # ── Skills ────────────────────────────────────────────────────────────────
     "skills.title": {"en": "Skill Decay", "id": "Skill Decay"},
     "skills.subtitle": {
@@ -1427,6 +1447,15 @@ STRINGS: dict[str, dict[str, str]] = {
         "en": "No webhook deliveries recorded yet.",
         "id": "Belum ada pengiriman webhook tercatat.",
     },
+    "triggers.test_btn": {"en": "Dry-run test", "id": "Tes dry-run"},
+    "triggers.test_result_title": {"en": "Dry-run result", "id": "Hasil tes dry-run"},
+    "triggers.test_running": {"en": "Running signed dry-run…", "id": "Menjalankan tes dry-run…"},
+    "triggers.test_secret_ok": {"en": "Vault secret OK", "id": "Secret Vault OK"},
+    "triggers.test_secret_missing": {"en": "Vault secret missing", "id": "Secret Vault kosong"},
+    "triggers.test_sig_ok": {"en": "HMAC-SHA256 valid", "id": "HMAC-SHA256 valid"},
+    "triggers.test_sig_fail": {"en": "Signature invalid", "id": "Tanda tangan gagal"},
+    "triggers.test_shield_ok": {"en": "Shield clean", "id": "Shield aman"},
+    "triggers.test_shield_blocked": {"en": "Shield blocked", "id": "Shield memblokir"},
     "control.title": {"en": "Live Runtime Control", "id": "Kontrol Runtime Langsung"},
     "control.active_runs": {"en": "Active runs", "id": "Run aktif"},
     "control.live_tokens": {"en": "Live tokens", "id": "Token aktif"},

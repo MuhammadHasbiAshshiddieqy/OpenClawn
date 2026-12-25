@@ -19,6 +19,7 @@
         {% elif msg == 'budget_reset' %}{{ t('budget.msg_reset') }}
         {% elif msg == 'vault_saved' %}{{ t('vault.msg_saved') }}
         {% elif msg == 'vault_deleted' %}{{ t('vault.msg_deleted') }}
+        {% elif msg == 'reindexed' %}{{ t('settings.msg_reindexed') }}
         {% else %}{{ t('common.saved') }}{% endif %}
     </div>
     {% endif %}
@@ -72,6 +73,15 @@
                     <p class="field-hint muted">{{ t('settings.ui_language_note') }}</p>
                 </div>
 
+                <div class="field">
+                    <input type="hidden" name="hybrid_retrieval_present" value="1">
+                    <label class="inline-check">
+                        <input type="checkbox" name="hybrid_retrieval" value="1" {{ 'checked' if hybrid_retrieval else '' }}>
+                        <span><strong>{{ t('settings.hybrid_label') }}</strong></span>
+                    </label>
+                    <p class="field-hint muted">{{ t('settings.hybrid_hint') }}</p>
+                </div>
+
                 <div class="form-actions">
                     <button type="submit" class="btn-primary">{{ t('settings.save') }}</button>
                 </div>
@@ -88,6 +98,33 @@
             {{ t('settings.compaction_label') }} <code>{{ compaction }}</code>.
         </div>
         <p class="muted section-note">{{ t('settings.compaction_note')|safe }}</p>
+
+        <section class="page-section" id="runtime-capabilities" style="margin-top:18px;">
+            <h2>{{ t('settings.runtime_title') }}</h2>
+            <div class="card ev-grid">
+                <div class="ev-row">
+                    <span class="ev-k">{{ t('settings.sandbox_profile_label') }}</span>
+                    <span class="ev-v"><span class="tag status-active">{{ sandbox_info.profile|upper }}</span></span>
+                </div>
+                <div class="ev-row">
+                    <span class="ev-k">{{ t('settings.sandbox_runtime_label') }}</span>
+                    <span class="ev-v"><code>{{ sandbox_info.runtime }}</code> · read-only · no-network</span>
+                </div>
+                <div class="ev-row">
+                    <span class="ev-k">{{ t('settings.embeddings_label') }}</span>
+                    <span class="ev-v" style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+                        <span><strong>{{ hybrid_stats.embeddings_count }}</strong> / {{ hybrid_stats.l2_facts_count }}</span>
+                        {% if is_admin %}
+                        <form method="post" action="/settings/reindex-embeddings" class="inline-form">
+                            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                            <button type="submit" class="btn-ghost btn-sm">{{ t('settings.reindex_btn') }}</button>
+                        </form>
+                        {% endif %}
+                    </span>
+                </div>
+            </div>
+        </section>
+
         <hr>
         <p class="muted section-note">{{ t('settings.footer_note')|safe }}</p>
     </div>

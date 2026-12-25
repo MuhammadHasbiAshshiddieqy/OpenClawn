@@ -1,5 +1,7 @@
 """Signed inbound webhook triggers UI & public HMAC-verified receiver (/hooks/{slug})."""
 
+import hashlib
+import hmac
 import json
 import uuid
 from urllib.parse import quote
@@ -97,6 +99,95 @@ async def triggers_delete(request: Request, trigger_id: int):
     return RedirectResponse(url="/triggers?msg=deleted", status_code=303)
 
 
+@router.post("/triggers/{trigger_id}/test")
+async def triggers_dry_run_test(request: Request, trigger_id: int):
+    """Pure dry-run webhook test: checks Vault secret, HMAC-SHA256 round-trip, and Shield."""
+    m = get_main()
+    m._require_role(request, "admin")
+    trigger = await WebhookTriggerStore(m.db).get_by_id(trigger_id)
+    if not trigger:
+        return JSONResponse({"ok": False, "error": "trigger not found"}, status_code=404)
+
+    default_payload = {
+        "repository": {"full_name": "demo/repo"},
+        "title": "Dry-run test event",
+        "summary": "Simulated signed webhook delivery",
+    }
+    event_type = trigger.get("source_type") or "generic"
+    payload = default_payload
+    ctype = (request.headers.get("content-type") or "").lower()
+    if "application/json" in ctype:
+        raw_req = await request.body()
+        if raw_req.strip():
+            try:
+                body = json.loads(raw_req.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                return JSONResponse({"ok": False, "error": f"invalid json: {exc}"}, status_code=400)
+            if isinstance(body, dict):
+                if body.get("event_type"):
+                    event_type = str(body["event_type"]).strip()[:80]
+                if "payload" in body:
+                    raw_p = body["payload"]
+                    if isinstance(raw_p, str):
+                        try:
+                            parsed_p = json.loads(raw_p)
+                        except json.JSONDecodeError as exc:
+                            return JSONResponse(
+                                {"ok": False, "error": f"invalid payload json: {exc}"},
+                                status_code=400,
+                            )
+                        payload = parsed_p if isinstance(parsed_p, dict) else {"data": parsed_p}
+                    elif isinstance(raw_p, dict):
+                        payload = raw_p
+    elif "form" in ctype:
+        form = await request.form()
+        if form.get("event_type"):
+            event_type = str(form.get("event_type")).strip()[:80]
+        raw_p = str(form.get("payload") or "").strip()
+        if raw_p:
+            try:
+                parsed_p = json.loads(raw_p)
+            except json.JSONDecodeError as exc:
+                return JSONResponse(
+                    {"ok": False, "error": f"invalid payload json: {exc}"}, status_code=400
+                )
+            payload = parsed_p if isinstance(parsed_p, dict) else {"data": parsed_p}
+
+    secret = ""
+    secret_configured = False
+    try:
+        secret = await Vault(db=m.db).get(trigger["secret_vault_key"])
+        secret_configured = True
+    except ValueError:
+        secret_configured = False
+
+    if secret_configured:
+        raw_body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        digest = hmac.new(secret.encode("utf-8"), raw_body, hashlib.sha256).hexdigest()
+        sig_ok, sig_reason = verify_webhook_signature(
+            raw_body, secret, {"x-hub-signature-256": f"sha256={digest}"}
+        )
+    else:
+        sig_ok, sig_reason = False, "secret_not_configured"
+
+    rendered_prompt, shield_err = render_trigger_prompt(
+        trigger["prompt_template"], event_type, payload
+    )
+    return JSONResponse(
+        {
+            "ok": bool(secret_configured and sig_ok and not shield_err),
+            "trigger_id": trigger_id,
+            "slug": trigger["slug"],
+            "secret_configured": secret_configured,
+            "signature_verified": sig_ok,
+            "signature_reason": sig_reason,
+            "shield_ok": shield_err is None,
+            "shield_error": shield_err,
+            "rendered_prompt": rendered_prompt or "",
+        }
+    )
+
+
 @router.post("/hooks/{slug}")
 async def receive_webhook(request: Request, slug: str):
     """Public signed webhook receiver (fail-closed HMAC-SHA256 + proposal-gated autopilot)."""
@@ -180,6 +271,7 @@ async def receive_webhook(request: Request, slug: str):
                 session_id=session_id,
                 autopilot=True,
                 persist_history=False,
+                tenant_id=tenant_id,
             ),
             db=m.db,
             approval=m.approval_gate,

@@ -72,9 +72,12 @@ def rrf_fuse(rankings: list[list[str]], k: int = 60) -> list[str]:
     return [item for item, _ in sorted(scores.items(), key=lambda kv: kv[1], reverse=True)]
 
 
-async def embed_text(text: str, config: AppConfig = CONFIG) -> list[float]:
+async def embed_text(
+    text: str, config: AppConfig = CONFIG, *, force_ollama: bool | None = None
+) -> list[float]:
     """Embed text via local Ollama `/api/embeddings` if enabled, else `local_embed`."""
-    if config.hybrid_retrieval_enabled and config.ollama_base:
+    try_ollama = config.hybrid_retrieval_enabled if force_ollama is None else force_ollama
+    if try_ollama and config.ollama_base:
         try:
             url = config.ollama_base.rstrip("/") + "/api/embeddings"
             async with httpx.AsyncClient(timeout=2.0) as client:
@@ -169,3 +172,53 @@ class HybridMemoryIndex:
             )
         scored.sort(key=lambda item: item["score"], reverse=True)
         return scored[:top_k]
+
+    async def reindex_l2_facts(self, *, tenant_id: str | None = None, limit: int = 500) -> dict:
+        """Incrementally index existing L2 memory facts into `memory_embeddings`."""
+        tid = current_tenant_id(tenant_id)
+        rows = await self.db.fetchall(
+            """SELECT id, role, fact FROM memory_l2
+               WHERE (tenant_id=? OR (?='default' AND tenant_id IS NULL))
+               ORDER BY id DESC LIMIT ?""",
+            (tid, tid, limit),
+        )
+        existing_rows = await self.db.fetchall(
+            """SELECT role, source_id, content_hash FROM memory_embeddings
+               WHERE tenant_id=? AND source_kind='l2'""",
+            (tid,),
+        )
+        existing = {(r["role"], str(r["source_id"])): r["content_hash"] for r in existing_rows}
+        indexed = 0
+        skipped = 0
+        for r in rows:
+            cleaned = (r.get("fact") or "").strip()
+            if not cleaned:
+                skipped += 1
+                continue
+            digest = hashlib.sha256(cleaned.encode("utf-8")).hexdigest()[:32]
+            key = (r["role"], str(r["id"]))
+            if existing.get(key) == digest:
+                skipped += 1
+                continue
+            await self.upsert(r["role"], "l2", str(r["id"]), cleaned, tenant_id=tid)
+            indexed += 1
+        return {"ok": True, "indexed": indexed, "skipped": skipped, "total": len(rows)}
+
+    async def stats(self, *, tenant_id: str | None = None) -> dict:
+        """Return tenant-scoped counts of indexed embeddings vs L2 facts."""
+        tid = current_tenant_id(tenant_id)
+        try:
+            emb_row = await self.db.fetchone(
+                "SELECT COUNT(*) AS n FROM memory_embeddings WHERE tenant_id=?", (tid,)
+            )
+            l2_row = await self.db.fetchone(
+                "SELECT COUNT(*) AS n FROM memory_l2 "
+                "WHERE (tenant_id=? OR (?='default' AND tenant_id IS NULL))",
+                (tid, tid),
+            )
+            return {
+                "embeddings_count": int((emb_row or {}).get("n") or 0),
+                "l2_facts_count": int((l2_row or {}).get("n") or 0),
+            }
+        except Exception:  # noqa: BLE001 — fail-soft on unmigrated DB
+            return {"embeddings_count": 0, "l2_facts_count": 0}
