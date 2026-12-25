@@ -41,7 +41,7 @@
         <div class="login-divider"><span>{{ t('login.or') }}</span></div>
         {% endif %}
         {% if oidc_enabled %}
-        <a href="/login/oidc?next={{ next or '/' }}" class="btn-primary login-oidc-btn">{{ t('login.oidc_submit') }}</a>
+        <a href="/login/oidc?next={{ (next or '/')|urlencode }}" class="btn-primary login-oidc-btn">{{ t('login.oidc_submit') }}</a>
         {% endif %}
     </div>
 </div>

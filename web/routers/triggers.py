@@ -49,7 +49,11 @@ async def triggers_page(request: Request):
             "roles": m.available_roles(),
             "sources": VALID_SOURCES,
             "base_url": str(request.base_url).rstrip("/"),
-            "msg": request.query_params.get("msg", ""),
+            "msg": (
+                request.query_params.get("msg", "")
+                if request.query_params.get("msg", "") in {"created", "updated", "deleted"}
+                else ""
+            ),
             "error": request.query_params.get("err", ""),
             **await m._ui_ctx("triggers", request),
         },

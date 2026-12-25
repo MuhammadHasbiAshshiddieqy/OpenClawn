@@ -260,7 +260,8 @@
              data-ssrf-ok="{{ t('triggers.notif_ssrf_ok') }}"
              data-ssrf-fail="{{ t('triggers.notif_ssrf_fail') }}"
              data-sig-ok="{{ t('triggers.test_sig_ok') }}"
-             data-sig-none="{{ t('triggers.notif_sig_none') }}">
+             data-sig-none="{{ t('triggers.notif_sig_none') }}"
+             data-secret-missing="{{ t('triggers.test_secret_missing') }}">
             <div class="section-head-row" style="margin-bottom:0;">
                 <strong>{{ t('triggers.notif_test_result_title') }}: <code id="notif-test-name"></code></strong>
                 <div id="notif-test-badges" style="display:flex;gap:6px;flex-wrap:wrap;"></div>
@@ -351,7 +352,11 @@
                     const data = await res.json();
                     badgesEl.innerHTML = '';
                     addBadgeTo(badgesEl, data.ssrf_ok ? nCard.dataset.ssrfOk : (nCard.dataset.ssrfFail + (data.error ? ': ' + data.error : '')), !!data.ssrf_ok);
-                    addBadgeTo(badgesEl, data.signature_header_present ? nCard.dataset.sigOk : nCard.dataset.sigNone, true);
+                    if (data.ok === false && data.secret_configured === false) {
+                        addBadgeTo(badgesEl, nCard.dataset.secretMissing || 'Secret missing', false);
+                    } else {
+                        addBadgeTo(badgesEl, data.signature_header_present ? nCard.dataset.sigOk : nCard.dataset.sigNone, true);
+                    }
                     payloadEl.textContent = data.payload ? JSON.stringify(data.payload, null, 2) : (data.error || '');
                 } catch (err) {
                     badgesEl.innerHTML = '';

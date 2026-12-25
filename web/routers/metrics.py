@@ -55,8 +55,12 @@ async def metrics(
     audit_role: str = "",
     audit_tool: str = "",
     audit_decision: str = "",
-    audit_days: int = 30,
+    audit_days: str = "30",
 ):
+    try:
+        parsed_days = max(1, min(365, int(audit_days)))
+    except (ValueError, TypeError):
+        parsed_days = 30
     m = get_main()
     auditor = RoutingAuditor(m.db)
     store = CalibrationStore(m.db)
@@ -87,7 +91,7 @@ async def metrics(
             role=audit_role,
             tool=audit_tool,
             decision=audit_decision,
-            days=audit_days,
+            days=parsed_days,
             limit=100,
         )
     calibration = RoutingCalibrator().summary(report)
@@ -110,7 +114,7 @@ async def metrics(
                 "role": audit_role,
                 "tool": audit_tool,
                 "decision": audit_decision,
-                "days": max(1, min(365, int(audit_days))),
+                "days": parsed_days,
             },
             "roles": m.available_roles(),
             **ui_ctx,

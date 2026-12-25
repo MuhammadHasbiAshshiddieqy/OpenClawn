@@ -363,8 +363,8 @@
         <div class="section-head-row">
             <h2>{{ t('metrics.audit_exp_title') }}</h2>
             <div class="audit-actions">
-                <a class="btn-ghost btn-sm" href="/audit/export?format=csv&amp;role={{ audit_filters.role }}&amp;tool={{ audit_filters.tool }}&amp;decision={{ audit_filters.decision }}&amp;days={{ audit_filters.days }}">{{ t('metrics.audit_exp_csv') }}</a>
-                <a class="btn-ghost btn-sm" href="/audit/export?format=jsonl&amp;role={{ audit_filters.role }}&amp;tool={{ audit_filters.tool }}&amp;decision={{ audit_filters.decision }}&amp;days={{ audit_filters.days }}">{{ t('metrics.audit_exp_jsonl') }}</a>
+                <a class="btn-ghost btn-sm" href="/audit/export?format=csv&amp;role={{ audit_filters.role|urlencode }}&amp;tool={{ audit_filters.tool|urlencode }}&amp;decision={{ audit_filters.decision|urlencode }}&amp;days={{ audit_filters.days }}">{{ t('metrics.audit_exp_csv') }}</a>
+                <a class="btn-ghost btn-sm" href="/audit/export?format=jsonl&amp;role={{ audit_filters.role|urlencode }}&amp;tool={{ audit_filters.tool|urlencode }}&amp;decision={{ audit_filters.decision|urlencode }}&amp;days={{ audit_filters.days }}">{{ t('metrics.audit_exp_jsonl') }}</a>
             </div>
         </div>
         <div class="card" style="margin-bottom:12px;">

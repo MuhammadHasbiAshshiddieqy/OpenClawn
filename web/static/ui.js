@@ -246,7 +246,7 @@
     }
 
     // ── Real-time SSE broker subscription (falls back to polling cleanly) ──
-    if (typeof EventSource !== 'undefined') {
+    if (typeof EventSource !== 'undefined' && (approvalsBadge || document.getElementById('ctrl-kill-badge'))) {
         try {
             const es = new EventSource('/events/stream');
             es.addEventListener('approval_changed', function (ev) {
@@ -258,6 +258,9 @@
             });
             es.addEventListener('run_changed', function (ev) {
                 window.dispatchEvent(new CustomEvent('openclawn:control-changed', { detail: ev.data }));
+            });
+            window.addEventListener('beforeunload', function () {
+                try { es.close(); } catch (_) {}
             });
         } catch (_) {}
     }

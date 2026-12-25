@@ -7,6 +7,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
 from core.prompt_library import PromptTemplateStore
 from infra.tenant import current_tenant_id
+from infra.users import role_at_least
 from web.runtime import get_main
 
 router = APIRouter()
@@ -15,18 +16,25 @@ router = APIRouter()
 @router.get("/prompts", response_class=HTMLResponse)
 async def prompts_page(request: Request):
     m = get_main()
+    m._require_role(request, "viewer")
     store = PromptTemplateStore(m.db, tenant_id=current_tenant_id())
     prompts = await store.list_all(
         owner_user_id=m._session_owner_filter(request),
         strict_ownership=m.CONFIG.strict_ownership,
     )
+    user = getattr(request.state, "user", None)
+    can_edit = (not m.CONFIG.auth_active) or (
+        user is not None and role_at_least(user.access_role, "member")
+    )
+    raw_msg = request.query_params.get("msg", "")
     return m.templates.TemplateResponse(
         request,
         "prompts.html",
         {
             "prompts": prompts,
             "roles": m.available_roles(),
-            "msg": request.query_params.get("msg", ""),
+            "can_edit": can_edit,
+            "msg": raw_msg if raw_msg in {"created", "deleted"} else "",
             "error": request.query_params.get("err", ""),
             **await m._ui_ctx("prompts", request),
         },
@@ -36,6 +44,7 @@ async def prompts_page(request: Request):
 @router.get("/prompts/list")
 async def prompts_list_json(request: Request):
     m = get_main()
+    m._require_role(request, "viewer")
     store = PromptTemplateStore(m.db, tenant_id=current_tenant_id())
     prompts = await store.list_all(
         owner_user_id=m._session_owner_filter(request),

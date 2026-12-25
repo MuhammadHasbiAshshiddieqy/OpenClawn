@@ -58,7 +58,11 @@ async def tools_page(request: Request):
             "tool_groups": list(TOOL_GROUPS.keys()),
             "roles": m.available_roles(),
             "vault_keys": vault_keys,
-            "msg": request.query_params.get("msg"),
+            "msg": (
+                request.query_params.get("msg")
+                if request.query_params.get("msg") in {"created", "updated", "toggled", "deleted"}
+                else ""
+            ),
             "error": request.query_params.get("error"),
             **await m._ui_ctx("tools", request),
         },

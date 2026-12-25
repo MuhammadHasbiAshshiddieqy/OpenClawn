@@ -9,6 +9,7 @@ Keamanan non-negotiable:
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 from dataclasses import dataclass, field
@@ -123,7 +124,7 @@ class CustomHTTPTool(Tool):
             return {"error": f"HTTP method tidak didukung: {method}"}
         if not url.startswith(("http://", "https://")):
             return {"error": "URL custom tool wajib diawali http:// atau https://"}
-        ssrf_err = _ssrf_guard(url)
+        ssrf_err = await asyncio.to_thread(_ssrf_guard, url)
         if ssrf_err:
             return {"error": ssrf_err}
 

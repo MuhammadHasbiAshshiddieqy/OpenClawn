@@ -76,11 +76,16 @@ class PromptTemplateStore:
         clean_role = (role or "").strip().lower()[:32]
         if await self.get_by_slug(clean_slug) is not None:
             raise ValueError(f"Prompt slug '{clean_slug}' already exists")
-        cur = await self.db.execute(
-            "INSERT INTO prompt_templates (tenant_id, owner_user_id, slug, title, role, content) "
-            "VALUES (?, ?, ?, ?, ?, ?)",
-            (self.tenant_id, owner_user_id, clean_slug, clean_title, clean_role, clean_content),
-        )
+        try:
+            cur = await self.db.execute(
+                "INSERT INTO prompt_templates (tenant_id, owner_user_id, slug, title, role, content) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (self.tenant_id, owner_user_id, clean_slug, clean_title, clean_role, clean_content),
+            )
+        except Exception as exc:
+            if "unique" in str(exc).lower():
+                raise ValueError(f"Prompt slug '{clean_slug}' already exists") from exc
+            raise
         row = await self.db.fetchone(
             "SELECT id, tenant_id, owner_user_id, slug, title, role, content, "
             "created_at, updated_at FROM prompt_templates WHERE id=? AND tenant_id=?",

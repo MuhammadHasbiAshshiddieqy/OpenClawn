@@ -17,6 +17,7 @@
     <div class="audit-result is-bad" style="margin-bottom:14px;">{{ error }}</div>
     {% endif %}
 
+    {% if can_edit %}
     <section class="page-section">
         <h2>{{ t('prompts.create_title') }}</h2>
         <div class="card">
@@ -51,6 +52,7 @@
             </form>
         </div>
     </section>
+    {% endif %}
 
     <section class="page-section">
         <h2>{{ t('prompts.list_title') }} ({{ prompts|length }})</h2>
@@ -75,10 +77,12 @@
                     <button type="button" class="btn-ghost btn-sm"
                             data-copy-text="{{ p.content }}"
                             data-copied-label="{{ t('common.copied') }}">{{ t('common.copy') }}</button>
+                    {% if can_edit %}
                     <form method="post" action="/prompts/{{ p.id }}/delete" class="inline-form" data-confirm="{{ t('prompts.delete_confirm') }}">
                         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                         <button type="submit" class="btn-ghost btn-sm danger">{{ t('common.delete') }}</button>
                     </form>
+                    {% endif %}
                 </div>
             </div>
             {% endfor %}

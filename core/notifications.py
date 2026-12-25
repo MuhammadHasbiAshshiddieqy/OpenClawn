@@ -183,7 +183,7 @@ class NotificationWebhookStore:
         clean_channel = (channel_type or "generic").strip().lower()
         if clean_channel not in VALID_CHANNEL_TYPES:
             return {"ok": False, "error": f"Invalid channel_type: {clean_channel}"}
-        ssrf_err = validate_webhook_url(url)
+        ssrf_err = await asyncio.to_thread(validate_webhook_url, url)
         if ssrf_err:
             return {"ok": False, "error": ssrf_err}
         chosen_events = _parse_events(events) if events is not None else list(VALID_EVENT_TYPES)
@@ -258,7 +258,7 @@ async def send_notification(
 ) -> dict:
     """Send or dry-run test one outbound notification webhook."""
     url = str(hook.get("url") or "").strip()
-    ssrf_err = validate_webhook_url(url)
+    ssrf_err = await asyncio.to_thread(validate_webhook_url, url)
     if ssrf_err:
         if not dry_run and hook.get("id") is not None:
             await NotificationWebhookStore(db).record_delivery(
@@ -288,13 +288,32 @@ async def send_notification(
                 "error": f"Vault key '{secret_key}' is restricted",
             }
         try:
-            secret = await Vault(db=db).get(secret_key)
+            secret = await Vault(db=db, tenant_id=hook.get("tenant_id")).get(secret_key)
             secret_configured = True
             sig = hmac.new(secret.encode("utf-8"), raw_body, hashlib.sha256).hexdigest()
             headers["X-OpenCLAWN-Signature"] = f"sha256={sig}"
             signature_present = True
         except ValueError:
             secret_configured = False
+            if dry_run:
+                return {
+                    "ok": False,
+                    "dry_run": True,
+                    "ssrf_ok": True,
+                    "secret_configured": False,
+                    "signature_header_present": False,
+                    "error": "Vault secret not configured",
+                    "payload": payload,
+                }
+            if hook.get("id") is not None:
+                await NotificationWebhookStore(db).record_delivery(
+                    int(hook["id"]), False, "error", "secret_not_configured"
+                )
+            return {
+                "ok": False,
+                "status_code": None,
+                "error": "secret_not_configured",
+            }
 
     if dry_run:
         return {

@@ -8,6 +8,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from core.event_bus import RUNTIME_EVENTS
 from core.late_execute import execute_orphan_approval
 from core.tool_dispatch import build_approval_diff
 from infra.tenant import current_tenant_id
@@ -214,6 +215,15 @@ async def resolve_proposal(request: Request):
             "AND (tenant_id=? OR (?='default' AND tenant_id IS NULL))",
             (proposal_id, tid, tid),
         )
+        RUNTIME_EVENTS.publish_nowait(
+            "approval_changed",
+            {
+                "action": "proposal_resolved",
+                "proposal_id": proposal_id,
+                "decision": "proposal:rejected",
+            },
+            tenant_id=tid,
+        )
         payload = {"ok": True, "proposal_id": proposal_id, "decision": "proposal:rejected"}
         return (
             JSONResponse(payload)
@@ -244,6 +254,15 @@ async def resolve_proposal(request: Request):
             "AND (tenant_id=? OR (?='default' AND tenant_id IS NULL))",
             (proposal_id, tid, tid),
         )
+    RUNTIME_EVENTS.publish_nowait(
+        "approval_changed",
+        {
+            "action": "proposal_resolved",
+            "proposal_id": proposal_id,
+            "decision": "executed" if outcome.get("ok") else "proposal:rejected",
+        },
+        tenant_id=tid,
+    )
     payload = {
         "ok": bool(outcome.get("ok")),
         "proposal_id": proposal_id,

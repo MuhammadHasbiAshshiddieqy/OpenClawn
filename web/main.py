@@ -559,10 +559,10 @@ async def auth_and_csrf_middleware(request: Request, call_next):
 
         refresh_session_cookie = CONFIG.idle_timeout_sec is not None
 
-        if request.method == "POST" and path not in _CSRF_EXEMPT_PATHS:
+        if request.method not in _SAFE_METHODS and path not in _CSRF_EXEMPT_PATHS:
             cookie_csrf = request.cookies.get(CSRF_COOKIE)
             supplied_csrf = request.headers.get("x-csrf-token")
-            if not supplied_csrf:
+            if not supplied_csrf and request.method == "POST":
                 try:
                     # Audit 2026-12-25 (kritis): Starlette BaseHTTPMiddleware (_CachedRequest)
                     # hanya memutar ulang body ke route handler bila request.body() dipanggil

@@ -9,6 +9,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 
 from core.agent_loop import AgentConfig
 from core.vision import extract_openai_content_and_images
+from infra.chat_sessions import ChatSessionStore
 from infra.logging import log
 from infra.tenant import CURRENT_TENANT_ID, current_tenant_id
 from web.runtime import get_main
@@ -191,6 +192,24 @@ async def chat_completions(request: Request):
         frozenset(claims.allowed_tools) if (claims is not None and claims.allowed_tools) else None
     )
     session_id = explicit_session_id or f"v1-{uuid.uuid4().hex[:16]}"
+    if explicit_session_id:
+        session_store = ChatSessionStore(m.db, tenant_id=req_tenant)
+        if not await session_store.belongs_to_tenant(explicit_session_id):
+            return _openai_error(
+                "Session forbidden for current tenant",
+                403,
+                err_type="permission_error",
+                code="session_forbidden",
+            )
+        existing_owner = await session_store.get_owner(explicit_session_id)
+        if not m._can_access_owned_resource(request, existing_owner):
+            return _openai_error(
+                "Session forbidden",
+                403,
+                err_type="permission_error",
+                code="session_forbidden",
+            )
+        await session_store.ensure_created(explicit_session_id, role, owner_user_id=owner_user_id)
     model_id = f"openclawn/{role}"
     completion_id = f"chatcmpl-{uuid.uuid4().hex[:24]}"
     created = int(time.time())
@@ -220,6 +239,7 @@ async def chat_completions(request: Request):
             tenant_tok = CURRENT_TENANT_ID.set(req_tenant)
             tokens_in = 0
             tokens_out = 0
+            had_error = False
             try:
                 head = _chunk_payload(
                     completion_id,
@@ -258,24 +278,27 @@ async def chat_completions(request: Request):
                             }
                         }
                         yield f"data: {json.dumps(err_payload)}\n\n"
-                usage_obj = (
-                    {
-                        "prompt_tokens": tokens_in,
-                        "completion_tokens": tokens_out,
-                        "total_tokens": tokens_in + tokens_out,
-                    }
-                    if include_usage
-                    else None
-                )
-                tail = _chunk_payload(
-                    completion_id,
-                    created,
-                    model_id,
-                    {},
-                    finish_reason="stop",
-                    usage=usage_obj,
-                )
-                yield f"data: {json.dumps(tail)}\n\n"
+                        had_error = True
+                        break
+                if not had_error:
+                    usage_obj = (
+                        {
+                            "prompt_tokens": tokens_in,
+                            "completion_tokens": tokens_out,
+                            "total_tokens": tokens_in + tokens_out,
+                        }
+                        if include_usage
+                        else None
+                    )
+                    tail = _chunk_payload(
+                        completion_id,
+                        created,
+                        model_id,
+                        {},
+                        finish_reason="stop",
+                        usage=usage_obj,
+                    )
+                    yield f"data: {json.dumps(tail)}\n\n"
                 yield "data: [DONE]\n\n"
             except Exception as exc:  # noqa: BLE001 — fail-safe SSE error frame
                 log.error("openai_compat_stream_failed", role=role, error=str(exc))

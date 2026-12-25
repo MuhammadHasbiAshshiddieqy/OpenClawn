@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 
@@ -302,7 +303,7 @@ class CustomToolRegistry:
         if spec is None:
             return {"ok": False, "error": "Custom tool tidak ditemukan"}
         rendered = render_request(spec, sample_input or {}, mask_secrets=True)
-        ssrf_err = _ssrf_guard(rendered["url"])
+        ssrf_err = await asyncio.to_thread(_ssrf_guard, rendered["url"])
         if ssrf_err:
             return {"ok": False, "ssrf_blocked": True, "rendered": rendered, "error": ssrf_err}
         if not execute:

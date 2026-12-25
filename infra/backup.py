@@ -31,6 +31,10 @@ def backup_database(source_path: str, backup_dir: str) -> Path:
     dest_dir.mkdir(parents=True, exist_ok=True)
     ts = datetime.now(UTC).strftime(BACKUP_TIMESTAMP_FMT)
     dest = dest_dir / f"openclawn_{ts}.db"
+    seq = 1
+    while dest.exists():
+        dest = dest_dir / f"openclawn_{ts}_{seq}.db"
+        seq += 1
 
     # Audit 2026-09-26: backup berisi SELURUH DB (chat semua user, audit trail) —
     # buat file 0600 SEBELUM diisi (bukan chmod sesudahnya, yang menyisakan jeda

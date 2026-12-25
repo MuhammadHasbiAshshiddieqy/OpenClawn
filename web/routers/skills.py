@@ -108,7 +108,12 @@ async def skills_page(request: Request):
             "confidence_threshold": m.CONFIG.confidence_threshold,
             "roles": m.available_roles(),
             "import_msg": request.query_params.get("import_msg"),
-            "msg": request.query_params.get("msg"),
+            "msg": (
+                request.query_params.get("msg")
+                if request.query_params.get("msg")
+                in {"created", "updated", "status", "deleted", "seeded"}
+                else ""
+            ),
             "error": request.query_params.get("err"),
             "memory_facts": memory_facts,
             "user_profiles": user_profiles,
