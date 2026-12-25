@@ -245,7 +245,17 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_eval.add_argument("--json", action="store_true", help="Output structured JSON")
 
+    p_mcp = sub.add_parser("mcp-serve", help="Run OpenCLAWN as a governed MCP server over stdio")
+    p_mcp.add_argument("--db", default="", help="Optional SQLite DB path")
+
     return parser
+
+
+def _cmd_mcp_serve(args: argparse.Namespace) -> int:
+    from core.mcp_server import serve_mcp_stdio
+
+    asyncio.run(serve_mcp_stdio(db_path=args.db or ""))
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -261,6 +271,8 @@ def main(argv: list[str] | None = None) -> int:
         return _cmd_serve(args)
     if args.command == "eval":
         return asyncio.run(_cmd_eval(args))
+    if args.command == "mcp-serve":
+        return _cmd_mcp_serve(args)
     return 1
 
 

@@ -28,6 +28,7 @@ from core.compactor import ContextCompactor
 from core.checkpoint import RunCheckpointer, make_idempotency_key
 from core.crystallizer import ConfidenceCrystallizer
 from core.llm_client import LLMClient
+from core.notifications import dispatch_event_background
 from core.runtime_control import RUNTIME_CONTROL
 from core.vision import normalize_images
 from infra.tenant import current_tenant_id
@@ -532,6 +533,18 @@ class AgentLoop:
                         text="budget_downgrade",
                         detail=f"{local_prov}:{local_model}",
                     )
+                    dispatch_event_background(
+                        self.db,
+                        "budget_alert",
+                        "Budget hard-stop: downgraded to local model",
+                        f"{local_prov}:{local_model}",
+                        {
+                            "daily_spend_usd": budget_status.daily_spend_usd,
+                            "daily_budget_usd": budget_status.daily_budget_usd,
+                            "action": "downgrade",
+                        },
+                        tenant_id=current_tenant_id(),
+                    )
                 elif budget_status.soft_warning:
                     yield AgentEvent(
                         type="status",
@@ -540,6 +553,18 @@ class AgentLoop:
                             f"${budget_status.daily_spend_usd:.4f} / "
                             f"${budget_status.daily_budget_usd:.2f}"
                         ),
+                    )
+                    dispatch_event_background(
+                        self.db,
+                        "budget_alert",
+                        "Budget soft warning threshold reached",
+                        f"${budget_status.daily_spend_usd:.4f} / ${budget_status.daily_budget_usd:.2f}",
+                        {
+                            "daily_spend_usd": budget_status.daily_spend_usd,
+                            "daily_budget_usd": budget_status.daily_budget_usd,
+                            "action": "warning",
+                        },
+                        tenant_id=current_tenant_id(),
                     )
             except Exception as e:  # noqa: BLE001 — gagal cek budget tak boleh mematikan turn
                 log.warning("budget_check_failed", session=self.cfg.session_id, error=str(e))

@@ -6,6 +6,7 @@ import asyncio
 import time
 from dataclasses import dataclass, field
 
+from core.notifications import dispatch_event_background
 from infra.database import DatabaseManager
 from infra.logging import log
 
@@ -104,6 +105,14 @@ class RuntimeControl:
                     run.pause_event.set()
                     aborted += 1
         log.warning("runtime_kill_switch_changed", active=self._kill_switch, aborted_runs=aborted)
+        if db is not None:
+            dispatch_event_background(
+                db,
+                "kill_switch",
+                f"Global kill-switch {'ACTIVATED' if self._kill_switch else 'CLEARED'}",
+                f"aborted_runs={aborted}",
+                {"active": self._kill_switch, "aborted_runs": aborted},
+            )
         return {"kill_switch": self._kill_switch, "aborted_runs": aborted}
 
     def register_run(

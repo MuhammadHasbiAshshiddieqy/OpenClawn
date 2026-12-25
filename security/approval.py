@@ -9,6 +9,7 @@ from core.audit_chain import (
     ENTRY_APPROVAL_REQUESTED,
     AuditChain,
 )
+from core.notifications import dispatch_event_background
 from infra.database import DatabaseManager
 from infra.config import AppConfig
 from infra.logging import log
@@ -144,6 +145,14 @@ class ApprovalGate:
             },
             ref_table="approval_log",
             ref_id=cursor.lastrowid,
+        )
+        dispatch_event_background(
+            self.db,
+            "approval_pending",
+            f"Approval required: {tool_name}",
+            f"session={session_id}",
+            {"approval_id": approval_id, "tool_name": tool_name, "session_id": session_id},
+            tenant_id=tid,
         )
 
         try:
@@ -352,6 +361,14 @@ class ApprovalGate:
                     node_id,
                     owner_user_id,
                 ),
+            )
+            dispatch_event_background(
+                self.db,
+                "autopilot_proposal",
+                f"Proposal queued: {tool_name}",
+                f"session={session_id}",
+                {"tool_name": tool_name, "session_id": session_id, "task_id": task_id},
+                tenant_id=tid,
             )
         except Exception as e:  # noqa: BLE001 — antrian proposal bukan jalur kritis
             log.error("proposal_queue_failed", session=session_id, tool=tool_name, error=str(e))

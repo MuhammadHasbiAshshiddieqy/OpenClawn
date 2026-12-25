@@ -1647,6 +1647,40 @@ STRINGS: dict[str, dict[str, str]] = {
         "id": 'Gambar "{name}" dilampirkan',
     },
     "index.image_remove": {"en": "Remove image", "id": "Hapus gambar"},
+    "triggers.notif_title": {
+        "en": "Outbound Alert Webhooks",
+        "id": "Webhook Peringatan Keluar",
+    },
+    "triggers.notif_subtitle": {
+        "en": "SSRF-guarded alerts to Slack, Discord, or generic JSON endpoints for approvals, kill-switch, budget, and proposals.",
+        "id": "Peringatan berpelindung SSRF ke Slack, Discord, atau endpoint JSON untuk approval, kill-switch, budget, dan proposal.",
+    },
+    "triggers.notif_name_label": {"en": "Name", "id": "Nama"},
+    "triggers.notif_channel_label": {"en": "Channel", "id": "Kanal"},
+    "triggers.notif_url_label": {"en": "Target URL", "id": "URL Tujuan"},
+    "triggers.notif_secret_label": {
+        "en": "Vault Signing Key (optional)",
+        "id": "Kunci HMAC Vault (opsional)",
+    },
+    "triggers.notif_events_label": {"en": "Events", "id": "Event"},
+    "triggers.notif_create_btn": {"en": "Add Alert Webhook", "id": "Tambah Webhook Alert"},
+    "triggers.notif_empty": {
+        "en": "No outbound alert webhooks configured yet.",
+        "id": "Belum ada webhook peringatan keluar yang dikonfigurasi.",
+    },
+    "triggers.notif_last_col": {"en": "Last Delivery", "id": "Pengiriman Terakhir"},
+    "triggers.notif_test_btn": {"en": "Dry-Run", "id": "Uji Dry-Run"},
+    "triggers.notif_delete_confirm": {
+        "en": "Delete this outbound notification webhook?",
+        "id": "Hapus webhook notifikasi keluar ini?",
+    },
+    "triggers.notif_ssrf_ok": {"en": "SSRF check OK", "id": "Cek SSRF aman"},
+    "triggers.notif_ssrf_fail": {"en": "SSRF blocked", "id": "Diblokir SSRF"},
+    "triggers.notif_sig_none": {"en": "Unsigned (no Vault key)", "id": "Tanpa tanda tangan"},
+    "triggers.notif_test_result_title": {
+        "en": "Alert Webhook Dry-Run",
+        "id": "Hasil Dry-Run Webhook Alert",
+    },
 }
 
 

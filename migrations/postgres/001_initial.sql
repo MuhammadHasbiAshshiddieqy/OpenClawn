@@ -606,3 +606,22 @@ CREATE TABLE IF NOT EXISTS prompt_templates (
 );
 CREATE INDEX IF NOT EXISTS idx_prompt_templates_tenant
     ON prompt_templates(tenant_id, updated_at DESC);
+
+-- ===================== OUTBOUND NOTIFICATION WEBHOOKS (v1.1) =====================
+CREATE TABLE IF NOT EXISTS notification_webhooks (
+    id BIGSERIAL PRIMARY KEY,
+    tenant_id TEXT NOT NULL DEFAULT 'default',
+    name TEXT NOT NULL,
+    channel_type TEXT NOT NULL DEFAULT 'generic',
+    url TEXT NOT NULL,
+    events_json TEXT NOT NULL DEFAULT '["approval_pending","kill_switch","budget_alert","autopilot_proposal"]',
+    secret_vault_key TEXT NOT NULL DEFAULT '',
+    enabled INTEGER NOT NULL DEFAULT 1,
+    last_status TEXT,
+    last_error TEXT,
+    last_sent_at TIMESTAMPTZ,
+    created_at TIMESTAMPTZ DEFAULT NOW(),
+    updated_at TIMESTAMPTZ DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_notification_webhooks_tenant
+    ON notification_webhooks(tenant_id, id DESC);

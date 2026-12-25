@@ -46,6 +46,7 @@ _TABLES_WITH_ID_PK: frozenset[str] = frozenset(
         "webhook_events",
         "memory_embeddings",
         "prompt_templates",
+        "notification_webhooks",
     }
 )
 

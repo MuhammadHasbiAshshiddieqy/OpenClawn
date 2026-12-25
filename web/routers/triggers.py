@@ -10,6 +10,12 @@ from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
 from core.agent_loop import AgentConfig
+from core.notifications import (
+    VALID_CHANNEL_TYPES,
+    VALID_EVENT_TYPES,
+    NotificationWebhookStore,
+    send_notification,
+)
 from core.webhook_triggers import (
     VALID_SOURCES,
     WebhookTriggerStore,
@@ -30,12 +36,16 @@ async def triggers_page(request: Request):
     store = WebhookTriggerStore(m.db)
     triggers = await store.list_all()
     events = await store.recent_events(limit=30)
+    notifications = await NotificationWebhookStore(m.db).list_all()
     return m.templates.TemplateResponse(
         request,
         "triggers.html",
         {
             "triggers": triggers,
             "events": events,
+            "notifications": notifications,
+            "channel_types": VALID_CHANNEL_TYPES,
+            "notification_events": VALID_EVENT_TYPES,
             "roles": m.available_roles(),
             "sources": VALID_SOURCES,
             "base_url": str(request.base_url).rstrip("/"),
@@ -315,3 +325,90 @@ async def receive_webhook(request: Request, slug: str):
         }
     finally:
         CURRENT_TENANT_ID.reset(tok)
+
+
+@router.get("/notifications/list")
+async def notifications_list(request: Request):
+    m = get_main()
+    m._require_role(request, "viewer")
+    items = await NotificationWebhookStore(m.db).list_all()
+    return {"notifications": items}
+
+
+@router.post("/notifications/create")
+async def notifications_create(request: Request):
+    m = get_main()
+    m._require_role(request, "admin")
+    form = await request.form()
+    want_json = "application/json" in (request.headers.get("accept") or "")
+    raw_events = [str(v) for v in form.getlist("events") if str(v).strip()]
+    events = raw_events if raw_events else list(VALID_EVENT_TYPES)
+    res = await NotificationWebhookStore(m.db).create(
+        name=str(form.get("name") or ""),
+        channel_type=str(form.get("channel_type") or "generic"),
+        url=str(form.get("url") or ""),
+        events=events,
+        secret_vault_key=str(form.get("secret_vault_key") or ""),
+    )
+    if want_json:
+        return JSONResponse(res, status_code=200 if res.get("ok") else 400)
+    if not res.get("ok"):
+        return RedirectResponse(
+            url=f"/triggers?err={quote(str(res.get('error')))}", status_code=303
+        )
+    return RedirectResponse(url="/triggers?msg=created", status_code=303)
+
+
+@router.post("/notifications/{hook_id}/toggle")
+async def notifications_toggle(request: Request, hook_id: int):
+    m = get_main()
+    m._require_role(request, "admin")
+    form = await request.form()
+    enabled = (form.get("enabled") or "") == "1"
+    await NotificationWebhookStore(m.db).set_enabled(hook_id, enabled)
+    if "application/json" in (request.headers.get("accept") or ""):
+        return JSONResponse({"ok": True, "id": hook_id, "enabled": enabled})
+    return RedirectResponse(url="/triggers?msg=updated", status_code=303)
+
+
+@router.post("/notifications/{hook_id}/delete")
+async def notifications_delete(request: Request, hook_id: int):
+    m = get_main()
+    m._require_role(request, "admin")
+    deleted = await NotificationWebhookStore(m.db).delete(hook_id)
+    if "application/json" in (request.headers.get("accept") or ""):
+        return JSONResponse({"ok": deleted, "id": hook_id}, status_code=200 if deleted else 404)
+    return RedirectResponse(url="/triggers?msg=deleted", status_code=303)
+
+
+@router.post("/notifications/{hook_id}/test")
+async def notifications_test(request: Request, hook_id: int):
+    """Dry-run (default) or live verification test for one outbound notification webhook."""
+    m = get_main()
+    m._require_role(request, "admin")
+    hook = await NotificationWebhookStore(m.db).get_by_id(hook_id)
+    if not hook:
+        return JSONResponse(
+            {"ok": False, "error": "notification webhook not found"}, status_code=404
+        )
+    live = False
+    ctype = (request.headers.get("content-type") or "").lower()
+    if "application/json" in ctype:
+        raw = await request.body()
+        if raw.strip():
+            try:
+                body = json.loads(raw.decode("utf-8"))
+                if isinstance(body, dict):
+                    live = bool(body.get("live", False))
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                pass
+    res = await send_notification(
+        m.db,
+        hook,
+        "approval_pending",
+        "Test alert from OpenCLAWN",
+        "Outbound webhook verification test",
+        {"test": True, "channel": hook.get("channel_type")},
+        dry_run=not live,
+    )
+    return JSONResponse(res, status_code=200 if res.get("ok") else 400)

@@ -58,6 +58,7 @@ GET_200_ROUTES = (
     "/evals",
     "/evals/runs",
     "/triggers",
+    "/notifications/list",
     "/control/status",
     "/tasks/checkpoints",
     "/compliance/agbom",

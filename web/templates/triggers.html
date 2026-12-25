@@ -163,61 +163,204 @@
         </div>
         {% endif %}
     </section>
+
+    <section class="page-section">
+        <h2>{{ t('triggers.notif_title') }}</h2>
+        <p class="muted" style="margin-bottom:12px;">{{ t('triggers.notif_subtitle') }}</p>
+        {% if is_admin %}
+        <div class="card" style="margin-bottom:14px;">
+            <form method="post" action="/notifications/create" class="field-stack">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <div class="sim-grid">
+                    <div class="field">
+                        <label for="nt-name">{{ t('triggers.notif_name_label') }}</label>
+                        <input type="text" id="nt-name" name="name" placeholder="Ops Slack Alerts" required>
+                    </div>
+                    <div class="field">
+                        <label for="nt-channel">{{ t('triggers.notif_channel_label') }}</label>
+                        <select id="nt-channel" name="channel_type">
+                            {% for ch in channel_types %}<option value="{{ ch }}">{{ ch|upper }}</option>{% endfor %}
+                        </select>
+                    </div>
+                    <div class="field">
+                        <label for="nt-url">{{ t('triggers.notif_url_label') }}</label>
+                        <input type="url" id="nt-url" name="url" placeholder="https://hooks.slack.com/services/..." required>
+                    </div>
+                    <div class="field">
+                        <label for="nt-secret">{{ t('triggers.notif_secret_label') }}</label>
+                        <input type="text" id="nt-secret" name="secret_vault_key" placeholder="ALERT_HMAC_SECRET">
+                    </div>
+                </div>
+                <div class="field">
+                    <label>{{ t('triggers.notif_events_label') }}</label>
+                    <div style="display:flex;gap:14px;flex-wrap:wrap;padding-top:4px;">
+                        {% for ev_name in notification_events %}
+                        <label style="display:inline-flex;align-items:center;gap:6px;font-weight:400;">
+                            <input type="checkbox" name="events" value="{{ ev_name }}" checked>
+                            <code>{{ ev_name }}</code>
+                        </label>
+                        {% endfor %}
+                    </div>
+                </div>
+                <div class="form-actions">
+                    <button type="submit" class="btn-primary">{{ t('triggers.notif_create_btn') }}</button>
+                </div>
+            </form>
+        </div>
+        {% endif %}
+        {% if not notifications %}
+        <div class="empty-state muted">{{ t('triggers.notif_empty') }}</div>
+        {% else %}
+        <div class="table-wrap">
+            <table>
+                <thead>
+                    <tr>
+                        <th>{{ t('triggers.notif_name_label') }}</th>
+                        <th>{{ t('triggers.notif_url_label') }}</th>
+                        <th>{{ t('triggers.notif_events_label') }}</th>
+                        <th>{{ t('triggers.status_col') }}</th>
+                        <th>{{ t('triggers.notif_last_col') }}</th>
+                        {% if is_admin %}<th></th>{% endif %}
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for nh in notifications %}
+                    <tr>
+                        <td><strong>{{ nh.name }}</strong><div class="muted" style="font-size:.76rem;">{{ nh.channel_type|upper }}{% if nh.secret_vault_key %} · <code>{{ nh.secret_vault_key }}</code>{% endif %}</div></td>
+                        <td><code style="word-break:break-all;">{{ nh.url }}</code></td>
+                        <td>{% for ev_name in nh.events %}<span class="tag">{{ ev_name }}</span> {% endfor %}</td>
+                        <td><span class="tag {{ 'status-active' if nh.enabled else 'status-draft' }}">{{ 'ON' if nh.enabled else 'OFF' }}</span></td>
+                        <td class="muted num-cell">{{ nh.last_status or '—' }}{% if nh.last_sent_at %}<div style="font-size:.72rem;">{{ nh.last_sent_at }}</div>{% endif %}{% if nh.last_error %}<div style="font-size:.72rem;color:var(--danger);">{{ nh.last_error }}</div>{% endif %}</td>
+                        {% if is_admin %}
+                        <td class="action-cell">
+                            <div class="action-group-inline">
+                                <button type="button" class="btn-ghost btn-sm notif-test-btn" data-hook-id="{{ nh.id }}" data-hook-name="{{ nh.name }}">{{ t('triggers.notif_test_btn') }}</button>
+                                <form method="post" action="/notifications/{{ nh.id }}/toggle" class="inline-form">
+                                    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                                    <input type="hidden" name="enabled" value="{{ '0' if nh.enabled else '1' }}">
+                                    <button type="submit" class="btn-ghost btn-sm">{{ t('common.disable') if nh.enabled else t('common.enable') }}</button>
+                                </form>
+                                <form method="post" action="/notifications/{{ nh.id }}/delete" class="inline-form" data-confirm="{{ t('triggers.notif_delete_confirm') }}">
+                                    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                                    <button type="submit" class="btn-ghost btn-sm danger">{{ t('common.delete') }}</button>
+                                </form>
+                            </div>
+                        </td>
+                        {% endif %}
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% endif %}
+        {% if is_admin and notifications %}
+        <div class="card field-stack" id="notif-test-result" hidden style="margin-top:12px;"
+             data-csrf="{{ csrf_token }}"
+             data-running="{{ t('triggers.test_running') }}"
+             data-ssrf-ok="{{ t('triggers.notif_ssrf_ok') }}"
+             data-ssrf-fail="{{ t('triggers.notif_ssrf_fail') }}"
+             data-sig-ok="{{ t('triggers.test_sig_ok') }}"
+             data-sig-none="{{ t('triggers.notif_sig_none') }}">
+            <div class="section-head-row" style="margin-bottom:0;">
+                <strong>{{ t('triggers.notif_test_result_title') }}: <code id="notif-test-name"></code></strong>
+                <div id="notif-test-badges" style="display:flex;gap:6px;flex-wrap:wrap;"></div>
+            </div>
+            <pre id="notif-test-payload" class="code-preview" style="white-space:pre-wrap;"></pre>
+        </div>
+        {% endif %}
+    </section>
 </div>
-{% if is_admin and triggers %}
+{% if is_admin and (triggers or notifications) %}
 <script>
 (function () {
     const card = document.getElementById('trigger-test-result');
-    if (!card) return;
-    const slugEl = document.getElementById('trigger-test-slug');
-    const badgesEl = document.getElementById('trigger-test-badges');
-    const promptEl = document.getElementById('trigger-test-prompt');
+    const nCard = document.getElementById('notif-test-result');
     function csrfToken() {
-        if (card.dataset.csrf) return card.dataset.csrf;
+        if (card && card.dataset.csrf) return card.dataset.csrf;
+        if (nCard && nCard.dataset.csrf) return nCard.dataset.csrf;
         const m = document.cookie.match(/(?:^|;\s*)openclawn_csrf=([^;]+)/);
         return m ? decodeURIComponent(m[1]) : '';
     }
-    function addBadge(label, ok) {
+    function addBadgeTo(el, label, ok) {
         const span = document.createElement('span');
         span.className = 'tag ' + (ok ? 'status-active' : 'status-error');
         span.textContent = label;
-        badgesEl.appendChild(span);
+        el.appendChild(span);
     }
-    document.querySelectorAll('.trigger-test-btn').forEach(btn => {
-        btn.addEventListener('click', async () => {
-            const id = btn.dataset.triggerId;
-            slugEl.textContent = btn.dataset.triggerSlug || id;
-            badgesEl.innerHTML = '';
-            promptEl.textContent = card.dataset.running || 'Testing…';
-            card.hidden = false;
-            try {
-                const res = await fetch('/triggers/' + encodeURIComponent(id) + '/test', {
-                    method: 'POST',
-                    headers: {
-                        'Content-Type': 'application/json',
-                        'Accept': 'application/json',
-                        'X-CSRF-Token': csrfToken()
-                    },
-                    body: JSON.stringify({})
-                });
-                const data = await res.json();
+    if (card) {
+        const slugEl = document.getElementById('trigger-test-slug');
+        const badgesEl = document.getElementById('trigger-test-badges');
+        const promptEl = document.getElementById('trigger-test-prompt');
+        document.querySelectorAll('.trigger-test-btn').forEach(btn => {
+            btn.addEventListener('click', async () => {
+                const id = btn.dataset.triggerId;
+                slugEl.textContent = btn.dataset.triggerSlug || id;
                 badgesEl.innerHTML = '';
-                if (!res.ok && data.error) {
-                    addBadge(data.error, false);
+                promptEl.textContent = card.dataset.running || 'Testing…';
+                card.hidden = false;
+                try {
+                    const res = await fetch('/triggers/' + encodeURIComponent(id) + '/test', {
+                        method: 'POST',
+                        headers: {
+                            'Content-Type': 'application/json',
+                            'Accept': 'application/json',
+                            'X-CSRF-Token': csrfToken()
+                        },
+                        body: JSON.stringify({})
+                    });
+                    const data = await res.json();
+                    badgesEl.innerHTML = '';
+                    if (!res.ok && data.error) {
+                        addBadgeTo(badgesEl, data.error, false);
+                        promptEl.textContent = '';
+                        return;
+                    }
+                    addBadgeTo(badgesEl, data.secret_configured ? card.dataset.secretOk : card.dataset.secretMissing, !!data.secret_configured);
+                    addBadgeTo(badgesEl, data.signature_verified ? card.dataset.sigOk : (card.dataset.sigFail + ' (' + (data.signature_reason || '') + ')'), !!data.signature_verified);
+                    addBadgeTo(badgesEl, data.shield_ok ? card.dataset.shieldOk : (card.dataset.shieldBlocked + ' (' + (data.shield_error || '') + ')'), !!data.shield_ok);
+                    promptEl.textContent = data.rendered_prompt || '';
+                } catch (err) {
+                    badgesEl.innerHTML = '';
+                    addBadgeTo(badgesEl, String(err), false);
                     promptEl.textContent = '';
-                    return;
                 }
-                addBadge(data.secret_configured ? card.dataset.secretOk : card.dataset.secretMissing, !!data.secret_configured);
-                addBadge(data.signature_verified ? card.dataset.sigOk : (card.dataset.sigFail + ' (' + (data.signature_reason || '') + ')'), !!data.signature_verified);
-                addBadge(data.shield_ok ? card.dataset.shieldOk : (card.dataset.shieldBlocked + ' (' + (data.shield_error || '') + ')'), !!data.shield_ok);
-                promptEl.textContent = data.rendered_prompt || '';
-            } catch (err) {
-                badgesEl.innerHTML = '';
-                addBadge(String(err), false);
-                promptEl.textContent = '';
-            }
+            });
         });
-    });
+    }
+    if (nCard) {
+        const nameEl = document.getElementById('notif-test-name');
+        const badgesEl = document.getElementById('notif-test-badges');
+        const payloadEl = document.getElementById('notif-test-payload');
+        document.querySelectorAll('.notif-test-btn').forEach(btn => {
+            btn.addEventListener('click', async () => {
+                const id = btn.dataset.hookId;
+                nameEl.textContent = btn.dataset.hookName || id;
+                badgesEl.innerHTML = '';
+                payloadEl.textContent = nCard.dataset.running || 'Testing…';
+                nCard.hidden = false;
+                try {
+                    const res = await fetch('/notifications/' + encodeURIComponent(id) + '/test', {
+                        method: 'POST',
+                        headers: {
+                            'Content-Type': 'application/json',
+                            'Accept': 'application/json',
+                            'X-CSRF-Token': csrfToken()
+                        },
+                        body: JSON.stringify({ live: false })
+                    });
+                    const data = await res.json();
+                    badgesEl.innerHTML = '';
+                    addBadgeTo(badgesEl, data.ssrf_ok ? nCard.dataset.ssrfOk : (nCard.dataset.ssrfFail + (data.error ? ': ' + data.error : '')), !!data.ssrf_ok);
+                    addBadgeTo(badgesEl, data.signature_header_present ? nCard.dataset.sigOk : nCard.dataset.sigNone, true);
+                    payloadEl.textContent = data.payload ? JSON.stringify(data.payload, null, 2) : (data.error || '');
+                } catch (err) {
+                    badgesEl.innerHTML = '';
+                    addBadgeTo(badgesEl, String(err), false);
+                    payloadEl.textContent = '';
+                }
+            });
+        });
+    }
 })();
 </script>
 {% endif %}
