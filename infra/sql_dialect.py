@@ -244,7 +244,12 @@ def translate_sql_to_postgres(sql: str) -> str:
         out_parts.append("".join(rebuilt))
 
     translated = "".join(out_parts)
-    if has_insert_or_ignore and "ON CONFLICT" not in translated.upper():
+    has_on_conflict = any(
+        re.search(r"\bON\s+CONFLICT\b", chunk, re.IGNORECASE)
+        for is_lit, chunk in _split_sql_literals(translated)
+        if not is_lit
+    )
+    if has_insert_or_ignore and not has_on_conflict:
         stripped = translated.rstrip()
         trailing_semi = ";" if stripped.endswith(";") else ""
         if trailing_semi:

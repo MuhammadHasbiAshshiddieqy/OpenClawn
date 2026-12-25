@@ -1122,7 +1122,10 @@ class LLMClient:
                 "openai_compat membutuhkan base_url terdaftar di ModelRegistry"
             )
         try:
+            from infra.model_registry import validate_base_url_dns
+
             base_url = _normalize_base_url(base_url)
+            await asyncio.to_thread(validate_base_url_dns, base_url)
         except ValueError as exc:
             raise ProviderUnavailable(f"base_url tidak valid: {exc}") from exc
 

@@ -178,8 +178,8 @@ class CalibrationStore:
         self.db = db
 
     async def get_offset(self) -> int:
-        """Offset threshold aktif. Default 0 (router asli) bila belum pernah diset."""
-        val = await SettingsStore(self.db).get(ROUTER_OFFSET_KEY)
+        """Offset threshold aktif (host-global). Default 0 bila belum pernah diset."""
+        val = await SettingsStore(self.db, tenant_id="default").get(ROUTER_OFFSET_KEY)
         if val is None:
             return 0
         try:
@@ -188,7 +188,7 @@ class CalibrationStore:
             return 0  # fail-safe: nilai korup → anggap netral, jangan crash router
 
     async def _set_offset(self, value: int) -> None:
-        await SettingsStore(self.db).set(ROUTER_OFFSET_KEY, str(value))
+        await SettingsStore(self.db, tenant_id="default").set(ROUTER_OFFSET_KEY, str(value))
 
     async def apply(self, delta: int, reason: str, source: str = "calibration") -> dict:
         """Geser offset sebesar `delta`, catat ke audit log. Return state baru.
@@ -251,6 +251,10 @@ class CalibrationStore:
         """
         if not getattr(config, "calibration_auto_apply", False):
             return {"applied": False, "reason": "disabled"}
+        from infra.tenant import current_tenant_id
+
+        if current_tenant_id() != "default":
+            return {"applied": False, "reason": "non_default_tenant"}
 
         # Throttle: jangan auto-apply lebih sering dari interval.
         last = await self.db.fetchone(

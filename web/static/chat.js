@@ -631,7 +631,7 @@ async function runConversation(message, pattern) {
         await readSSE(resp, (evType, data) => {
             let d = {}; try { d = JSON.parse(data); } catch (_) {}
             if (evType === 'turn') {
-                flushMarkdownRender(currentBody);
+                if (!guardrailBlocked) flushMarkdownRender(currentBody);
                 finalizeBody(currentBody);
                 currentBody = newAssistantBubble(d.role);
                 currentWrap = currentBody.parentElement;
@@ -685,6 +685,10 @@ async function runConversation(message, pattern) {
         hideStatus();
     } catch (err) {
         if (err.name === 'AbortError') {
+            if (currentBody) {
+                const pendingId = _rafPending.get(currentBody);
+                if (pendingId !== undefined) { cancelAnimationFrame(pendingId); _rafPending.delete(currentBody); }
+            }
             if (form.session_id.value === mySessionId) {
                 appendAction('<span class="status-tag stop">' + T.statusHalt + '</span> ' + T.convoStopped, 'error', null);
             }
@@ -693,7 +697,7 @@ async function runConversation(message, pattern) {
         }
         hideStatus();
     } finally {
-        finalizeBody(currentBody);
+        if (form.session_id.value === mySessionId) finalizeBody(currentBody);
         endAnswerMode();
         activeConvo = null;
         if (stopBtn) stopBtn.hidden = true;

@@ -172,7 +172,7 @@ class SpawnSubagentTool(Tool):
                 access_role=access_role,
                 subagent_depth=parent_depth + 1,
                 allowed_tools_override=allowed_override,
-                tenant_id=current_tenant_id(),
+                tenant_id=current_tenant_id(input_data.get("_tenant_id")),
             )
             started = time.monotonic()
             content_parts: list[str] = []

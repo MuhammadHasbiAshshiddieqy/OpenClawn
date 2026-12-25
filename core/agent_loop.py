@@ -811,11 +811,14 @@ class AgentLoop:
                     self.policy_engine.evaluate(pt.tool_name, pt.tool_input) for pt in pending_tools
                 ]
                 batch_actions = [d.action for d in batch_decisions]
+                tid = current_tenant_id(self.cfg.tenant_id)
+                from tools import resolve_tool
+
                 batch_req_appr = [
                     bool(
                         (
-                            TOOL_REGISTRY.get(pt.tool_name)
-                            and TOOL_REGISTRY[pt.tool_name].requires_approval
+                            (resolved := resolve_tool(pt.tool_name, tid)) is not None
+                            and resolved.requires_approval
                         )
                         or dec.action == "require_approval"
                         or self._taint_requires_approval(pt.tool_name)
@@ -938,7 +941,11 @@ class AgentLoop:
                 # konsisten dengan apa yang benar-benar terjadi saat eksekusi — tanpa ini,
                 # tool yang defaultnya requires_approval=False (mis. shell_run) tapi
                 # dipaksa approval oleh policy akan salah tampil sebagai chip "tool" biasa.
-                tool_obj = TOOL_REGISTRY.get(pending_tool.tool_name)
+                from tools import resolve_tool
+
+                tool_obj = resolve_tool(
+                    pending_tool.tool_name, current_tenant_id(self.cfg.tenant_id)
+                )
                 policy_decision = self.policy_engine.evaluate(
                     pending_tool.tool_name, pending_tool.tool_input
                 )

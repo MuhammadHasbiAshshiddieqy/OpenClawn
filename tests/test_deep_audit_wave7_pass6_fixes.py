@@ -239,12 +239,14 @@ async def test_subagent_and_task_graph_intersect_caller_allowed_tools_override(t
                 "read_only": False,
                 "_session_id": "s1",
                 "_role": "dev",
+                "_tenant_id": "tenant-sub",
                 "_allowed_tools_override": ["file_read", "spawn_subagent"],
             },
             vault=None,
             db=db,
         )
     assert len(captured_sub) == 1
+    assert captured_sub[0].tenant_id == "tenant-sub"
     assert captured_sub[0].allowed_tools_override == frozenset({"file_read", "spawn_subagent"})
 
     captured_exec: dict = {}
@@ -356,15 +358,31 @@ async def test_host_admin_guards_deleted_user_otel_studio_roles_and_openai_reser
 
 @pytest.mark.asyncio
 async def test_notifications_ssrf_l4_dialect_policy_approval_and_stores(tmp_path: Path):
-    # ModelRegistry SSRF blocks IPv4-mapped metadata, NAT64 local-use, trailing dot
+    # ModelRegistry SSRF blocks IPv4-mapped, alt IPv4 encodings, IPv4-compat/translated, NAT64, trailing dot
     for bad_url in (
         "http://[::ffff:169.254.169.254]/v1",
+        "http://[::169.254.169.254]/v1",
+        "http://[::ffff:0:169.254.169.254]/v1",
         "http://[64:ff9b:1::1]/v1",
         "http://metadata.google.internal./v1",
         "http://100.100.100.200/v1",
+        "http://2852039166/v1",
+        "http://0251.0376.0251.0376/v1",
+        "http://0xa9fea9fe/v1",
+        "http://169.254.43518/v1",
     ):
         with pytest.raises(ValueError):
             _normalize_base_url(bad_url)
+
+    # DNS check blocks hostnames resolving to metadata/link-local
+    from infra.model_registry import validate_base_url_dns
+
+    with patch(
+        "infra.model_registry.socket.getaddrinfo",
+        return_value=[(2, 1, 6, "", ("169.254.169.254", 80))],
+    ):
+        with pytest.raises(ValueError):
+            validate_base_url_dns("https://rebind.example.com/v1")
 
     # l4_owner_filter tenant-scopes default and named users
     sql_def, params_def = l4_owner_filter("default", tenant_id="default")
@@ -374,9 +392,13 @@ async def test_notifications_ssrf_l4_dialect_policy_approval_and_stores(tmp_path
     sql_u, params_u = l4_owner_filter("u1", tenant_id="tenant-b")
     assert "owner_user_id = ?" in sql_u and params_u == ("u1", "tenant-b", "tenant-b")
 
-    # sql_dialect ignores INSERT OR IGNORE inside string literal
+    # sql_dialect ignores INSERT OR IGNORE and ON CONFLICT inside string literals
     pg_lit = translate_sql_to_postgres("SELECT 'INSERT OR IGNORE INTO foo' AS msg")
     assert "ON CONFLICT DO NOTHING" not in pg_lit
+    pg_ins = translate_sql_to_postgres(
+        "INSERT OR IGNORE INTO t (msg) VALUES ('do not fail on conflict')"
+    )
+    assert pg_ins.rstrip().endswith("ON CONFLICT DO NOTHING")
 
     # PolicyEngine path prefix requires segment boundary
     pe = PolicyEngine(
@@ -420,18 +442,21 @@ async def test_notifications_ssrf_l4_dialect_policy_approval_and_stores(tmp_path
         )
         assert row is not None and row["last_status"] == "HTTP 200"
 
-        # CalibrationStore._set_offset, CostBudgetGuard, GuardrailConfigStore explicit tenant
+        # CalibrationStore is explicitly host-global; maybe_auto_apply skips non-default tenants
         from security.guardrails import BUILTIN_RAILS
 
         first_rail = next(iter(BUILTIN_RAILS))
         tok_a = CURRENT_TENANT_ID.set("tenant-a")
         try:
             await CalibrationStore(db)._set_offset(2)
+            assert (
+                await CalibrationStore(db).maybe_auto_apply(AppConfig(calibration_auto_apply=True))
+            )["reason"] == "non_default_tenant"
             await SettingsStore(db).set_budget_config(3.5, 0.8, True)
             await GuardrailConfigStore(db).set_enabled({first_rail: False})
         finally:
             CURRENT_TENANT_ID.reset(tok_a)
-        assert await CalibrationStore(db).get_offset() == 0
+        assert await CalibrationStore(db).get_offset() == 2
         budget_a = await CostBudgetGuard(db, AppConfig()).check_today(tenant_id="tenant-a")
         assert budget_a.daily_budget_usd == 3.5
         assert (await GuardrailConfigStore(db, tenant_id="tenant-a").get_enabled())[
@@ -492,5 +517,11 @@ def test_pass6_frontend_fixes_present():
 
     chat_js = Path("web/static/chat.js").read_text(encoding="utf-8")
     assert "let guardrailBlocked = false;" in chat_js
-    assert "if (!guardrailBlocked) flushMarkdownRender" in chat_js
+    assert chat_js.count("if (!guardrailBlocked) flushMarkdownRender") == 3
     assert "form.session_id.value === mySessionId" in chat_js
+    assert "if (form.session_id.value === mySessionId) finalizeBody(currentBody);" in chat_js
+    assert "_rafPending.get(currentBody)" in chat_js
+
+    agent_loop_src = Path("core/agent_loop.py").read_text(encoding="utf-8")
+    assert "TOOL_REGISTRY.get(pending_tool.tool_name)" not in agent_loop_src
+    assert "TOOL_REGISTRY.get(pt.tool_name)" not in agent_loop_src

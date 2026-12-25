@@ -10,6 +10,7 @@ from __future__ import annotations
 import ipaddress
 import json
 import re
+import socket
 from urllib.parse import urlparse
 
 import httpx
@@ -35,6 +36,46 @@ _BLOCKED_METADATA_HOSTS = frozenset(
 )
 _NAT64_WELL_KNOWN = ipaddress.ip_network("64:ff9b::/96")
 _NAT64_LOCAL_USE = ipaddress.ip_network("64:ff9b:1::/48")
+_IPV4_COMPAT_V6 = ipaddress.ip_network("::/96")
+_IPV4_TRANSLATED_V6 = ipaddress.ip_network("::ffff:0:0:0/96")
+
+
+def _check_ip_allowed(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> None:
+    candidates: list[ipaddress.IPv4Address | ipaddress.IPv6Address] = [ip]
+    if isinstance(ip, ipaddress.IPv6Address):
+        if ip in _NAT64_WELL_KNOWN or ip in _NAT64_LOCAL_USE:
+            raise ValueError("base_url tidak boleh menunjuk ke alamat link-local/metadata/NAT64")
+        if ip.ipv4_mapped is not None:
+            candidates.append(ip.ipv4_mapped)
+        if ip.sixtofour is not None:
+            candidates.append(ip.sixtofour)
+        if ip.teredo is not None:
+            candidates.extend(ip.teredo)
+        if ip in _IPV4_COMPAT_V6 and ip != ipaddress.IPv6Address("::1"):
+            candidates.append(ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF))
+        if ip in _IPV4_TRANSLATED_V6:
+            candidates.append(ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF))
+    for cand in candidates:
+        if (
+            str(cand) in _BLOCKED_METADATA_HOSTS
+            or cand.is_link_local
+            or cand.is_multicast
+            or cand.is_unspecified
+        ):
+            raise ValueError("base_url tidak boleh menunjuk ke alamat link-local/metadata/NAT64")
+
+
+def _parse_ip_literal(host: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    clean = host.split("%", 1)[0]
+    try:
+        return ipaddress.ip_address(clean)
+    except ValueError:
+        pass
+    try:
+        packed = socket.inet_aton(clean)
+        return ipaddress.IPv4Address(packed)
+    except OSError:
+        return None
 
 
 def _normalize_base_url(raw: str) -> str:
@@ -51,29 +92,36 @@ def _normalize_base_url(raw: str) -> str:
     host = parsed.hostname.rstrip(".").lower()
     if host in _BLOCKED_METADATA_HOSTS:
         raise ValueError("base_url tidak boleh menunjuk ke endpoint metadata cloud")
-    try:
-        ip = ipaddress.ip_address(host)
-    except ValueError:
-        return url
-    candidates = [ip]
-    if isinstance(ip, ipaddress.IPv6Address):
-        if ip in _NAT64_WELL_KNOWN or ip in _NAT64_LOCAL_USE:
-            raise ValueError("base_url tidak boleh menunjuk ke alamat link-local/metadata/NAT64")
-        if ip.ipv4_mapped is not None:
-            candidates.append(ip.ipv4_mapped)
-        if ip.sixtofour is not None:
-            candidates.append(ip.sixtofour)
-        if ip.teredo is not None:
-            candidates.extend(ip.teredo)
-    for cand in candidates:
-        if (
-            str(cand) in _BLOCKED_METADATA_HOSTS
-            or cand.is_link_local
-            or cand.is_multicast
-            or cand.is_unspecified
-        ):
-            raise ValueError("base_url tidak boleh menunjuk ke alamat link-local/metadata/NAT64")
+    ip = _parse_ip_literal(host)
+    if ip is not None:
+        _check_ip_allowed(ip)
     return url
+
+
+def validate_base_url_dns(url: str) -> None:
+    """Resolve hostname at call time and reject metadata/link-local/NAT64/multicast IPs."""
+    parsed = urlparse((url or "").strip())
+    host = (parsed.hostname or "").rstrip(".").lower()
+    if not host:
+        return
+    if host in _BLOCKED_METADATA_HOSTS:
+        raise ValueError("base_url tidak boleh menunjuk ke endpoint metadata cloud")
+    ip = _parse_ip_literal(host)
+    if ip is not None:
+        _check_ip_allowed(ip)
+        return
+    try:
+        infos = socket.getaddrinfo(host, parsed.port or 443, type=socket.SOCK_STREAM)
+    except OSError:
+        return
+    for info in infos:
+        sockaddr = info[4]
+        if not sockaddr:
+            continue
+        raw_ip = str(sockaddr[0]).split("%", 1)[0]
+        resolved = _parse_ip_literal(raw_ip)
+        if resolved is not None:
+            _check_ip_allowed(resolved)
 
 
 class ModelRegistry:
