@@ -49,7 +49,7 @@
                 </div>
                 <div class="field">
                     <label for="tr-prompt">{{ t('triggers.prompt_label') }}</label>
-                    <textarea id="tr-prompt" name="prompt_template" rows="3" placeholder="Review {{event}} on {{repo}}: {{title}}\n{{summary}}" required></textarea>
+                    <textarea id="tr-prompt" name="prompt_template" rows="3" placeholder="{% raw %}Review {{event}} on {{repo}}: {{title}}\n{{summary}}{% endraw %}" required></textarea>
                 </div>
                 <div class="form-actions">
                     <button type="submit" class="btn-primary">{{ t('triggers.create_btn') }}</button>
@@ -230,7 +230,7 @@
                         <td><code style="word-break:break-all;">{{ nh.url }}</code></td>
                         <td>{% for ev_name in nh.events %}<span class="tag">{{ ev_name }}</span> {% endfor %}</td>
                         <td><span class="tag {{ 'status-active' if nh.enabled else 'status-draft' }}">{{ 'ON' if nh.enabled else 'OFF' }}</span></td>
-                        <td class="muted num-cell">{{ nh.last_status or '—' }}{% if nh.last_sent_at %}<div style="font-size:.72rem;">{{ nh.last_sent_at }}</div>{% endif %}{% if nh.last_error %}<div style="font-size:.72rem;color:var(--danger);">{{ nh.last_error }}</div>{% endif %}</td>
+                        <td class="muted num-cell">{{ nh.last_status or '—' }}{% if nh.last_sent_at %}<div style="font-size:.72rem;">{{ nh.last_sent_at }}</div>{% endif %}{% if nh.last_error %}<div style="font-size:.72rem;color:var(--red);">{{ nh.last_error }}</div>{% endif %}</td>
                         {% if is_admin %}
                         <td class="action-cell">
                             <div class="action-group-inline">

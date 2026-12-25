@@ -41,7 +41,7 @@ from infra.database import create_database_manager
 from infra.i18n import translator
 from infra.logging import log, setup_logging
 from infra.settings import SettingsStore
-from infra.tenant import CURRENT_TENANT_ID
+from infra.tenant import CURRENT_TENANT_ID, current_tenant_id
 from infra.users import UserStore, role_at_least
 from infra.version import APP_VERSION
 from infra.workspace import default_workdir_roots
@@ -271,6 +271,9 @@ async def _ui_ctx(page: str = "", request: Request | None = None) -> dict:
     csrf = request.cookies.get(CSRF_COOKIE, "") if request else ""
     user = getattr(request.state, "user", None) if request else None
     is_admin = (not CONFIG.auth_active) or (user is not None and user.access_role == "admin")
+    can_edit = (not CONFIG.auth_active) or (
+        user is not None and role_at_least(user.access_role, "member")
+    )
     roles = available_roles()
     meta = roles_metadata(roles)
     cmd_roles = [
@@ -284,6 +287,7 @@ async def _ui_ctx(page: str = "", request: Request | None = None) -> dict:
         "csrf_token": csrf,
         "auth_enabled": CONFIG.auth_active,
         "is_admin": is_admin,
+        "can_edit": can_edit,
         "current_user": user,
         "app_version": APP_VERSION,
         "connector_url": CONFIG.connector_url,
@@ -930,6 +934,15 @@ def _require_role(request: Request, minimum: str) -> None:
     user = getattr(request.state, "user", None)
     if user is None or not role_at_least(user.access_role, minimum):
         raise StarletteHTTPException(status_code=403, detail="insufficient_role")
+
+
+def _require_host_admin(request: Request) -> None:
+    _require_role(request, "admin")
+    if (
+        CONFIG.auth_active
+        and current_tenant_id(getattr(request.state, "tenant_id", None)) != "default"
+    ):
+        raise StarletteHTTPException(status_code=403, detail="forbidden")
 
 
 _UNAUTHENTICATED_OWNER = "__unauthenticated__"

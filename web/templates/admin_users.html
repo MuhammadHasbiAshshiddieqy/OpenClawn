@@ -11,6 +11,9 @@
     {% if saved %}
     <div class="banner banner-safe saved-banner">{{ t('admin_users.saved') }}</div>
     {% endif %}
+    {% if error %}
+    <div class="audit-result is-bad" style="margin-bottom:14px;">{{ error }}</div>
+    {% endif %}
 
     {% if not users %}
     <div class="empty-state muted">{{ t('admin_users.empty') }}</div>

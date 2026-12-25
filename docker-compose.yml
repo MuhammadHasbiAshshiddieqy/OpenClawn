@@ -5,13 +5,11 @@ services:
       context: .
       dockerfile: Dockerfile.role
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     volumes:
       - ./data:/app/data
     env_file:
       - .env
-    environment:
-      - OPENCLAWN_ROLE=pm
     restart: unless-stopped
     # Audit 2026-09-25 / Keputusan 2026-09-26 — KETERBATASAN yang harus diketahui
     # operator: Dockerfile.role menyertakan `docker:27-cli` (tanpa daemon), tetapi
@@ -53,7 +51,7 @@ services:
   connector:
     image: ghcr.io/oomol-lab/open-connector:latest
     ports:
-      - "3000:3000"
+      - "127.0.0.1:3000:3000"
     volumes:
       - connector-data:/app/data
     environment:
@@ -78,9 +76,9 @@ services:
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-openclawn}
       POSTGRES_USER: ${POSTGRES_USER:-openclawn}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-openclawn}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - postgres-data:/var/lib/postgresql/data
       - ./migrations/postgres/001_initial.sql:/docker-entrypoint-initdb.d/001_initial.sql:ro

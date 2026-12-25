@@ -107,6 +107,7 @@ async def policy_page(request: Request, saved: bool = False):
             "all_tools": _builtin_tool_names(),
             "manifest_yaml": _render_manifest_yaml(roles_data),
             "saved": saved,
+            "error": m._read_flash_error(request),
             **await m._ui_ctx("policy", request),
         },
     )
@@ -122,6 +123,8 @@ async def policy_simulate(request: Request):
             body = await request.json()
         except Exception:  # noqa: BLE001 — invalid JSON returns 400
             return JSONResponse({"ok": False, "error": "invalid json"}, status_code=400)
+        if not isinstance(body, dict):
+            return JSONResponse({"ok": False, "error": "JSON object required"}, status_code=400)
         role = str(body.get("role") or "").strip()
         tool_name = str(body.get("tool_name") or "").strip()
         raw_input = body.get("tool_input")
@@ -167,7 +170,7 @@ async def policy_simulate(request: Request):
 @router.post("/policy/apply-yaml")
 async def policy_apply_yaml(request: Request):
     m = get_main()
-    m._require_role(request, "admin")
+    m._require_host_admin(request)
     form = await request.form()
     manifest_text = str(form.get("manifest_yaml") or "")
     dry_run = str(form.get("dry_run") or "").strip().lower() in ("1", "true", "on", "yes")
@@ -180,7 +183,7 @@ async def policy_apply_yaml(request: Request):
         return (
             JSONResponse({"ok": False, "error": err}, status_code=400)
             if want_json
-            else RedirectResponse(url="/policy?saved=false", status_code=303)
+            else m._redirect_with_error(request, "/policy", err)
         )
 
     if not isinstance(data, dict) or not isinstance(data.get("team"), dict):
@@ -188,7 +191,7 @@ async def policy_apply_yaml(request: Request):
         return (
             JSONResponse({"ok": False, "error": err}, status_code=400)
             if want_json
-            else RedirectResponse(url="/policy?saved=false", status_code=303)
+            else m._redirect_with_error(request, "/policy", err)
         )
 
     known = set(m.available_roles())
@@ -211,7 +214,7 @@ async def policy_apply_yaml(request: Request):
         return (
             JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
             if want_json
-            else RedirectResponse(url="/policy?saved=false", status_code=303)
+            else m._redirect_with_error(request, "/policy", str(exc))
         )
 
     updated_roles = [r for r, _, _ in pending]
@@ -288,11 +291,13 @@ async def studio_issue_agent_token(request: Request):
             body = await request.json()
         except Exception:  # noqa: BLE001
             return JSONResponse({"ok": False, "error": "invalid json"}, status_code=400)
-        role = str((body or {}).get("role") or "").strip()
-        raw_tools = (body or {}).get("allowed_tools") or []
+        if not isinstance(body, dict):
+            return JSONResponse({"ok": False, "error": "JSON object required"}, status_code=400)
+        role = str(body.get("role") or "").strip()
+        raw_tools = body.get("allowed_tools") or []
         allowed_tools = [str(t).strip() for t in raw_tools if str(t).strip()]
         try:
-            ttl_sec = int((body or {}).get("ttl_sec") or 300)
+            ttl_sec = int(body.get("ttl_sec") or 300)
         except (TypeError, ValueError):
             ttl_sec = 300
     else:
@@ -399,6 +404,7 @@ async def admin_users_page(request: Request, saved: bool = False):
             "users": users,
             "access_roles": ("admin", "member", "viewer"),
             "saved": saved,
+            "error": m._read_flash_error(request),
             **await m._ui_ctx("admin_users", request),
         },
     )
@@ -414,6 +420,9 @@ async def admin_users_set_role(request: Request):
     except (ValueError, TypeError):
         user_id = 0
     access_role = (form.get("access_role") or "").strip()
-    if user_id:
-        await UserStore(m.db, tenant_id=current_tenant_id()).set_access_role(user_id, access_role)
+    if not user_id:
+        return m._redirect_with_error(request, "/admin/users", "Invalid user ID")
+    ok = await UserStore(m.db, tenant_id=current_tenant_id()).set_access_role(user_id, access_role)
+    if not ok:
+        return m._redirect_with_error(request, "/admin/users", "Failed to update user role")
     return RedirectResponse(url="/admin/users?saved=true", status_code=303)

@@ -10,8 +10,8 @@ set -e
 # non-root gagal menulis `data/openclawn.db` pada deployment yang sudah
 # jalan. Entrypoint ini chown SEBELUM drop privilege, tiap start (bukan
 # cuma sekali di build), agar aman terlepas dari ownership host asli.
-mkdir -p /app/data
-chown -R appuser:appuser /app/data
+mkdir -p /app/data /app/roles
+chown -R appuser:appuser /app/data /app/roles
 
 # Keputusan 2026-09-26 (sandbox via Docker-in-Docker, docker-compose.sandbox.yml):
 # workspace & direktori temp sandbox ada di volume bersama dengan daemon DinD —

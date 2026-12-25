@@ -220,9 +220,30 @@ async def metrics_otel_json(request: Request, limit: int = 50):
     denied = _check_metrics_bearer(m, request)
     if denied is not None:
         return denied
+    if m.CONFIG.auth_active and not m.CONFIG.metrics_token:
+        user = getattr(request.state, "user", None)
+        if user is None:
+            valid, _uid = m.verify_session_token(
+                request.cookies.get(m.SESSION_COOKIE),
+                m.CONFIG.session_secret,
+                max_age_sec=(
+                    min(m.CONFIG.idle_timeout_sec, m.SESSION_MAX_AGE_SEC)
+                    if m.CONFIG.idle_timeout_sec
+                    else m.SESSION_MAX_AGE_SEC
+                ),
+            )
+            if not valid:
+                return JSONResponse(
+                    {"ok": False, "error": "unauthorized"},
+                    status_code=401,
+                    headers={"WWW-Authenticate": "Bearer"},
+                )
     clamped = max(1, min(200, limit))
     return await build_otel_genai_snapshot(
-        m.db, service_name=m.CONFIG.otel_service_name, limit=clamped
+        m.db,
+        service_name=m.CONFIG.otel_service_name,
+        limit=clamped,
+        tenant_id=current_tenant_id(getattr(request.state, "tenant_id", None)),
     )
 
 
@@ -272,7 +293,7 @@ async def submit_human_feedback(event_id: int, request: Request):
 @router.get("/audit/verify")
 async def audit_verify(request: Request):
     m = get_main()
-    m._require_role(request, "admin")
+    m._require_host_admin(request)
     chain = AuditChain(m.db)
     result = await chain.verify()
     anchors = await verify_against_anchors(m.db, m.CONFIG.audit_anchor_path)
@@ -282,7 +303,7 @@ async def audit_verify(request: Request):
 @router.post("/audit/anchor")
 async def audit_anchor_now(request: Request):
     m = get_main()
-    m._require_role(request, "admin")
+    m._require_host_admin(request)
     entry = await write_anchor(m.db, m.CONFIG.audit_anchor_path)
     return {"written": entry is not None, "anchor": entry}
 
@@ -313,7 +334,7 @@ async def compliance_report_export(request: Request):
 @router.post("/calibration/apply")
 async def calibration_apply(request: Request):
     m = get_main()
-    m._require_role(request, "admin")
+    m._require_host_admin(request)
     form = await request.form()
     try:
         delta = int(form.get("delta") or 0)
@@ -331,7 +352,7 @@ async def calibration_apply(request: Request):
 @router.post("/calibration/revert")
 async def calibration_revert(request: Request):
     m = get_main()
-    m._require_role(request, "admin")
+    m._require_host_admin(request)
     result = await CalibrationStore(m.db).revert()
     log.info("calibration_reverted", **result)
     return RedirectResponse(url="/metrics", status_code=303)

@@ -787,7 +787,7 @@
     flex: none;
     padding: 0;
 }
-.image-preview-remove:hover { color: var(--text); border-color: var(--danger); }
+.image-preview-remove:hover { color: var(--text); border-color: var(--red); }
 
 .msg-user-images {
     display: flex;

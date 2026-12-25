@@ -57,6 +57,7 @@
 {% endfor %}</pre>
                 {% endif %}
                 <pre class="code-preview">{{ p.tool_input|tojson(indent=2) }}</pre>
+                {% if can_edit %}
                 <div class="audit-actions">
                     <form method="post" action="/approve" class="inline-form">
                         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
@@ -73,6 +74,7 @@
                         <button type="submit" class="btn-reject">{{ t('index.reject') }}</button>
                     </form>
                 </div>
+                {% endif %}
             </div>
             {% endfor %}
         </div>
@@ -100,6 +102,7 @@
 {% endfor %}</pre>
                 {% endif %}
                 <pre class="code-preview">{{ p.tool_input|tojson(indent=2) }}</pre>
+                {% if can_edit %}
                 <div class="audit-actions">
                     <form method="post" action="/approve" class="inline-form">
                         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
@@ -116,6 +119,7 @@
                         <button type="submit" class="btn-reject">{{ t('index.reject') }}</button>
                     </form>
                 </div>
+                {% endif %}
             </div>
             {% endfor %}
         </div>
@@ -143,6 +147,7 @@
 {% endfor %}</pre>
                 {% endif %}
                 <pre class="code-preview">{{ p.tool_input_pretty or p.tool_input }}</pre>
+                {% if can_edit %}
                 <div class="audit-actions">
                     <form method="post" action="/proposals/resolve" class="inline-form">
                         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
@@ -157,6 +162,7 @@
                         <button type="submit" class="btn-reject">{{ t('approvals.dismiss_btn') }}</button>
                     </form>
                 </div>
+                {% endif %}
             </div>
             {% endfor %}
         </div>

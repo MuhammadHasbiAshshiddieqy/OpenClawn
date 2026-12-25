@@ -1,7 +1,9 @@
 FROM python:3.12-slim
 
 # Hanya stdlib + paket aman. Tidak ada akses network saat run (--network none).
-RUN pip install --no-cache-dir numpy pandas
+RUN apt-get update && apt-get install -y --no-install-recommends git && rm -rf /var/lib/apt/lists/* \
+    && git config --system --add safe.directory /work \
+    && pip install --no-cache-dir numpy pandas
 
 # Non-root — keamanan wajib (spec §16)
 USER nobody

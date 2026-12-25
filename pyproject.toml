@@ -66,6 +66,9 @@ dependencies = [
 openclawn = "core.cli:main"
 
 [project.optional-dependencies]
+postgres = [
+    "asyncpg>=0.29",
+]
 dev = [
     "pytest>=8.0",
     "pytest-asyncio>=0.23",

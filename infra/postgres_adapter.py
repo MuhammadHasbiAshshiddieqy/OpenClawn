@@ -5,12 +5,25 @@ Tidak menambah dependency `asyncpg` ke `pyproject.toml` (per CLAUDE.md §8).
 dapat menyuntikkan mock pool secara langsung tanpa server Postgres hidup.
 """
 
+from datetime import UTC, datetime
 import re
 from pathlib import Path
 from typing import Any
 
 from infra.config import AppConfig
 from infra.sql_dialect import translate_sql_to_postgres
+
+
+def _normalize_row(row: Any) -> dict:
+    out: dict = {}
+    for k, v in dict(row).items():
+        if isinstance(v, datetime):
+            dt = v.astimezone(UTC) if v.tzinfo is not None else v.replace(tzinfo=UTC)
+            out[k] = dt.strftime("%Y-%m-%d %H:%M:%S")
+        else:
+            out[k] = v
+    return out
+
 
 _INSERT_TABLE_RE = re.compile(r"^\s*INSERT\s+INTO\s+\"?(\w+)\"?", re.IGNORECASE)
 _TABLES_WITH_ID_PK: frozenset[str] = frozenset(
@@ -117,13 +130,13 @@ class PostgresDatabaseManager:
         pool = await self.conn()
         pg_sql = translate_sql_to_postgres(sql)
         rows = await pool.fetch(pg_sql, *params)
-        return [dict(r) for r in rows]
+        return [_normalize_row(r) for r in rows]
 
     async def fetchone(self, sql: str, params: tuple = ()) -> dict | None:
         pool = await self.conn()
         pg_sql = translate_sql_to_postgres(sql)
         row = await pool.fetchrow(pg_sql, *params)
-        return dict(row) if row is not None else None
+        return _normalize_row(row) if row is not None else None
 
     async def run_migration(self, sql_path: str) -> None:
         target = Path(sql_path)

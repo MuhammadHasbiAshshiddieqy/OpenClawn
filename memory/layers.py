@@ -90,7 +90,7 @@ CHECKPOINT_KEY = "last_summary"
 # Klausa SQL: baris L1 yang boleh dilihat sesi ini = key non-checkpoint (fakta
 # role bersama) + checkpoint milik sesi ini sendiri. GLOB (bukan LIKE) karena
 # '_' di "last_summary" adalah wildcard LIKE.
-L1_VISIBLE_SQL = "(key = ? OR (key != 'last_summary' AND key NOT GLOB 'last_summary:*'))"
+L1_VISIBLE_SQL = "(key = ? OR (key != 'last_summary' AND SUBSTR(key, 1, 13) != 'last_summary:'))"
 
 
 def checkpoint_key(session_id: str) -> str:

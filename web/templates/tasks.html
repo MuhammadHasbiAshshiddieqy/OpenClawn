@@ -55,7 +55,7 @@
                         <div class="muted" id="task-detail-meta"></div>
                     </div>
                     <div class="audit-actions">
-                        <button type="button" id="task-resume-btn" class="btn-ghost btn-sm" hidden>{{ t('tasks.resume_failed_btn') }}</button>
+                        {% if can_edit %}<button type="button" id="task-resume-btn" class="btn-ghost btn-sm" hidden>{{ t('tasks.resume_failed_btn') }}</button>{% endif %}
                         <span class="tag" id="task-detail-status"></span>
                     </div>
                 </div>
@@ -105,7 +105,7 @@
                         <td class="num-cell">{{ cp.hop_index }}</td>
                         <td class="num-cell">{{ cp.idempotency_count }}</td>
                         <td class="action-cell">
-                            {% if cp.status in ('running', 'paused', 'aborted', 'failed') %}
+                            {% if can_edit and cp.status in ('running', 'paused', 'aborted', 'failed') %}
                             <form method="post" action="/tasks/checkpoints/{{ cp.run_id }}/resume" class="inline-form">
                                 <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                                 <button type="submit" class="btn-ghost btn-sm">{{ t('tasks.resume_btn') }}</button>
@@ -224,10 +224,7 @@
         edgesEl.innerHTML = svg;
     }
 
-    async function loadTask(taskId) {
-        if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; }
-        if (!taskId) return;
-        if (resumeBtn) {
+    if (resumeBtn) {
         resumeBtn.addEventListener('click', async () => {
             if (!currentTaskId) return;
             resumeBtn.disabled = true;
@@ -252,7 +249,11 @@
             }
         });
     }
-    app.querySelectorAll('.task-list-item').forEach(btn => {
+
+    async function loadTask(taskId) {
+        if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; }
+        if (!taskId) return;
+        app.querySelectorAll('.task-list-item').forEach(btn => {
             btn.classList.toggle('active', btn.dataset.taskId === taskId);
         });
         inspEmpty.hidden = false;

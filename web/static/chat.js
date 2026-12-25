@@ -533,6 +533,20 @@ async function runSingle(message, images) {
                     if (u && u.event_id != null) bodyEl.dataset.eventId = String(u.event_id);
                     updateBudget(u);
                 } catch (_) {}
+            } else if (evType === 'guardrail') {
+                let g = {}; try { g = JSON.parse(data); } catch (_) {}
+                if (g.text === 'blocked') {
+                    const msg = g.detail || 'Blocked by guardrail';
+                    raw = msg;
+                    const pendingId = _rafPending.get(bodyEl);
+                    if (pendingId !== undefined) { cancelAnimationFrame(pendingId); _rafPending.delete(bodyEl); }
+                    bodyEl.dataset.raw = msg;
+                    bodyEl.textContent = msg;
+                    appendAction('<span class="status-tag stop">' + T.statusErr + '</span> ' + escapeHtml(msg), 'error', wrapEl);
+                    showStatus(escapeHtml(msg), 'error');
+                } else if (g.text === 'redacted') {
+                    appendAction('<span class="status-tag fall">' + T.statusSela + '</span> ' + escapeHtml(g.detail || 'Redacted by guardrail'), 'fallback', wrapEl);
+                }
             } else if (evType === 'error') {
                 let txt = data; try { txt = JSON.parse(data).text; } catch (_) {}
                 appendAction('<span class="status-tag stop">' + T.statusErr + '</span> ' + escapeHtml(txt), 'error', wrapEl);
@@ -565,6 +579,7 @@ async function runSingle(message, images) {
         }
         hideStatus();
     } finally {
+        endAnswerMode();
         activeSingle = null;
         if (stopBtn) stopBtn.hidden = true;
         sendBtn.hidden = false;
@@ -612,7 +627,7 @@ async function runConversation(message, pattern) {
                 currentBody = newAssistantBubble(d.role);
                 currentWrap = currentBody.parentElement;
                 currentRaw = '';
-                showStatus('<span class="status-tag think">' + T.statusGen + '</span> ' + fillT(T.statusAnswering, (d.label || d.role).toUpperCase()));
+                showStatus('<span class="status-tag think">' + T.statusGen + '</span> ' + fillT(T.statusAnswering, escapeHtml((d.label || d.role || '').toUpperCase())));
             } else if (evType === 'thinking') {
                 if (!currentBody) { currentBody = newAssistantBubble(d.role); currentWrap = currentBody.parentElement; }
                 appendThinking(currentBody, d.text || '');
@@ -625,13 +640,27 @@ async function runConversation(message, pattern) {
                 handleStatus(d, currentWrap);
             } else if (evType === 'subagent') {
                 handleSubagentEvent(d, currentWrap);
+            } else if (evType === 'guardrail') {
+                if (d.text === 'blocked') {
+                    const msg = d.detail || 'Blocked by guardrail';
+                    if (!currentBody) { currentBody = newAssistantBubble(d.role); currentWrap = currentBody.parentElement; }
+                    currentRaw = msg;
+                    const pendingId = _rafPending.get(currentBody);
+                    if (pendingId !== undefined) { cancelAnimationFrame(pendingId); _rafPending.delete(currentBody); }
+                    currentBody.dataset.raw = msg;
+                    currentBody.textContent = msg;
+                    appendAction('<span class="status-tag stop">' + T.statusErr + '</span> ' + escapeHtml(msg), 'error', currentWrap);
+                    showStatus(escapeHtml(msg), 'error');
+                } else if (d.text === 'redacted') {
+                    appendAction('<span class="status-tag fall">' + T.statusSela + '</span> ' + escapeHtml(d.detail || 'Redacted by guardrail'), 'fallback', currentWrap);
+                }
             } else if (evType === 'conversation_end') {
                 const map = {
                     stopped:       ['stop',  T.convoStopped],
                     max_turns:     ['fall',  T.convoMaxTurns],
                     strategy_done: ['route', T.convoStrategyDone],
                 };
-                const [cls, label] = map[d.reason] || ['', fillT(T.convoDoneGeneric, d.reason)];
+                const [cls, label] = map[d.reason] || ['', fillT(T.convoDoneGeneric, escapeHtml(d.reason || ''))];
                 appendAction('<span class="status-tag ' + cls + '">' + label + '</span>' + usageSummary(d.usage), d.reason === 'stopped' ? 'error' : '', null);
                 updateBudget(d.usage);
             } else if (evType === 'error') {
@@ -652,6 +681,7 @@ async function runConversation(message, pattern) {
         hideStatus();
     } finally {
         finalizeBody(currentBody);
+        endAnswerMode();
         activeConvo = null;
         if (stopBtn) stopBtn.hidden = true;
         sendBtn.hidden = false;
@@ -710,6 +740,7 @@ async function sendMessage() {
         showStatus('<span class="status-tag fall">' + T.statusSela + '</span> ' + T.statusInterjecting);
         return;
     }
+    if (activeSingle) return;
 
     if (mode !== 'single') {
         const n = activeRoles().length;

@@ -53,6 +53,7 @@
                         {% for r in roles %}<a href="/skills/export?role={{ r }}" class="btn-ghost btn-sm">{{ r|upper }}</a>{% endfor %}
                     </div>
                 </div>
+                {% if is_admin %}
                 <div class="pack-col">
                     <h3>{{ t('skills.import') }}</h3>
                     <p class="muted">{{ t('skills.import_hint')|safe }}</p>
@@ -69,6 +70,7 @@
                         </div>
                     </form>
                 </div>
+                {% endif %}
             </div>
         </div>
     </details>

@@ -64,9 +64,11 @@ async def prompts_create(request: Request):
             body = await request.json()
         except Exception:  # noqa: BLE001
             return JSONResponse({"ok": False, "error": "invalid json"}, status_code=400)
-        slug = str((body or {}).get("slug") or "")
-        title = str((body or {}).get("title") or "")
-        role = str((body or {}).get("role") or "")
+        if not isinstance(body, dict):
+            return JSONResponse({"ok": False, "error": "JSON object required"}, status_code=400)
+        slug = str(body.get("slug") or "")
+        title = str(body.get("title") or "")
+        role = str(body.get("role") or "")
         content = str((body or {}).get("content") or "")
     else:
         form = await request.form()

@@ -73,7 +73,7 @@ def load_eval_cases(path: str) -> list[EvalCase]:
     antara nama folder dan isi file.
     """
     p = Path(path)
-    files = sorted(p.glob("*.yaml")) if p.is_dir() else [p]
+    files = sorted({*p.glob("*.yaml"), *p.glob("*/*.yaml")}) if p.is_dir() else [p]
     cases: list[EvalCase] = []
     for file in files:
         role = file.parent.name

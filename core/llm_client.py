@@ -39,7 +39,7 @@ async def check_ollama_reachable(ollama_base: str, timeout: float = 1.5) -> bool
             return ok
     try:
         c = get_shared_http_client()
-        r = await c.get(f"{ollama_base}/api/tags", timeout=timeout)
+        r = await c.get(f"{ollama_base.rstrip('/')}/api/tags", timeout=timeout)
         ok = r.status_code == 200
     except httpx.HTTPError:
         ok = False
@@ -51,10 +51,23 @@ _shared_http_client: httpx.AsyncClient | None = None
 
 
 def get_shared_http_client() -> httpx.AsyncClient:
-    """Client httpx pooled, dibuat lazy dan dipakai ulang lintas request/modul."""
+    """Client httpx pooled, dibuat lazy dan dipakai ulang lintas request/modul pada loop aktif."""
     global _shared_http_client
-    if _shared_http_client is None or _shared_http_client.is_closed:
-        _shared_http_client = httpx.AsyncClient()
+    try:
+        current_loop: asyncio.AbstractEventLoop | None = asyncio.get_running_loop()
+    except RuntimeError:
+        current_loop = None
+    client_loop = getattr(_shared_http_client, "_openclawn_loop", None)
+    if (
+        _shared_http_client is None
+        or _shared_http_client.is_closed
+        or (
+            client_loop is not None and current_loop is not None and client_loop is not current_loop
+        )
+    ):
+        client = httpx.AsyncClient()
+        setattr(client, "_openclawn_loop", current_loop)
+        _shared_http_client = client
     return _shared_http_client
 
 
@@ -63,7 +76,7 @@ async def close_shared_http_client() -> None:
     global _shared_http_client
     if _shared_http_client is not None and not _shared_http_client.is_closed:
         await _shared_http_client.aclose()
-        _shared_http_client = None
+    _shared_http_client = None
 
 
 # ── Plain-text tool call parsers ───────────────────────────────────────────────
@@ -347,15 +360,19 @@ def to_gemini_contents(messages: list) -> list:
             if not content and not images:
                 continue
             if images:
-                parts = [
-                    {
-                        "inlineData": {
-                            "mimeType": img["mime_type"],
-                            "data": img["data"],
-                        }
-                    }
-                    for img in images
-                ]
+                parts = []
+                for img in images:
+                    if str(img.get("mime_type") or "").lower() == "image/gif":
+                        parts.append({"text": "[image/gif omitted: unsupported by Gemini]"})
+                    else:
+                        parts.append(
+                            {
+                                "inlineData": {
+                                    "mimeType": img["mime_type"],
+                                    "data": img["data"],
+                                }
+                            }
+                        )
                 if content:
                     parts.append({"text": content})
             else:
@@ -368,6 +385,8 @@ def to_gemini_contents(messages: list) -> list:
             out[-1]["parts"] = out[-1]["parts"] + entry["parts"]
         else:
             out.append(entry)
+    if out and out[0]["role"] == "model":
+        out.insert(0, {"role": "user", "parts": [{"text": "[earlier conversation]"}]})
     return out
 
 
@@ -513,30 +532,77 @@ class LLMClient:
     def parse_plaintext_tool_calls(text: str) -> tuple[str, list[dict]]:
         """Parse tool call dari plain text token yang disisipkan model lokal.
 
-        Banyak model GGUF (Gemma, Qwen, Llama, Mistral, DeepSeek) mengeluarkan
-        tool call sebagai token teks di stream content, bukan sebagai field
-        terstruktur di JSON response.
-
         Return: (cleaned_text, list_of_tool_calls)
           - cleaned_text: teks asli tanpa token tool call
           - tool_calls: [{"name": "...", "input": {...}}, ...]
         """
-        cleaned = text
         tool_calls: list[dict] = []
+        strip_spans: list[tuple[int, int]] = []
+        decoder = json.JSONDecoder()
 
         for pattern, family in _PLAINTEXT_PARSERS:
+            if family == "mistral":
+                for match in re.finditer(r"\[TOOL_CALLS\]\s*", text):
+                    try:
+                        parsed, end_idx = decoder.raw_decode(text, match.end())
+                    except json.JSONDecodeError:
+                        log.debug("plaintext_tool_parse_failed", family=family)
+                        continue
+                    items = parsed if isinstance(parsed, list) else [parsed]
+                    found_any = False
+                    for item in items:
+                        if isinstance(item, dict) and item.get("name"):
+                            raw_args = item.get("arguments", {})
+                            args = raw_args if isinstance(raw_args, dict) else {}
+                            tool_calls.append({"name": str(item["name"]), "input": args})
+                            found_any = True
+                    if found_any:
+                        strip_spans.append((match.start(), end_idx))
+                continue
+
+            if family == "llama3":
+                for match in re.finditer(r"<\|python_tag\|>\s*", text):
+                    try:
+                        data, end_idx = decoder.raw_decode(text, match.end())
+                    except json.JSONDecodeError:
+                        log.debug("plaintext_tool_parse_failed", family=family)
+                        continue
+                    if isinstance(data, dict) and data.get("name"):
+                        raw_args = data.get("parameters", data.get("arguments", {}))
+                        args = raw_args if isinstance(raw_args, dict) else {}
+                        tool_calls.append({"name": str(data["name"]), "input": args})
+                        strip_spans.append((match.start(), end_idx))
+                continue
+
             for match in pattern.finditer(text):
                 try:
                     name, args = LLMClient._extract_tool_call(match, family)
                     if name:
-                        tool_calls.append({"name": name, "input": args})
+                        tool_calls.append(
+                            {"name": name, "input": args if isinstance(args, dict) else {}}
+                        )
+                        strip_spans.append(match.span())
                 except (json.JSONDecodeError, TypeError, AttributeError):
                     log.debug("plaintext_tool_parse_failed", family=family)
                     continue
 
-        # Strip SEMUA tool call token dari teks output
+        cleaned = text
         if tool_calls:
-            cleaned = _RE_TOOL_STRIP.sub("", text).strip()
+            if strip_spans:
+                merged: list[list[int]] = []
+                for start, end in sorted(strip_spans):
+                    if merged and start <= merged[-1][1]:
+                        merged[-1][1] = max(merged[-1][1], end)
+                    else:
+                        merged.append([start, end])
+                parts: list[str] = []
+                cursor = 0
+                for start, end in merged:
+                    parts.append(text[cursor:start])
+                    cursor = end
+                parts.append(text[cursor:])
+                cleaned = "".join(parts)
+            cleaned = _RE_TOOL_STRIP.sub("", cleaned).strip()
 
         return cleaned, tool_calls
 
@@ -612,20 +678,30 @@ class LLMClient:
 
         last_error: Exception | None = None
         for idx, (prov, mdl) in enumerate(chain):
+            emitted = False
+            fallback_signaled = False
             try:
                 if not await self._health_check(prov):
                     raise ProviderUnavailable(f"{prov} health check gagal")
 
-                if idx > 0:
-                    log.warning("llm_fallback", from_model=model, to_model=mdl, attempt=idx)
-                    # Signal ke consumer bahwa fallback aktif, untuk audit logging
-                    yield LLMChunk(type="fallback", fallback_used=True, fallback_model=mdl)
-
                 async for chunk in self._stream_one(prov, mdl, messages, tools, max_tokens):
+                    if idx > 0 and not fallback_signaled:
+                        log.warning("llm_fallback", from_model=model, to_model=mdl, attempt=idx)
+                        yield LLMChunk(type="fallback", fallback_used=True, fallback_model=mdl)
+                        fallback_signaled = True
+                    emitted = True
                     yield chunk
                 return  # sukses
 
             except (httpx.HTTPError, ProviderUnavailable, json.JSONDecodeError) as e:
+                if emitted:
+                    log.error(
+                        "llm_provider_failed_mid_stream",
+                        provider=prov,
+                        model=mdl,
+                        error=str(e),
+                    )
+                    raise
                 # JSONDecodeError: baris stream korup dari provider — sama perlakuannya
                 # dengan error transport (coba provider berikutnya), bukan crash turn.
                 last_error = e
@@ -662,8 +738,15 @@ class LLMClient:
         yang sudah terlihat user, jadi kegagalan setelah itu langsung propagate
         (ditangani via fallback chain, bukan retry di tempat).
         """
+        max_attempts = max(
+            1,
+            int(
+                getattr(self.config, "llm_max_retries", _STREAM_RETRY_ATTEMPTS)
+                or _STREAM_RETRY_ATTEMPTS
+            ),
+        )
         last_error: httpx.HTTPError | None = None
-        for attempt_num in range(_STREAM_RETRY_ATTEMPTS):
+        for attempt_num in range(max_attempts):
             started = False
             try:
                 async for chunk in self._stream_one_attempt(
@@ -674,7 +757,7 @@ class LLMClient:
                 return
             except httpx.HTTPError as e:
                 last_error = e
-                if started or attempt_num == _STREAM_RETRY_ATTEMPTS - 1 or not _is_transient(e):
+                if started or attempt_num == max_attempts - 1 or not _is_transient(e):
                     raise
                 log.warning(
                     "llm_stream_retry",
@@ -738,26 +821,26 @@ class LLMClient:
             payload["tools"] = to_ollama_tools(tools)
         client = get_shared_http_client()
         async with client.stream(
-            "POST", f"{self.config.ollama_base}/api/chat", json=payload, timeout=120
+            "POST",
+            f"{self.config.ollama_base.rstrip('/')}/api/chat",
+            json=payload,
+            timeout=120,
         ) as resp:
             resp.raise_for_status()
-            # Streaming teks + akumulasi untuk deteksi plaintext tool call.
-            # Teks DIKIRIM real-time agar browser tidak timeout; buffer
-            # disimpan untuk post-scan tool call di akhir stream.
             text_buf: list[str] = []
             native_tool_calls: list[dict] = []
             usage_data: dict = {}
-            # Splitter memisahkan <think>…</think> inline dari jawaban. Tool call
-            # tidak pernah di dalam <think>, jadi hanya bagian "text" yang masuk
-            # text_buf untuk deteksi plaintext tool call.
             splitter = ThinkTagSplitter()
 
             async for line in resp.aiter_lines():
                 if not line.strip():
                     continue
                 data = json.loads(line)
-                msg = data.get("message", {})
-                # Field thinking terpisah (Ollama API baru / model reasoning).
+                if not isinstance(data, dict):
+                    continue
+                if data.get("error"):
+                    raise ProviderUnavailable(f"ollama stream error: {data['error']}")
+                msg = data.get("message") or {}
                 if msg.get("thinking"):
                     yield LLMChunk(type="thinking", text=msg["thinking"])
                 if msg.get("content"):
@@ -765,17 +848,24 @@ class LLMClient:
                         if kind == "text":
                             text_buf.append(piece)
                         yield LLMChunk(type=kind, text=piece)
-                for tc in msg.get("tool_calls", []):
-                    native_tool_calls.append(
-                        {
-                            "name": tc["function"]["name"],
-                            "input": tc["function"]["arguments"],
-                        }
-                    )
-                if data.get("done") and data.get("prompt_eval_count"):
+                for tc in msg.get("tool_calls") or []:
+                    if not isinstance(tc, dict):
+                        continue
+                    fn = tc.get("function") or {}
+                    if not isinstance(fn, dict) or not fn.get("name"):
+                        continue
+                    raw_args = fn.get("arguments")
+                    if isinstance(raw_args, str):
+                        try:
+                            raw_args = json.loads(raw_args) if raw_args.strip() else {}
+                        except json.JSONDecodeError:
+                            raw_args = {}
+                    args = raw_args if isinstance(raw_args, dict) else {}
+                    native_tool_calls.append({"name": str(fn["name"]), "input": args})
+                if data.get("done") and ("prompt_eval_count" in data or "eval_count" in data):
                     usage_data = {
-                        "input_tokens": data.get("prompt_eval_count", 0),
-                        "output_tokens": data.get("eval_count", 0),
+                        "input_tokens": data.get("prompt_eval_count", 0) or 0,
+                        "output_tokens": data.get("eval_count", 0) or 0,
                     }
 
             # Flush sisa buffer splitter (mis. teks tanpa tag penutup di akhir).
@@ -838,30 +928,34 @@ class LLMClient:
         client = get_shared_http_client()
         async with client.stream(
             "POST",
-            f"{self.config.anthropic_base}/v1/messages",
+            f"{self.config.anthropic_base.rstrip('/')}/v1/messages",
             headers=headers,
             json=payload,
             timeout=180,
         ) as resp:
             resp.raise_for_status()
-            # Audit 2026-09-25 (#7): input tool_use datang bertahap lewat
-            # `input_json_delta` dan baru lengkap di `content_block_stop` —
-            # sebelumnya tool_call di-yield di `content_block_start` dengan input
-            # {} (SETIAP tool dari Claude dijalankan tanpa argumen). input_tokens
-            # ada di `message_start`, bukan `message_delta` (sebelumnya hilang →
-            # biaya Claude tercatat hanya output).
             tool_blocks: dict[int, dict] = {}
             input_tokens = 0
             async for line in resp.aiter_lines():
                 if not line.startswith("data:"):
                     continue
-                data = json.loads(line[5:].strip())
+                raw = line[5:].strip()
+                if not raw or raw == "[DONE]":
+                    continue
+                data = json.loads(raw)
+                if not isinstance(data, dict):
+                    continue
                 etype = data.get("type", "")
                 if etype == "message_start":
-                    usage = data.get("message", {}).get("usage", {}) or {}
-                    input_tokens = usage.get("input_tokens", 0) or 0
+                    msg = data.get("message") or {}
+                    usage = msg.get("usage") or {}
+                    input_tokens = (
+                        (usage.get("input_tokens") or 0)
+                        + (usage.get("cache_creation_input_tokens") or 0)
+                        + (usage.get("cache_read_input_tokens") or 0)
+                    )
                 elif etype == "content_block_start":
-                    block = data.get("content_block", {})
+                    block = data.get("content_block") or {}
                     if block.get("type") == "tool_use":
                         tool_blocks[data.get("index", 0)] = {
                             "id": block.get("id", ""),
@@ -869,7 +963,7 @@ class LLMClient:
                             "json": "",
                         }
                 elif etype == "content_block_delta":
-                    delta = data.get("delta", {})
+                    delta = data.get("delta") or {}
                     if delta.get("type") == "text_delta":
                         yield LLMChunk(type="text", text=delta["text"])
                     elif delta.get("type") == "thinking_delta":
@@ -957,7 +1051,7 @@ class LLMClient:
                 }
             ]
 
-        url = f"{self.config.gemini_base}/v1beta/models/{model}:streamGenerateContent?alt=sse"
+        url = f"{self.config.gemini_base.rstrip('/')}/v1beta/models/{model}:streamGenerateContent?alt=sse"
         headers = {"content-type": "application/json", "x-goog-api-key": api_key}
 
         client = get_shared_http_client()
@@ -966,15 +1060,25 @@ class LLMClient:
             async for line in resp.aiter_lines():
                 if not line.startswith("data:"):
                     continue
-                data = json.loads(line[5:].strip())
-                for cand in data.get("candidates", []):
-                    for part in cand.get("content", {}).get("parts", []):
+                raw = line[5:].strip()
+                if not raw or raw == "[DONE]":
+                    continue
+                data = json.loads(raw)
+                if not isinstance(data, dict):
+                    continue
+                if data.get("error"):
+                    err = data["error"]
+                    msg = err.get("message", err) if isinstance(err, dict) else err
+                    raise ProviderUnavailable(f"gemini stream error: {msg}")
+                for cand in data.get("candidates") or []:
+                    for part in (cand.get("content") or {}).get("parts") or []:
                         if part.get("functionCall"):
                             fc = part["functionCall"]
+                            fc_args = fc.get("args")
                             yield LLMChunk(
                                 type="tool_call",
                                 tool_name=fc.get("name", ""),
-                                tool_input=fc.get("args", {}),
+                                tool_input=fc_args if isinstance(fc_args, dict) else {},
                                 tool_signature=part.get("thoughtSignature", ""),
                             )
                         elif part.get("text"):
@@ -982,12 +1086,12 @@ class LLMClient:
                             kind = "thinking" if part.get("thought") else "text"
                             yield LLMChunk(type=kind, text=part["text"])
                 usage = data.get("usageMetadata")
-                if usage:
+                if isinstance(usage, dict):
                     yield LLMChunk(
                         type="usage",
                         usage={
-                            "input_tokens": usage.get("promptTokenCount", 0),
-                            "output_tokens": usage.get("candidatesTokenCount", 0),
+                            "input_tokens": usage.get("promptTokenCount", 0) or 0,
+                            "output_tokens": usage.get("candidatesTokenCount", 0) or 0,
                         },
                     )
 
@@ -1001,24 +1105,26 @@ class LLMClient:
     ) -> AsyncGenerator[LLMChunk, None]:
         """OpenAI & OpenAI-compatible Chat Completions SSE streaming (raw httpx)."""
         base_url = "https://api.openai.com/v1"
+        has_custom_base = False
         api_key_vault = "OPENAI_API_KEY" if provider == "openai" else ""
-        if self.db is not None:
-            from infra.model_registry import ModelRegistry
+        from infra.model_registry import ModelRegistry, _normalize_base_url
 
+        if self.db is not None:
             spec = await ModelRegistry(self.db).get_spec(provider, model)
             if spec:
                 if spec.get("base_url"):
-                    base_url = spec["base_url"].rstrip("/")
+                    base_url = str(spec["base_url"]).rstrip("/")
+                    has_custom_base = True
                 if spec.get("api_key_vault"):
                     api_key_vault = spec["api_key_vault"]
-        if (
-            provider == "openai_compat"
-            and base_url == "https://api.openai.com/v1"
-            and self.db is None
-        ):
+        if provider == "openai_compat" and not has_custom_base:
             raise ProviderUnavailable(
                 "openai_compat membutuhkan base_url terdaftar di ModelRegistry"
             )
+        try:
+            base_url = _normalize_base_url(base_url)
+        except ValueError as exc:
+            raise ProviderUnavailable(f"base_url tidak valid: {exc}") from exc
 
         headers = {"content-type": "application/json"}
         if api_key_vault:
@@ -1047,6 +1153,12 @@ class LLMClient:
                 if not raw or raw == "[DONE]":
                     continue
                 data = json.loads(raw)
+                if not isinstance(data, dict):
+                    continue
+                if data.get("error"):
+                    err = data["error"]
+                    msg = err.get("message", err) if isinstance(err, dict) else err
+                    raise ProviderUnavailable(f"{provider} stream error: {msg}")
                 for choice in data.get("choices") or []:
                     delta = choice.get("delta") or {}
                     if delta.get("reasoning_content"):

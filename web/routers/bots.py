@@ -80,6 +80,8 @@ async def bots_generate_preview(request: Request):
         body = await request.json()
     except Exception:  # noqa: BLE001 — invalid JSON returns 400
         return JSONResponse({"ok": False, "error": "invalid json"}, status_code=400)
+    if not isinstance(body, dict):
+        return JSONResponse({"ok": False, "error": "JSON object required"}, status_code=400)
     prompt = str(body.get("prompt") or "").strip()
     if not prompt:
         return JSONResponse({"ok": False, "error": "prompt is required"}, status_code=400)
@@ -93,7 +95,7 @@ async def bots_generate_preview(request: Request):
 @router.post("/bots/create")
 async def bots_create(request: Request):
     m = get_main()
-    m._require_role(request, "admin")
+    m._require_host_admin(request)
     form = await request.form()
     want_json = "application/json" in (request.headers.get("accept") or "")
     spec = {
@@ -124,7 +126,7 @@ async def bots_create(request: Request):
 @router.post("/bots/quick-create")
 async def bots_quick_create(request: Request):
     m = get_main()
-    m._require_role(request, "admin")
+    m._require_host_admin(request)
     form = await request.form()
     want_json = "application/json" in (request.headers.get("accept") or "")
     prompt = str(form.get("prompt") or "").strip()
@@ -172,7 +174,7 @@ async def bots_export(slug: str, request: Request):
 @router.post("/bots/{slug}/update")
 async def bots_update(slug: str, request: Request):
     m = get_main()
-    m._require_role(request, "admin")
+    m._require_host_admin(request)
     form = await request.form()
     want_json = "application/json" in (request.headers.get("accept") or "")
     spec = {
@@ -201,7 +203,7 @@ async def bots_update(slug: str, request: Request):
 @router.post("/bots/{slug}/delete")
 async def bots_delete(slug: str, request: Request):
     m = get_main()
-    m._require_role(request, "admin")
+    m._require_host_admin(request)
     want_json = "application/json" in (request.headers.get("accept") or "")
     try:
         ok = delete_bot(slug)

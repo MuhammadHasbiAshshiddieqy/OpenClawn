@@ -17,9 +17,8 @@ COPY pyproject.toml .
 ENV PIP_DEFAULT_TIMEOUT=120 PIP_RETRIES=10
 # Audit 2026-09-25: tanpa extras [dev] — pytest/ruff tak dibutuhkan saat runtime
 # dan hanya memperbesar permukaan serangan image produksi.
-RUN pip install --no-cache-dir -e .
-
 COPY . .
+RUN pip install --no-cache-dir -e .
 
 # Non-root (audit produksi 2026-07-30, CLAUDE.md §1 keamanan dulu) — UID/GID
 # tetap (1000) agar operator bisa pre-chown ./data sendiri kalau mau. Drop
@@ -28,9 +27,6 @@ COPY . .
 # di entrypoint untuk alasannya.
 RUN groupadd -g 1000 appuser && useradd -u 1000 -g appuser -M -s /usr/sbin/nologin appuser
 RUN chmod +x docker-entrypoint.sh
-
-# Role dikonfigurasi via env var OPENCLAWN_ROLE (pm | qa | dev)
-ENV OPENCLAWN_ROLE=pm
 
 ENTRYPOINT ["./docker-entrypoint.sh"]
 CMD ["uvicorn", "web.main:app", "--host", "0.0.0.0", "--port", "8000"]

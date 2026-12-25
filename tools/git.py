@@ -27,8 +27,8 @@ class _GitToolBase(Tool):
         self.sandbox = DockerSandbox()
 
     async def _run(self, git_args: str) -> dict:
-        # `git -C /work` memastikan operasi di workspace yang dimount read-only.
-        command = f"git -C /work {git_args}"
+        # `git -C /work -c safe.directory=/work` memastikan operasi di workspace read-only milik uid lain.
+        command = f"git -C /work -c safe.directory=/work {git_args}"
         try:
             result = await self.sandbox.run_shell(
                 command, effective_workspace_root(CONFIG.workspace_root)

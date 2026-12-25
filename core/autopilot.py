@@ -48,6 +48,11 @@ class AutopilotStore:
     def __init__(self, db: DatabaseManager):
         self.db = db
 
+    def _ts_param(self, dt: datetime) -> datetime | str:
+        if getattr(self.db, "dialect", "sqlite") == "postgres":
+            return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+        return _iso(dt)
+
     async def create(
         self,
         name: str,
@@ -57,7 +62,7 @@ class AutopilotStore:
         tenant_id: str | None = None,
     ) -> int:
         interval = max(MIN_INTERVAL_SEC, int(interval_sec))
-        next_run = _iso(_utcnow() + timedelta(seconds=interval))
+        next_run = self._ts_param(_utcnow() + timedelta(seconds=interval))
         tid = current_tenant_id(tenant_id)
         cur = await self.db.execute(
             """INSERT INTO autopilots (tenant_id, name, role, prompt, interval_sec, enabled, next_run_at)
@@ -106,7 +111,7 @@ class AutopilotStore:
         now = now or _utcnow()
         return await self.db.fetchall(
             "SELECT * FROM autopilots WHERE enabled=1 AND next_run_at <= ? ORDER BY next_run_at",
-            (_iso(now),),
+            (self._ts_param(now),),
         )
 
     async def mark_ran(
@@ -116,7 +121,11 @@ class AutopilotStore:
         now = now or _utcnow()
         await self.db.execute(
             "UPDATE autopilots SET last_run_at=?, next_run_at=? WHERE id=?",
-            (_iso(now), _iso(now + timedelta(seconds=interval_sec)), autopilot_id),
+            (
+                self._ts_param(now),
+                self._ts_param(now + timedelta(seconds=interval_sec)),
+                autopilot_id,
+            ),
         )
 
     async def record_run(

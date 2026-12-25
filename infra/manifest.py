@@ -66,7 +66,7 @@ def _toml_value(value) -> str:
     # Audit 2026-09-26: escape JSON (\n, \t, \", \\, \uXXXX) valid sebagai basic
     # string TOML — sebelumnya hanya \ dan " yang di-escape, newline/karakter
     # kontrol menghasilkan soul.toml INVALID (role tak bisa dimuat sama sekali).
-    return json.dumps(str(value), ensure_ascii=False)
+    return json.dumps(str(value), ensure_ascii=False).replace("\x7f", "\\u007f")
 
 
 def _bare_key(key) -> str:

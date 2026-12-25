@@ -122,7 +122,7 @@
         <div class="saved-banner">{{ t('studio.notice_revoked') }}</div>
         {% endif %}
         {% if error == 'invalid_jti' %}
-        <div class="error-banner">{{ t('studio.err_invalid_jti') }}</div>
+        <div class="audit-result is-bad">{{ t('studio.err_invalid_jti') }}</div>
         {% endif %}
         <div class="card">
             <form id="mint-token-form" class="field-stack">

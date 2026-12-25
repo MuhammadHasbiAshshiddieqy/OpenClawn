@@ -193,6 +193,12 @@ def _rewrite_scalar_max(args_str: str) -> str:
     return f"MAX({args_str})"
 
 
+def _rewrite_scalar_min(args_str: str) -> str:
+    if _has_top_level_comma(args_str):
+        return f"LEAST({args_str})"
+    return f"MIN({args_str})"
+
+
 def _rewrite_datetime(args_str: str) -> str:
     if args_str.strip().lower() == "'now'":
         return "NOW()"
@@ -201,8 +207,8 @@ def _rewrite_datetime(args_str: str) -> str:
 
 def _rewrite_date(args_str: str) -> str:
     if args_str.strip().lower() == "'now'":
-        return "CURRENT_DATE"
-    return f"date({args_str})"
+        return "CAST(NOW() AT TIME ZONE 'UTC' AS DATE)"
+    return f"CAST(({args_str}) AT TIME ZONE 'UTC' AS DATE)"
 
 
 def translate_sql_to_postgres(sql: str) -> str:
@@ -214,6 +220,7 @@ def translate_sql_to_postgres(sql: str) -> str:
     working = _replace_func_calls(working, "date", _rewrite_date)
     working = _replace_func_calls(working, "SHA256", _rewrite_sha256)
     working = _replace_func_calls(working, "MAX", _rewrite_scalar_max)
+    working = _replace_func_calls(working, "MIN", _rewrite_scalar_min)
 
     placeholder_idx = 0
     out_parts: list[str] = []

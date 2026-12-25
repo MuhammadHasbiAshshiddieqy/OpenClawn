@@ -150,29 +150,38 @@ class AuditChain:
         created_at = datetime.now(UTC).isoformat()
         payload_json = canonical_payload(payload)
         body = _canonical_body(entry_type, ref_table, ref_id, payload_json, created_at)
+        insert_sql = """
+            INSERT INTO audit_chain
+                (entry_type, ref_table, ref_id, payload_json, created_at,
+                 prev_hash, record_hash)
+            SELECT ?, ?, ?, ?, ?,
+                   COALESCE((SELECT record_hash FROM audit_chain
+                             ORDER BY id DESC LIMIT 1), ?),
+                   SHA256(? || COALESCE((SELECT record_hash FROM audit_chain
+                                         ORDER BY id DESC LIMIT 1), ?))
+            """
+        params = (
+            entry_type,
+            ref_table,
+            ref_id,
+            payload_json,
+            created_at,
+            GENESIS_PREV_HASH,
+            body,
+            GENESIS_PREV_HASH,
+        )
         try:
-            cursor = await self.db.execute(
-                """
-                INSERT INTO audit_chain
-                    (entry_type, ref_table, ref_id, payload_json, created_at,
-                     prev_hash, record_hash)
-                SELECT ?, ?, ?, ?, ?,
-                       COALESCE((SELECT record_hash FROM audit_chain
-                                 ORDER BY id DESC LIMIT 1), ?),
-                       SHA256(? || COALESCE((SELECT record_hash FROM audit_chain
-                                             ORDER BY id DESC LIMIT 1), ?))
-                """,
-                (
-                    entry_type,
-                    ref_table,
-                    ref_id,
-                    payload_json,
-                    created_at,
-                    GENESIS_PREV_HASH,
-                    body,
-                    GENESIS_PREV_HASH,
-                ),
-            )
+            if getattr(self.db, "dialect", "sqlite") == "postgres" and hasattr(self.db, "conn"):
+                from infra.sql_dialect import translate_sql_to_postgres
+
+                pool = await self.db.conn()
+                if hasattr(pool, "acquire"):
+                    pg_sql = f"{translate_sql_to_postgres(insert_sql).rstrip('; \t\r\n')} RETURNING record_hash"
+                    async with pool.acquire() as conn:
+                        async with conn.transaction():
+                            await conn.execute("SELECT pg_advisory_xact_lock(728391042)")
+                            return await conn.fetchval(pg_sql, *params)
+            cursor = await self.db.execute(insert_sql, params)
             row = await self.db.fetchone(
                 "SELECT record_hash FROM audit_chain WHERE id=?", (cursor.lastrowid,)
             )

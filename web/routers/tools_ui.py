@@ -215,6 +215,8 @@ async def tools_test(request: Request, tool_id: int):
             body = await request.json()
         except Exception:  # noqa: BLE001
             return JSONResponse({"ok": False, "error": "invalid json"}, status_code=400)
+        if not isinstance(body, dict):
+            return JSONResponse({"ok": False, "error": "JSON object required"}, status_code=400)
         raw_input = body.get("sample_input") or {}
         execute = bool(body.get("execute", False))
     else:

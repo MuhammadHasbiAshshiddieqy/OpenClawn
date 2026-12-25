@@ -23,6 +23,13 @@ function startNewChat() {
 if (newChatBtn) newChatBtn.addEventListener('click', startNewChat);
 
 async function loadChatSession(sessionId, opts) {
+    if (typeof activeSingle !== 'undefined' && activeSingle) {
+        try { activeSingle.abort(); } catch (_) {}
+    }
+    if (typeof activeConvo !== 'undefined' && activeConvo) {
+        try { activeConvo.abort(); } catch (_) {}
+    }
+    if (typeof endAnswerMode === 'function') endAnswerMode();
     const silent = !!(opts && opts.silent);
     const turnRole = (opts && opts.role) || SINGLE_ROLE;
     let resp, data;

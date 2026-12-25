@@ -10,6 +10,7 @@ import json
 import os
 import re
 import shutil
+import tempfile
 import tomllib
 from pathlib import Path
 
@@ -18,6 +19,44 @@ from roles.registry import available_roles, clear_soul_cache, load_soul
 from tools import TOOL_REGISTRY
 
 BUILTIN_ROLES = frozenset({"pm", "dev", "qa", "data", "security"})
+_SECURITY_FORBIDDEN_TOOLS = frozenset(
+    {
+        "shell_run",
+        "code_run",
+        "file_write",
+        "file_edit",
+        "file_append",
+        "file_delete",
+        "file_move",
+        "apply_patch",
+        "build_sandbox_image",
+        "sandbox_persist_enable",
+    }
+)
+
+
+def _toml_str(value: object) -> str:
+    return json.dumps(str(value), ensure_ascii=False).replace("\x7f", "\\u007f")
+
+
+def _extract_contract_section(raw_toml: str) -> str:
+    lines = raw_toml.splitlines()
+    start = None
+    for i, line in enumerate(lines):
+        if line.strip() == "[contract]":
+            start = i
+            break
+    if start is None:
+        return ""
+    end = len(lines)
+    for i in range(start + 1, len(lines)):
+        s = lines[i].strip()
+        if s.startswith("[") and s.endswith("]") and not s.startswith("[["):
+            end = i
+            break
+    return "\n".join(lines[start:end]).strip()
+
+
 SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{1,23}$")
 ACCENT_PALETTE = (
     "#5b8af5",
@@ -608,12 +647,18 @@ async def generate_bot_from_prompt(
     if not parsed:
         return fallback
 
-    tools = _sanitize_tools(parsed.get("tools") or []) or fallback["tools"]
+    raw_tools = parsed.get("tools")
+    tools = (
+        _sanitize_tools(raw_tools) if isinstance(raw_tools, (list, tuple)) else fallback["tools"]
+    ) or fallback["tools"]
     if _detect_read_only(prompt.lower()):
         tools = [t for t in tools if t in _READ_ONLY_TOOLS] or list(TOOL_PRESETS["readonly"])
     preset = str(parsed.get("policy_preset") or fallback["policy_preset"]).strip()
     if preset not in POLICY_PRESETS:
         preset = "standard"
+
+    raw_kw = parsed.get("upgrade_keywords")
+    upgrade_kw_src = raw_kw if isinstance(raw_kw, list) else fallback["upgrade_keywords"]
 
     return {
         "name": str(parsed.get("name") or fallback["name"]).strip()[:40],
@@ -623,11 +668,7 @@ async def generate_bot_from_prompt(
         "system_prompt": str(parsed.get("system_prompt") or fallback["system_prompt"]).strip(),
         "tools": tools,
         "prefer_local": bool(parsed.get("prefer_local", fallback["prefer_local"])),
-        "upgrade_keywords": [
-            str(k).strip().lower()
-            for k in (parsed.get("upgrade_keywords") or fallback["upgrade_keywords"])[:8]
-            if str(k).strip()
-        ],
+        "upgrade_keywords": [str(k).strip().lower() for k in upgrade_kw_src[:8] if str(k).strip()],
         "policy_preset": preset,
         "source": "llm",
     }
@@ -652,29 +693,37 @@ def render_soul_toml(spec: dict) -> str:
         str(k).strip().lower() for k in (spec.get("upgrade_keywords") or []) if str(k).strip()
     ]
     policy_preset = str(spec.get("policy_preset") or "standard").strip()
-    policy = POLICY_PRESETS.get(policy_preset, {})
+    if policy_preset not in POLICY_PRESETS:
+        raise ValueError(f"policy_preset tidak dikenal: '{policy_preset}'")
+    if policy_preset == "readonly":
+        tools = [t for t in tools if t in _READ_ONLY_TOOLS]
+    if slug == "security":
+        forbidden = sorted(set(tools) & _SECURITY_FORBIDDEN_TOOLS)
+        if forbidden:
+            raise ValueError(
+                f"Role security tidak boleh diberi tool mutasi/eksekusi: {', '.join(forbidden)}"
+            )
+    policy = POLICY_PRESETS[policy_preset]
     is_custom = slug not in BUILTIN_ROLES
 
     lines = [
         "[meta]",
-        f"role = {json.dumps(slug, ensure_ascii=False)}",
-        f"name = {json.dumps(name, ensure_ascii=False)}",
-        f"description = {json.dumps(desc, ensure_ascii=False)}",
-        f"color = {json.dumps(color, ensure_ascii=False)}",
+        f"role = {_toml_str(slug)}",
+        f"name = {_toml_str(name)}",
+        f"description = {_toml_str(desc)}",
+        f"color = {_toml_str(color)}",
         f"custom = {'true' if is_custom else 'false'}",
-        f"policy_preset = {json.dumps(policy_preset, ensure_ascii=False)}",
+        f"policy_preset = {_toml_str(policy_preset)}",
         "",
         "[system_prompt]",
-        f"content = {json.dumps(system_prompt, ensure_ascii=False)}",
+        f"content = {_toml_str(system_prompt)}",
         "",
         "[tools]",
-        "allowed = [" + ", ".join(json.dumps(t, ensure_ascii=False) for t in tools) + "]",
+        "allowed = [" + ", ".join(_toml_str(t) for t in tools) + "]",
         "",
         "[routing]",
         f"prefer_local = {'true' if prefer_local else 'false'}",
-        "upgrade_keywords = ["
-        + ", ".join(json.dumps(k, ensure_ascii=False) for k in upgrade_kw)
-        + "]",
+        "upgrade_keywords = [" + ", ".join(_toml_str(k) for k in upgrade_kw) + "]",
     ]
     rendered = "\n".join(lines) + "\n"
     if policy:
@@ -716,18 +765,34 @@ def save_bot(spec: dict, roles_dir: str = "roles", overwrite: bool = False) -> d
         raise ValueError(
             "Slug tidak valid: gunakan 2–24 karakter huruf kecil, angka, '-', atau '_'"
         )
-    target_dir = Path(roles_dir).resolve() / slug
-    if target_dir.parent != Path(roles_dir).resolve():
+    base = Path(roles_dir).resolve()
+    target_dir = base / slug
+    if target_dir.is_symlink() or target_dir.resolve().parent != base:
         raise ValueError("Slug path traversal ditolak")
     soul_path = target_dir / "soul.toml"
+    if soul_path.is_symlink():
+        raise ValueError("soul.toml symlink ditolak")
     if soul_path.exists() and not overwrite:
         raise ValueError(f"Bot '{slug}' sudah ada")
 
     toml_text = render_soul_toml({**spec, "slug": slug})
+    if overwrite and slug in BUILTIN_ROLES and soul_path.exists():
+        contract = _extract_contract_section(soul_path.read_text(encoding="utf-8"))
+        if contract and "[contract]" not in toml_text:
+            toml_text = toml_text.rstrip() + "\n\n" + contract + "\n"
+            tomllib.loads(toml_text)
     target_dir.mkdir(parents=True, exist_ok=True)
-    tmp_path = target_dir / "soul.toml.tmp"
-    tmp_path.write_text(toml_text, encoding="utf-8")
-    os.replace(tmp_path, soul_path)
+    fd, tmp_name = tempfile.mkstemp(prefix=".soul.", suffix=".tmp", dir=target_dir)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(toml_text)
+        os.replace(tmp_name, soul_path)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
     clear_soul_cache()
     return get_bot(slug, roles_dir=roles_dir)
 

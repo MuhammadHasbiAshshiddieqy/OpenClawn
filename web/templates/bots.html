@@ -191,7 +191,9 @@
                 </div>
                 <div class="bot-card-actions">
                     <a href="/?role={{ bot.slug }}" class="btn-primary btn-sm">{{ t('bots.chat_btn') }}</a>
+                    {% if can_edit %}
                     <a href="/bots/{{ bot.slug }}/export" class="btn-ghost btn-sm">{{ t('bots.export_btn') }}</a>
+                    {% endif %}
                     {% if is_admin %}
                     <button type="button" class="btn-ghost btn-sm btn-clone-bot" data-bot='{{ bot|tojson }}'>{{ t('bots.clone_btn') }}</button>
                     <button type="button" class="btn-ghost btn-sm btn-edit-bot" data-bot='{{ bot|tojson }}'>{{ t('bots.edit_btn') }}</button>

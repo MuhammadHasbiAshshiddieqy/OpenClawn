@@ -281,7 +281,7 @@ class RoutingAuditor:
                    COUNT(*) as total,
                    SUM(had_correction) as corrections,
                    ROUND(100.0 * SUM(had_correction) / COUNT(*), 1) as correction_rate,
-                   ROUND(AVG(cost_usd), 5) as avg_cost
+                   AVG(cost_usd) as avg_cost
             FROM routing_events
             WHERE tenant_id=? OR (?='default' AND tenant_id IS NULL)
             GROUP BY complexity_label
@@ -291,6 +291,7 @@ class RoutingAuditor:
         )
         estimates = await self._estimate_costs_by_key("complexity_label", tenant_id=tid)
         for r in rows:
+            r["avg_cost"] = round(float(r["avg_cost"]), 5) if r["avg_cost"] is not None else 0.0
             tot, avg = estimates.get(r["complexity_label"], (0.0, 0.0))
             r["estimated_cost_usd"] = tot
             r["estimated_avg_cost"] = avg
@@ -312,9 +313,9 @@ class RoutingAuditor:
                    COUNT(*) as total,
                    SUM(had_correction) as corrections,
                    ROUND(100.0 * SUM(had_correction) / COUNT(*), 1) as correction_rate,
-                   ROUND(AVG(cost_usd), 5) as avg_cost,
-                   ROUND(AVG(latency_ms)) as avg_latency_ms,
-                   ROUND(AVG(human_feedback), 2) as avg_human_feedback
+                   AVG(cost_usd) as avg_cost,
+                   AVG(latency_ms) as avg_latency_ms,
+                   AVG(human_feedback) as avg_human_feedback
             FROM routing_events
             WHERE tenant_id=? OR (?='default' AND tenant_id IS NULL)
             GROUP BY role
@@ -324,6 +325,15 @@ class RoutingAuditor:
         )
         estimates = await self._estimate_costs_by_key("role", tenant_id=tid)
         for r in rows:
+            r["avg_cost"] = round(float(r["avg_cost"]), 5) if r["avg_cost"] is not None else 0.0
+            r["avg_latency_ms"] = (
+                round(float(r["avg_latency_ms"])) if r["avg_latency_ms"] is not None else None
+            )
+            r["avg_human_feedback"] = (
+                round(float(r["avg_human_feedback"]), 2)
+                if r["avg_human_feedback"] is not None
+                else None
+            )
             tot, avg = estimates.get(r["role"], (0.0, 0.0))
             r["estimated_cost_usd"] = tot
             r["estimated_avg_cost"] = avg

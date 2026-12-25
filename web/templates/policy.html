@@ -11,6 +11,9 @@
     {% if saved %}
     <div class="saved-banner">{{ t('policy.saved') }}</div>
     {% endif %}
+    {% if error %}
+    <div class="audit-result is-bad" style="margin-bottom:14px;">{{ error }}</div>
+    {% endif %}
 
     <section class="page-section">
         <h2>{{ t('policy.simulator_title') }}</h2>
