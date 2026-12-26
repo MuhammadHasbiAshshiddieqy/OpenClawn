@@ -28,7 +28,18 @@ class AskUserTool(Tool):
             ),
             "input_schema": {
                 "type": "object",
-                "properties": {"question": {"type": "string"}},
+                "properties": {
+                    "question": {"type": "string"},
+                    "options": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "maxItems": 6,
+                        "description": (
+                            "Pilihan jawaban cepat opsional (maks 6 opsi) agar user bisa "
+                            "memilih 1-klik di UI selain mengetik jawaban bebas."
+                        ),
+                    },
+                },
                 "required": ["question"],
             },
         }

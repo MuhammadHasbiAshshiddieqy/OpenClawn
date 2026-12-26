@@ -16,22 +16,31 @@ from fastapi.responses import (
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from core.agent_loop import AgentConfig
+from core.bot_builder import (
+    _ALLOWED_MODEL_PROVIDERS,
+    _clean_avatar,
+    _clean_preferred_model,
+    _clean_starter_prompts,
+)
 from core.conversation import ConversationControl, make_strategy
 from core.llm_client import check_ollama_reachable
+from core.squads import SquadStore
 from core.vision import normalize_images
 from infra.chat_sessions import ChatSessionStore
 from infra.logging import log
-from infra.settings import SettingsStore
+from infra.settings import KNOWN_MODELS, SettingsStore
 from infra.tenant import CURRENT_TENANT_ID, current_tenant_id
 from infra.version import APP_VERSION
 from infra.workspace import (
     SessionWorkspaceStore,
     WorkspaceViolation,
     isolated_workspace_root,
+    is_sensitive_name,
     resolve_in_workspace,
     validate_workdir_candidate,
 )
 from memory.layers import MemoryManager
+from roles.registry import load_soul
 from tools import TOOL_REGISTRY
 from web.runtime import get_main
 
@@ -66,6 +75,19 @@ async def index(request: Request, role: str = "pm"):
     roles = m.available_roles()
     if role not in roles:
         role = roles[0] if roles else "pm"
+    roles_starter_prompts: dict[str, list[str]] = {}
+    roles_avatars: dict[str, str] = {}
+    roles_preferred_models: dict[str, str] = {}
+    for r in roles:
+        try:
+            soul = load_soul(r)
+        except (OSError, ValueError):
+            soul = {}
+        meta = soul.get("meta") or {}
+        routing = soul.get("routing") or {}
+        roles_starter_prompts[r] = _clean_starter_prompts(meta.get("starter_prompts"))
+        roles_avatars[r] = _clean_avatar(meta.get("avatar"))
+        roles_preferred_models[r] = _clean_preferred_model(routing.get("preferred_model"))
     return m.templates.TemplateResponse(
         request,
         "index.html",
@@ -74,6 +96,10 @@ async def index(request: Request, role: str = "pm"):
             "available_roles": roles,
             "roles_meta": m.roles_metadata(),
             "roles_colors": m.roles_colors(),
+            "roles_starter_prompts": roles_starter_prompts,
+            "roles_avatars": roles_avatars,
+            "roles_preferred_models": roles_preferred_models,
+            "known_models": KNOWN_MODELS,
             "default_participants": list(m.CONFIG.conversation_default_participants),
             "session_id": str(uuid.uuid4()),
             "active_model": active_model,
@@ -154,6 +180,15 @@ async def chat_stream(request: Request):
     workdir_roots = m._workdir_roots_for(request)
     workdir, workdir_err = validate_workdir_candidate(form.get("workdir", ""), workdir_roots)
     trust_mode = (form.get("trust_mode") or "").strip().lower() in ("true", "1", "on")
+    plan_mode = (form.get("plan_mode") or "").strip().lower() in ("true", "1", "on")
+    raw_effort = str(form.get("reasoning_effort") or "medium").strip().lower()
+    reasoning_effort = raw_effort if raw_effort in ("low", "medium", "high") else "medium"
+    raw_model_ov = str(form.get("model_override") or "").strip()
+    model_override: tuple[str, str] | None = None
+    if raw_model_ov and ":" in raw_model_ov:
+        ov_p, ov_m = raw_model_ov.split(":", 1)
+        if ov_p.strip().lower() in _ALLOWED_MODEL_PROVIDERS and ov_m.strip():
+            model_override = (ov_p.strip().lower(), ov_m.strip()[:100])
 
     current_user = getattr(request.state, "user", None)
     owner_user_id = str(current_user.id) if current_user else None
@@ -167,6 +202,9 @@ async def chat_stream(request: Request):
             workdir_roots=workdir_roots,
             access_role=m._access_role_of(request),
             trust_mode=trust_mode,
+            plan_mode=plan_mode,
+            model_override=model_override,
+            reasoning_effort=reasoning_effort,
             tenant_id=req_tenant,
         ),
         db=m.db,
@@ -191,15 +229,28 @@ async def chat_stream(request: Request):
                     elif event.type == "thinking":
                         yield f"event: thinking\ndata: {json.dumps(event.text)}\n\n"
                     elif event.type == "status":
+                        status_obj: dict = {
+                            "text": event.text,
+                            "detail": event.detail,
+                            "approval_id": event.approval_id,
+                            "preview": event.preview,
+                        }
+                        if event.data:
+                            status_obj["data"] = event.data
+                        yield f"event: status\ndata: {json.dumps(status_obj)}\n\n"
+                    elif event.type == "tool_start":
                         payload = json.dumps(
-                            {
-                                "text": event.text,
-                                "detail": event.detail,
-                                "approval_id": event.approval_id,
-                                "preview": event.preview,
-                            }
+                            event.data or {"tool": event.text, "detail": event.detail}
                         )
-                        yield f"event: status\ndata: {payload}\n\n"
+                        yield f"event: tool_start\ndata: {payload}\n\n"
+                    elif event.type == "tool_done":
+                        payload = json.dumps(
+                            event.data or {"tool": event.text, "summary": event.detail}
+                        )
+                        yield f"event: tool_done\ndata: {payload}\n\n"
+                    elif event.type == "todo_update":
+                        payload = json.dumps(event.data or {"items": []})
+                        yield f"event: todo_update\ndata: {payload}\n\n"
                     elif event.type == "usage":
                         yield f"event: usage\ndata: {json.dumps(event.usage)}\n\n"
                     elif event.type == "guardrail":
@@ -371,8 +422,41 @@ async def get_chat_session_turns(request: Request, session_id: str):
         raise StarletteHTTPException(status_code=403, detail="forbidden")
     turns = await MemoryManager(
         role="", session_id=session_id, db=m.db, tenant_id=_req_tenant(request)
-    ).load_turns(limit=500)
+    ).load_turns(limit=500, include_meta=True)
     return {"session_id": session_id, "turns": turns}
+
+
+@router.post("/chat-sessions/{session_id}/fork")
+async def fork_chat_session(request: Request, session_id: str):
+    m = get_main()
+    m._require_role(request, "member")
+    req_tenant = _req_tenant(request)
+    store = ChatSessionStore(m.db, tenant_id=req_tenant)
+    if not await store.belongs_to_tenant(session_id) or await _is_reserved_orphan(
+        store, session_id
+    ):
+        raise StarletteHTTPException(status_code=403, detail="forbidden")
+    owner = await store.get_owner(session_id)
+    if not m._can_access_owned_resource(request, owner):
+        raise StarletteHTTPException(status_code=403, detail="forbidden")
+    up_to: int | None = None
+    ctype = (request.headers.get("content-type") or "").lower()
+    if "application/json" in ctype:
+        try:
+            body = await request.json()
+            if isinstance(body, dict) and body.get("up_to_turn_index") is not None:
+                up_to = int(body["up_to_turn_index"])
+        except Exception:  # noqa: BLE001
+            return JSONResponse({"ok": False, "error": "invalid json"}, status_code=400)
+    current_user = getattr(request.state, "user", None)
+    new_owner = str(current_user.id) if current_user else None
+    new_sid = f"sess-fork-{uuid.uuid4().hex[:12]}"
+    forked = await store.fork_session(
+        session_id, new_sid, up_to_turn_index=up_to, owner_user_id=new_owner
+    )
+    if forked is None:
+        return JSONResponse({"ok": False, "error": "session not found"}, status_code=404)
+    return {"ok": True, "session": forked}
 
 
 @router.delete("/chat-sessions/{session_id}")
@@ -508,16 +592,30 @@ async def converse_stream(request: Request):
                     payload = json.dumps({"role": ev.role, "text": ev.text})
                     yield f"event: thinking\ndata: {payload}\n\n"
                 elif ev.type == "status":
-                    payload = json.dumps(
-                        {
-                            "role": ev.role,
-                            "text": ev.text,
-                            "detail": ev.detail,
-                            "approval_id": ev.approval_id,
-                            "preview": ev.preview,
-                        }
+                    status_obj = {
+                        "role": ev.role,
+                        "text": ev.text,
+                        "detail": ev.detail,
+                        "approval_id": ev.approval_id,
+                        "preview": ev.preview,
+                    }
+                    if getattr(ev, "data", None):
+                        status_obj["data"] = ev.data
+                    yield f"event: status\ndata: {json.dumps(status_obj)}\n\n"
+                elif ev.type == "tool_start":
+                    payload = dict(getattr(ev, "data", None) or {"tool": ev.text})
+                    payload["role"] = ev.role
+                    yield f"event: tool_start\ndata: {json.dumps(payload)}\n\n"
+                elif ev.type == "tool_done":
+                    payload = dict(
+                        getattr(ev, "data", None) or {"tool": ev.text, "summary": ev.detail}
                     )
-                    yield f"event: status\ndata: {payload}\n\n"
+                    payload["role"] = ev.role
+                    yield f"event: tool_done\ndata: {json.dumps(payload)}\n\n"
+                elif ev.type == "todo_update":
+                    payload = dict(getattr(ev, "data", None) or {"items": []})
+                    payload["role"] = ev.role
+                    yield f"event: todo_update\ndata: {json.dumps(payload)}\n\n"
                 elif ev.type == "guardrail":
                     payload = json.dumps({"role": ev.role, "text": ev.text, "detail": ev.detail})
                     yield f"event: guardrail\ndata: {payload}\n\n"
@@ -704,3 +802,152 @@ async def answer(request: Request):
         if pg_coord is not None and getattr(pg_coord, "is_healthy", False):
             return {"ok": True, "relayed": True}
     return {"ok": resolved}
+
+
+_MENTION_SKIP_DIRS = frozenset({".git", "node_modules", ".venv", "__pycache__", "data"})
+
+
+@router.get("/context/mentions")
+async def context_mentions(request: Request, q: str = "", session_id: str = "", workdir: str = ""):
+    """Return safe workspace files, active skills, and bots matching `@` mention query."""
+    m = get_main()
+    if m.CONFIG.auth_active:
+        m._require_role(request, "member")
+    req_tenant = _req_tenant(request)
+    needle = (q or "").strip().lower()[:80]
+
+    # Resolve workspace root strictly identically to /workspace/download
+    root_path = m.CONFIG.workspace_root
+    if session_id:
+        store = ChatSessionStore(m.db, tenant_id=req_tenant)
+        if not await store.belongs_to_tenant(session_id) or await _is_reserved_orphan(
+            store, session_id
+        ):
+            raise StarletteHTTPException(status_code=403, detail="forbidden")
+        meta = await store.get_meta(session_id)
+        if req_tenant != "default" and meta is None:
+            raise StarletteHTTPException(status_code=403, detail="forbidden")
+        owner = await store.get_owner(session_id)
+        if not m._can_access_owned_resource(request, owner):
+            raise StarletteHTTPException(status_code=403, detail="forbidden")
+        if meta and (req_tenant != "default" or m.CONFIG.isolate_agent_workspaces):
+            root_path = isolated_workspace_root(
+                m.CONFIG.workspace_root,
+                tenant_id=req_tenant,
+                role=meta.get("role") or "default",
+                isolate_agents=m.CONFIG.isolate_agent_workspaces,
+            )
+        saved_root = await SessionWorkspaceStore(m.db).get(
+            session_id, tenant_id=req_tenant, role=(meta.get("role") if meta else None)
+        )
+        if saved_root:
+            validated, _err = validate_workdir_candidate(saved_root, m._workdir_roots_for(request))
+            if validated:
+                root_path = validated
+    elif req_tenant != "default":
+        root_path = isolated_workspace_root(
+            m.CONFIG.workspace_root,
+            tenant_id=req_tenant,
+            role="default",
+            isolate_agents=m.CONFIG.isolate_agent_workspaces,
+        )
+    if workdir:
+        validated_w, _err = validate_workdir_candidate(workdir, m._workdir_roots_for(request))
+        if validated_w:
+            root_path = validated_w
+
+    files: list[str] = []
+    from pathlib import Path
+
+    base = Path(root_path).resolve()
+    if base.is_dir():
+        scanned = 0
+        for cur_dir, dirs, filenames in os.walk(base):
+            rel_dir = Path(cur_dir).resolve().relative_to(base)
+            depth = 0 if str(rel_dir) == "." else len(rel_dir.parts)
+            dirs[:] = sorted(
+                d for d in dirs if d not in _MENTION_SKIP_DIRS and not d.startswith(".")
+            )
+            if depth >= 4:
+                dirs[:] = []
+            for fname in sorted(filenames):
+                scanned += 1
+                if scanned > 400 or len(files) >= 25:
+                    break
+                if fname.startswith(".") or is_sensitive_name(fname):
+                    continue
+                rel = (rel_dir / fname).as_posix() if str(rel_dir) != "." else fname
+                if not needle or needle in rel.lower():
+                    files.append(rel)
+            if scanned > 400 or len(files) >= 25:
+                break
+
+    skills: list[dict] = []
+    try:
+        rows = await m.db.fetchall(
+            "SELECT DISTINCT skill_name, role FROM skills "
+            "WHERE status='active' AND (tenant_id=? OR (?='default' AND tenant_id IS NULL)) "
+            "ORDER BY skill_name LIMIT 40",
+            (req_tenant, req_tenant),
+        )
+        for r in rows:
+            sname = str(r.get("skill_name") or "")
+            if sname and (not needle or needle in sname.lower()):
+                skills.append({"name": sname, "role": str(r.get("role") or "")})
+                if len(skills) >= 12:
+                    break
+    except Exception:  # noqa: BLE001 — fail-soft skill mentions
+        pass
+
+    meta_map = m.roles_metadata()
+    bots = []
+    for r in m.available_roles():
+        title = meta_map.get(r, [r.upper(), ""])[0]
+        if not needle or needle in r.lower() or needle in title.lower():
+            bots.append({"slug": r, "name": title})
+    return {"files": files, "skills": skills, "bots": bots[:12]}
+
+
+@router.get("/squads")
+async def list_squads(request: Request):
+    m = get_main()
+    squads = await SquadStore(m.db, tenant_id=_req_tenant(request)).list_squads()
+    return {"squads": squads}
+
+
+@router.post("/squads")
+async def create_squad(request: Request):
+    m = get_main()
+    m._require_role(request, "member")
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001
+        return JSONResponse({"ok": False, "error": "invalid json"}, status_code=400)
+    if not isinstance(body, dict):
+        return JSONResponse({"ok": False, "error": "JSON object required"}, status_code=400)
+    parts = body.get("participants") or []
+    if isinstance(parts, str):
+        parts = [p.strip() for p in parts.split(",") if p.strip()]
+    try:
+        squad = await SquadStore(m.db, tenant_id=_req_tenant(request)).save_squad(
+            name=str(body.get("name") or ""),
+            slug=str(body.get("slug") or ""),
+            description=str(body.get("description") or ""),
+            pattern=str(body.get("pattern") or "pipeline"),
+            participants=parts if isinstance(parts, list) else [],
+            rounds=int(body.get("rounds") or 2),
+        )
+    except (ValueError, TypeError) as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+    return {"ok": True, "squad": squad}
+
+
+@router.delete("/squads/{slug}")
+async def remove_squad(request: Request, slug: str):
+    m = get_main()
+    m._require_role(request, "member")
+    try:
+        deleted = await SquadStore(m.db, tenant_id=_req_tenant(request)).delete_squad(slug)
+    except ValueError as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+    return JSONResponse({"ok": deleted}, status_code=200 if deleted else 404)

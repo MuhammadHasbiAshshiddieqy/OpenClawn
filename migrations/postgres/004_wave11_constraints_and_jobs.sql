@@ -25,7 +25,7 @@ DECLARE
     pk_name text;
     pk_cols text[];
 BEGIN
-    SELECT c.conname, array_agg(a.attname ORDER BY k.ord)
+    SELECT c.conname, array_agg(a.attname::text ORDER BY k.ord)
       INTO pk_name, pk_cols
       FROM pg_constraint c
       JOIN pg_class t ON t.oid = c.conrelid
@@ -47,7 +47,7 @@ DECLARE
     rec record;
 BEGIN
     FOR rec IN
-        SELECT c.conname, array_agg(a.attname ORDER BY k.ord) AS cols
+        SELECT c.conname, array_agg(a.attname::text ORDER BY k.ord) AS cols
           FROM pg_constraint c
           JOIN pg_class t ON t.oid = c.conrelid
           JOIN unnest(c.conkey) WITH ORDINALITY AS k(attnum, ord) ON true
@@ -78,7 +78,7 @@ DECLARE
     pk_name text;
     pk_cols text[];
 BEGIN
-    SELECT c.conname, array_agg(a.attname ORDER BY k.ord)
+    SELECT c.conname, array_agg(a.attname::text ORDER BY k.ord)
       INTO pk_name, pk_cols
       FROM pg_constraint c
       JOIN pg_class t ON t.oid = c.conrelid
@@ -101,7 +101,7 @@ DECLARE
     rec record;
 BEGIN
     FOR rec IN
-        SELECT c.conname, array_agg(a.attname ORDER BY k.ord) AS cols
+        SELECT c.conname, array_agg(a.attname::text ORDER BY k.ord) AS cols
           FROM pg_constraint c
           JOIN pg_class t ON t.oid = c.conrelid
           JOIN unnest(c.conkey) WITH ORDINALITY AS k(attnum, ord) ON true
@@ -133,7 +133,7 @@ DECLARE
     rec record;
 BEGIN
     FOR rec IN
-        SELECT c.conname, array_agg(a.attname ORDER BY k.ord) AS cols
+        SELECT c.conname, array_agg(a.attname::text ORDER BY k.ord) AS cols
           FROM pg_constraint c
           JOIN pg_class t ON t.oid = c.conrelid
           JOIN unnest(c.conkey) WITH ORDINALITY AS k(attnum, ord) ON true

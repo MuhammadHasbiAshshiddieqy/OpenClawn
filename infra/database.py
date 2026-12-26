@@ -113,6 +113,7 @@ _ADDED_COLUMNS: dict[str, list[tuple[str, str]]] = {
     "session_turns": [
         ("tenant_id", "TEXT NOT NULL DEFAULT 'default'"),
         ("agent_role", "TEXT NOT NULL DEFAULT ''"),
+        ("meta_json", "TEXT"),
     ],
     "session_workspace": [
         ("tenant_id", "TEXT NOT NULL DEFAULT 'default'"),

@@ -51,7 +51,8 @@ class TodoWriteTool(Tool):
                 r,
             )
         counts = {s: sum(1 for r in rows if r[3] == s) for s in VALID_STATUS}
-        return {"ok": True, "total": len(rows), "counts": counts}
+        items = [{"content": r[2], "status": r[3]} for r in rows]
+        return {"ok": True, "total": len(rows), "counts": counts, "items": items}
 
     def schema(self) -> dict:
         return {

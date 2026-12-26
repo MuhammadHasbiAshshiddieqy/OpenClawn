@@ -7,6 +7,24 @@ pre-release (`-alpha`) menjadi rilis stabil pertama.
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-26
+
+### Summary — Wave 12: T3 Code Thinking & Tool Timeline, Workspace Ergonomics, Orca Bot Studio & PG CI Fix
+- **CI PostgreSQL Fix (`migrations/postgres/004_wave11_constraints_and_jobs.sql`):**
+  - Cast all 5 `array_agg(a.attname ORDER BY k.ord)` calls to `a.attname::text` to resolve `UndefinedFunctionError: operator does not exist: name[] = text[]` on PostgreSQL 16 CI.
+- **Database Schema & Forward Migrations (`44/44` SQLite ↔ PG parity):**
+  - Added `session_turns.meta_json` (persists thinking duration/preview, tool summaries, and plan mode state) and `team_squads` table across both dialects, plus `005_wave12_ux_and_squads.sql` forward migrations and `_COLUMN_MIGRATIONS["session_turns"]`.
+- **T3 Code Thinking & Collapsible Tool Timeline (`core/tool_dispatch.py`, `core/agent_loop.py`, `web/static/chat-timeline.js`):**
+  - Added structured `tool_start`, `tool_done` (duration, verb/target, redacted diff/terminal preview, exit code), and `todo_update` (`items` snapshot) SSE events across single-agent and multi-agent streams, plus optional 1-click `options` buttons for `ask_user`.
+  - Replaced bulky dashed thinking boxes and static yellow tool cards with T3 Code hairline shimmer thinking blocks (live `0.1s` timer, auto-scroll, auto-collapse, history restore, leak-free timer cleanup), grouped consecutive read/search work logs, expandable diff/terminal rows, and live `todo_write` checklists.
+- **T3 Code Workspace & Composer Ergonomics:**
+  - Added **Act / Plan** mode toggle (`plan_mode=True` strictly enforces `_PLAN_MODE_READ_ONLY_TOOLS` fail-closed + 1-click **"Execute Plan →"** action), inline **Model Override** & **Reasoning Effort** pills, **`@file`/`@skill`/`@bot` context mentions** (`GET /context/mentions`, workdir/tenant/owner/sensitive-file guarded), **Right-Side Inspector Drawer** (`Files`, `Trace`, `Session`), and **Fork Thread** (`POST /chat-sessions/{id}/fork` with tenant & owner isolation).
+- **Orca-Grade Bot Studio & Squads (`core/bot_builder.py`, `core/squads.py`, `web/routers/bots.py`, `web/templates/bots.html`):**
+  - Upgraded `/bots` to a split-pane studio with **Refine with Prompt** (`POST /bots/refine`), **Live Test Playground** (`POST /bots/test` via ephemeral in-memory `soul_override` + `SmartRouter(soul=...)` without touching `roles/`), **Import Bot Bundle** (`POST /bots/import`, TOML/JSON/YAML validated via `render_soul_toml`), and per-bot `avatar`, `starter_prompts`, `knowledge_notes`, and `preferred_model`.
+  - Added **In-Chat Quick Bot Creator Modal** (`+ New Bot` / `/create-bot <desc>`) and **Saved Multi-Agent Squad Presets** (`GET/POST/DELETE /squads` + `/squad <slug>`).
+- **Tests & Zero New Runtime Dependencies:**
+  - Added `tests/test_wave12_t3code_orca_ux.py`; full EN/ID i18n parity; zero new runtime dependencies.
+
 ## [1.1.1] - 2026-12-25
 
 ### Summary — Wave 11 Deep Audit Hardening, Multi-Worker Durability, CI/E2E Fixes & UX Polish

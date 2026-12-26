@@ -1,6 +1,19 @@
 // OpenCLAWN Chat Client — single-agent & multi-agent SSE streaming, history,
 // interactive HITL approvals, file drag-drop, and offline-safe markdown rendering.
-const { T, SINGLE_ROLE, SINGLE_TITLE, ROLES_META_BE, ROLES_COLORS_BE = {}, CSRF_TOKEN = '', fillT } = window.OPENCLAWN_DATA;
+const { T, SINGLE_ROLE, SINGLE_TITLE, ROLES_META_BE, ROLES_COLORS_BE = {}, ROLES_STARTER_PROMPTS_BE = {}, ROLES_AVATARS_BE = {}, ROLES_PREFERRED_MODELS_BE = {}, IS_ADMIN = false, CSRF_TOKEN = '', fillT } = window.OPENCLAWN_DATA;
+window.openclawnPlanMode = false;
+const modelOverrideSelect = document.getElementById('model-override-select');
+const reasoningEffortSelect = document.getElementById('reasoning-effort-select');
+const btnModeAct = document.getElementById('btn-mode-act');
+const btnModePlan = document.getElementById('btn-mode-plan');
+function setPlanMode(on) {
+    window.openclawnPlanMode = !!on;
+    if (btnModeAct) { btnModeAct.classList.toggle('active', !on); btnModeAct.setAttribute('aria-pressed', !on ? 'true' : 'false'); }
+    if (btnModePlan) { btnModePlan.classList.toggle('active', !!on); btnModePlan.setAttribute('aria-pressed', on ? 'true' : 'false'); }
+    document.body.classList.toggle('plan-mode-active', !!on);
+}
+if (btnModeAct) btnModeAct.addEventListener('click', function () { setPlanMode(false); });
+if (btnModePlan) btnModePlan.addEventListener('click', function () { setPlanMode(true); });
 let activeRole = SINGLE_ROLE;
 let activeTitle = Array.isArray(SINGLE_TITLE) ? SINGLE_TITLE.slice() : [SINGLE_ROLE.toUpperCase(), ''];
 const BUILTIN_ROLE_SET = new Set(['pm', 'dev', 'qa', 'data', 'security']);
@@ -193,6 +206,37 @@ function singleAgentHeading(name) {
     return /\bagent$/i.test(s) ? s : (s + ' ' + T.agentSuffix);
 }
 
+function refreshEmptyStarterPrompts(roleSlug) {
+    if (!emptyState) return;
+    const suggestBox = emptyState.querySelector('.suggest');
+    const customPrompts = ROLES_STARTER_PROMPTS_BE && Array.isArray(ROLES_STARTER_PROMPTS_BE[roleSlug]) ? ROLES_STARTER_PROMPTS_BE[roleSlug] : [];
+    if (suggestBox && customPrompts.length) {
+        if (!suggestBox.dataset.defaultHtml) suggestBox.dataset.defaultHtml = suggestBox.innerHTML;
+        suggestBox.innerHTML = '';
+        customPrompts.forEach(function (q) {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.textContent = q;
+            btn.addEventListener('click', function () {
+                textarea.value = q;
+                autoGrow();
+                sendMessage();
+            });
+            suggestBox.appendChild(btn);
+        });
+    } else if (suggestBox && suggestBox.dataset.defaultHtml) {
+        suggestBox.innerHTML = suggestBox.dataset.defaultHtml;
+        suggestBox.querySelectorAll('button[data-q]').forEach(function (b) {
+            b.addEventListener('click', function () {
+                textarea.value = b.dataset.q;
+                autoGrow();
+                sendMessage();
+            });
+        });
+    }
+}
+refreshEmptyStarterPrompts(activeRole);
+
 function setActiveRole(nextRole) {
     if (!nextRole) return;
     activeRole = nextRole;
@@ -200,6 +244,11 @@ function setActiveRole(nextRole) {
     activeTitle = [meta[0] || nextRole.toUpperCase(), meta[1] || ''];
     form.role.value = nextRole;
     if (typeof syncModeUI === 'function') syncModeUI();
+    if (modelOverrideSelect) {
+        const pref = (ROLES_PREFERRED_MODELS_BE && ROLES_PREFERRED_MODELS_BE[nextRole]) || '';
+        modelOverrideSelect.value = Array.from(modelOverrideSelect.options).some(function (o) { return o.value === pref; }) ? pref : '';
+    }
+    refreshEmptyStarterPrompts(nextRole);
     document.querySelectorAll('.role-link').forEach(function (link) {
         link.classList.toggle('active', link.getAttribute('href') === '/?role=' + nextRole);
     });
@@ -207,6 +256,7 @@ function setActiveRole(nextRole) {
 }
 
 function resetChatToEmpty() {
+    if (typeof clearAllThinkingTimers === 'function') clearAllThinkingTimers();
     if (activeSingle) {
         try { activeSingle.abort(); } catch (_) {}
         activeSingle = null;
@@ -223,6 +273,7 @@ function resetChatToEmpty() {
     if (budgetMeter) budgetMeter.hidden = true;
     userScrolledUp = false;
     if (typeof clearPendingImages === 'function') clearPendingImages();
+    if (typeof resetInspector === 'function') resetInspector();
     endAnswerMode();
     if (textarea) textarea.focus();
 }
@@ -344,8 +395,9 @@ function newAssistantBubble(role) {
         header.className = 'msg-header';
         const customColor = customRoleColor(role);
         const dotStyle = customColor ? ' style="background:' + customColor + ';"' : '';
+        const avatar = (ROLES_AVATARS_BE && ROLES_AVATARS_BE[role]) || '';
         header.innerHTML =
-            '<span class="role-dot"' + dotStyle + '></span>' +
+            (avatar ? '<span class="role-avatar">' + escapeHtml(avatar) + '</span>' : '<span class="role-dot"' + dotStyle + '></span>') +
             '<span class="role-name">' + escapeHtml(meta.label) + '</span>' +
             '<span class="role-desc">— ' + escapeHtml(meta.desc) + '</span>';
         wrap.appendChild(header);
@@ -360,47 +412,18 @@ function newAssistantBubble(role) {
     return body;
 }
 
-function appendThinking(bodyEl, piece) {
-    const wrap = bodyEl.parentElement;
-    let det = wrap.querySelector('.think-block');
-    if (!det) {
-        det = document.createElement('details');
-        det.className = 'think-block';
-        det.open = true;
-        det.innerHTML = '<summary><span class="think-spin"></span> ' + escapeHtml(T.thinkingLabel) + '</summary>'
-                      + '<div class="think-body"></div>';
-        wrap.insertBefore(det, bodyEl);
-        det.dataset.raw = '';
-    }
-    det.dataset.raw += piece;
-    det.querySelector('.think-body').innerHTML = renderMarkdown(det.dataset.raw);
-    smartScroll();
-}
-
-function collapseThinking(bodyEl) {
-    const det = bodyEl.parentElement.querySelector('.think-block');
-    if (det && det.open) {
-        det.open = false;
-        det.classList.add('done');
-        const sum = det.querySelector('summary');
-        if (sum) sum.textContent = T.thinkingDone;
-    }
-}
-
 function handleStatus(s, beforeEl) {
     if (s.text === 'question') {
         appendAction(statusLabel(s.text, s.detail), 'ask', beforeEl);
+        if (s.data && Array.isArray(s.data.options) && s.data.options.length && typeof renderQuestionOptions === 'function') {
+            renderQuestionOptions(s.data.options, beforeEl);
+        }
         beginAnswerMode(s.detail);
         return;
     }
     if (s.text === 'thinking') {
         showStatus(statusLabel(s.text, s.detail));
-    } else if (s.text === 'tool') {
-        const input = s.input || {};
-        appendToolCard(s.detail, input, s.approval || '', beforeEl);
-        showStatus(statusLabel(s.text, s.detail));
-    } else if (s.text === 'tool_trusted') {
-        appendToolCard(s.detail, {}, 'trusted', beforeEl);
+    } else if (s.text === 'tool' || s.text === 'tool_trusted') {
         showStatus(statusLabel(s.text, s.detail));
     } else if (s.text === 'approval') {
         appendApprovalCard(s.detail, s.approval_id, beforeEl, s.preview);
@@ -434,6 +457,9 @@ async function runSingle(message, images) {
         session_id: form.session_id.value,
         workdir: currentWorkdir(),
         trust_mode: currentTrustMode(),
+        plan_mode: window.openclawnPlanMode ? '1' : '0',
+        model_override: (modelOverrideSelect && modelOverrideSelect.value) || '',
+        reasoning_effort: (reasoningEffortSelect && reasoningEffortSelect.value) || 'medium',
     });
     if (attached.length > 0) {
         params.set('images_json', JSON.stringify(attached));
@@ -446,6 +472,7 @@ async function runSingle(message, images) {
 
     const mySessionId = form.session_id.value;
     const bodyEl = newAssistantBubble(form.role.value);
+    if (window.openclawnPlanMode) bodyEl.dataset.planMode = '1';
     const wrapEl = bodyEl.parentElement;
     let raw = '';
     let guardrailBlocked = false;
@@ -485,6 +512,12 @@ async function runSingle(message, images) {
                 showStatus('<span class="status-tag think">' + T.statusGen + '</span> ' + T.statusWriting);
             } else if (evType === 'status') {
                 try { handleStatus(JSON.parse(data), wrapEl); } catch (_) {}
+            } else if (evType === 'tool_start') {
+                try { if (typeof handleToolStart === 'function') handleToolStart(JSON.parse(data), wrapEl); } catch (_) {}
+            } else if (evType === 'tool_done') {
+                try { if (typeof handleToolDone === 'function') handleToolDone(JSON.parse(data), wrapEl); } catch (_) {}
+            } else if (evType === 'todo_update') {
+                try { if (typeof handleTodoUpdate === 'function') handleTodoUpdate(JSON.parse(data), wrapEl); } catch (_) {}
             } else if (evType === 'subagent') {
                 try { handleSubagentEvent(JSON.parse(data), wrapEl); } catch (_) {}
             } else if (evType === 'usage') {
@@ -544,6 +577,7 @@ async function runSingle(message, images) {
         }
         hideStatus();
     } finally {
+        if (typeof collapseThinking === 'function') collapseThinking(bodyEl);
         endAnswerMode();
         activeSingle = null;
         if (stopBtn) stopBtn.hidden = true;
@@ -611,6 +645,15 @@ async function runConversation(message, pattern) {
                 scheduleMarkdownRender(currentBody, currentRaw);
             } else if (evType === 'status') {
                 handleStatus(d, currentWrap);
+            } else if (evType === 'tool_start') {
+                if (!currentBody) { currentBody = newAssistantBubble(d.role); currentWrap = currentBody.parentElement; }
+                if (typeof handleToolStart === 'function') handleToolStart(d, currentWrap);
+            } else if (evType === 'tool_done') {
+                if (!currentBody) { currentBody = newAssistantBubble(d.role); currentWrap = currentBody.parentElement; }
+                if (typeof handleToolDone === 'function') handleToolDone(d, currentWrap);
+            } else if (evType === 'todo_update') {
+                if (!currentBody) { currentBody = newAssistantBubble(d.role); currentWrap = currentBody.parentElement; }
+                if (typeof handleTodoUpdate === 'function') handleTodoUpdate(d, currentWrap);
             } else if (evType === 'subagent') {
                 handleSubagentEvent(d, currentWrap);
             } else if (evType === 'guardrail') {
@@ -660,6 +703,7 @@ async function runConversation(message, pattern) {
         }
         hideStatus();
     } finally {
+        if (currentBody && typeof collapseThinking === 'function') collapseThinking(currentBody);
         if (form.session_id.value === mySessionId) finalizeBody(currentBody);
         endAnswerMode();
         activeConvo = null;
@@ -783,6 +827,12 @@ form.addEventListener('submit', function (e) {
 });
 
 textarea.addEventListener('keydown', function (e) {
+    if (mentionMenu && !mentionMenu.hidden) {
+        if (e.key === 'ArrowDown') { e.preventDefault(); moveMentionSelection(1); return; }
+        if (e.key === 'ArrowUp') { e.preventDefault(); moveMentionSelection(-1); return; }
+        if (e.key === 'Enter' || e.key === 'Tab') { e.preventDefault(); runMentionItem(mentionIdx); return; }
+        if (e.key === 'Escape') { e.preventDefault(); hideMentionMenu(); return; }
+    }
     if (slashMenu && !slashMenu.hidden) {
         if (e.key === 'ArrowDown') { e.preventDefault(); moveSlashSelection(1); return; }
         if (e.key === 'ArrowUp') { e.preventDefault(); moveSlashSelection(-1); return; }
@@ -883,6 +933,7 @@ fetch('/prompts/list')
 function buildSlashCommands() {
     const items = [
         { cmd: '/new', desc: T.slashNew || 'Start a fresh chat session', run: function () { if (typeof startNewChat === 'function') startNewChat(); else resetChatToEmpty(); } },
+        { cmd: '/plan', desc: T.slashPlan || 'Toggle Plan (read-only) mode', run: function () { setPlanMode(!window.openclawnPlanMode); toast((window.openclawnPlanMode ? 'Plan' : 'Act') + ' mode', 'info'); } },
         { cmd: '/trust', desc: T.slashTrust || 'Toggle session Trust Mode', run: function () { if (trustToggle) { trustToggle.checked = !trustToggle.checked; toast('Trust mode: ' + (trustToggle.checked ? 'ON' : 'OFF'), 'info'); } } },
         { cmd: '/mode single', desc: T.slashMode || 'Switch mode', run: function () { modeSelect.value = 'single'; syncModeUI(); } },
         { cmd: '/mode pipeline', desc: T.slashMode || 'Switch mode', run: function () { modeSelect.value = 'pipeline'; syncModeUI(); } },
@@ -892,6 +943,23 @@ function buildSlashCommands() {
         { cmd: '/prompts', desc: 'Open Prompt Library', run: function () { window.location.href = '/prompts'; } },
         { cmd: '/approvals', desc: 'Open Approvals Center', run: function () { window.location.href = '/approvals/center'; } },
     ];
+    if (IS_ADMIN) {
+        items.push({
+            cmd: '/create-bot',
+            desc: T.slashCreateBot || 'Open Quick Bot Creator',
+            run: function (rawArgs) {
+                if (typeof openQuickBotModal === 'function') openQuickBotModal(rawArgs || '');
+                else window.location.href = '/bots';
+            },
+        });
+    }
+    savedSquads.forEach(function (sq) {
+        items.push({
+            cmd: '/squad ' + sq.slug,
+            desc: (T.slashSquad || 'Squad') + ' — ' + sq.name,
+            run: function () { applySquadPreset(sq); },
+        });
+    });
     savedPrompts.forEach(function (p) {
         items.push({
             cmd: '/prompt ' + p.slug,
@@ -947,10 +1015,13 @@ function moveSlashSelection(delta) {
 
 function runSlashItem(idx) {
     const it = slashItems[idx];
+    const rawVal = textarea.value.trim();
+    const spaceIdx = rawVal.indexOf(' ');
+    const trailing = spaceIdx !== -1 ? rawVal.slice(spaceIdx + 1).trim() : '';
     hideSlashMenu();
     textarea.value = '';
     autoGrow();
-    if (it && typeof it.run === 'function') it.run();
+    if (it && typeof it.run === 'function') it.run(trailing);
 }
 
 function updateSlashMenu() {
@@ -959,7 +1030,10 @@ function updateSlashMenu() {
     if (!val.startsWith('/') || val.includes('\n')) { hideSlashMenu(); return; }
     const q = val.trim().toLowerCase();
     const all = buildSlashCommands();
-    slashItems = all.filter(function (it) { return it.cmd.toLowerCase().indexOf(q) !== -1; });
+    slashItems = all.filter(function (it) {
+        const c = it.cmd.toLowerCase();
+        return c.indexOf(q) !== -1 || (c === '/create-bot' && q.startsWith('/create-bot '));
+    });
     if (!slashItems.length) { hideSlashMenu(); return; }
     slashIdx = 0;
     slashMenu.innerHTML = '';
@@ -974,6 +1048,266 @@ function updateSlashMenu() {
     slashMenu.hidden = false;
 }
 textarea.addEventListener('input', updateSlashMenu);
+
+// ── Saved Squad Presets (Orca multi-agent teams) ─────────────────────────
+let savedSquads = [];
+const squadChipsEl = document.getElementById('squad-chips');
+const saveSquadBtn = document.getElementById('save-squad-btn');
+
+function applySquadPreset(sq) {
+    if (!sq) return;
+    modeSelect.value = sq.pattern || 'pipeline';
+    const want = new Set(sq.participants || []);
+    chips.forEach(function (c) { c.classList.toggle('active', want.has(c.dataset.role)); });
+    rounds = Math.min(5, Math.max(1, Number(sq.rounds || 1)));
+    if (roundsVal) roundsVal.textContent = String(rounds);
+    syncModeUI();
+}
+
+function renderSquadChips() {
+    if (!squadChipsEl) return;
+    squadChipsEl.innerHTML = '';
+    savedSquads.forEach(function (sq) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'role-chip squad-chip';
+        btn.title = sq.description || (sq.pattern + ': ' + (sq.participants || []).join(' → '));
+        btn.textContent = sq.name;
+        btn.addEventListener('click', function () { applySquadPreset(sq); });
+        squadChipsEl.appendChild(btn);
+    });
+}
+
+function loadSquads() {
+    fetch('/squads')
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (d) {
+            if (d && Array.isArray(d.squads)) {
+                savedSquads = d.squads;
+                renderSquadChips();
+            }
+        })
+        .catch(function () {});
+}
+loadSquads();
+
+if (saveSquadBtn) {
+    saveSquadBtn.addEventListener('click', async function () {
+        const name = window.prompt(T.squadNamePrompt || 'Squad name:');
+        if (!name || !name.trim()) return;
+        const parts = activeRoles();
+        try {
+            const resp = await fetch('/squads', {
+                method: 'POST',
+                headers: Object.assign(
+                    { 'Content-Type': 'application/json' },
+                    CSRF_TOKEN ? { 'X-CSRF-Token': CSRF_TOKEN } : {}
+                ),
+                body: JSON.stringify({
+                    name: name.trim(),
+                    pattern: modeSelect.value === 'single' ? 'pipeline' : modeSelect.value,
+                    participants: parts,
+                    rounds,
+                }),
+            });
+            const data = await resp.json();
+            if (!resp.ok || !data.ok) throw new Error(data.error || ('HTTP ' + resp.status));
+            if (typeof toast === 'function') toast(T.squadSaved || 'Squad saved', 'success');
+            loadSquads();
+        } catch (err) {
+            if (typeof toast === 'function') toast(err.message, 'error');
+        }
+    });
+}
+
+// ── `@` Context Mentions autocomplete ────────────────────────────────────
+const mentionMenu = document.getElementById('mention-menu');
+let mentionItems = [];
+let mentionIdx = 0;
+let mentionTimer = null;
+let mentionTokenStart = -1;
+
+function hideMentionMenu() {
+    if (mentionMenu) mentionMenu.hidden = true;
+    mentionItems = [];
+    mentionIdx = 0;
+    mentionTokenStart = -1;
+}
+
+function moveMentionSelection(delta) {
+    if (!mentionItems.length || !mentionMenu) return;
+    mentionIdx = (mentionIdx + delta + mentionItems.length) % mentionItems.length;
+    mentionMenu.querySelectorAll('.slash-item').forEach(function (el, i) {
+        el.classList.toggle('active', i === mentionIdx);
+        if (i === mentionIdx && el.scrollIntoView) el.scrollIntoView({ block: 'nearest' });
+    });
+}
+
+function runMentionItem(idx) {
+    const it = mentionItems[idx];
+    const start = mentionTokenStart;
+    hideMentionMenu();
+    if (!it) return;
+    if (it.kind === 'bot') {
+        if (it.value !== activeRole && typeof startNewChat === 'function') {
+            setActiveRole(it.value);
+            startNewChat();
+        } else {
+            setActiveRole(it.value);
+        }
+        const cur = textarea.value;
+        const pos = textarea.selectionStart || cur.length;
+        textarea.value = cur.slice(0, start) + cur.slice(pos);
+        autoGrow();
+        return;
+    }
+    const token = it.kind === 'skill' ? ('@skill:' + it.value + ' ') : ('@' + it.value + ' ');
+    const cur = textarea.value;
+    const pos = textarea.selectionStart || cur.length;
+    textarea.value = cur.slice(0, start) + token + cur.slice(pos);
+    autoGrow();
+    textarea.focus();
+}
+
+function updateMentionMenu() {
+    if (!mentionMenu) return;
+    const pos = textarea.selectionStart || textarea.value.length;
+    const before = textarea.value.slice(0, pos);
+    const m = /(?:^|\s)@([^\s@]{0,60})$/.exec(before);
+    if (!m) { hideMentionMenu(); return; }
+    mentionTokenStart = before.lastIndexOf('@');
+    const q = m[1] || '';
+    clearTimeout(mentionTimer);
+    mentionTimer = setTimeout(async function () {
+        try {
+            const url = '/context/mentions?q=' + encodeURIComponent(q) +
+                '&session_id=' + encodeURIComponent(form.session_id.value || '') +
+                '&workdir=' + encodeURIComponent(currentWorkdir());
+            const resp = await fetch(url);
+            if (!resp.ok) { hideMentionMenu(); return; }
+            const d = await resp.json();
+            const built = [];
+            (d.files || []).slice(0, 8).forEach(function (f) {
+                built.push({ kind: 'file', label: '@' + f, desc: T.mentionFiles || 'File', value: f });
+            });
+            (d.skills || []).slice(0, 5).forEach(function (s) {
+                built.push({ kind: 'skill', label: '@skill:' + s.name, desc: (T.mentionSkills || 'Skill') + (s.role ? ' · ' + s.role : ''), value: s.name });
+            });
+            (d.bots || []).slice(0, 5).forEach(function (b) {
+                built.push({ kind: 'bot', label: '@' + b.slug, desc: (T.mentionBots || 'Bot') + ' — ' + b.name, value: b.slug });
+            });
+            mentionItems = built;
+            if (!built.length) { hideMentionMenu(); return; }
+            mentionIdx = 0;
+            mentionMenu.innerHTML = '';
+            built.forEach(function (it, i) {
+                const btn = document.createElement('button');
+                btn.type = 'button';
+                btn.className = 'slash-item' + (i === 0 ? ' active' : '');
+                btn.innerHTML = '<code>' + escapeHtml(it.label) + '</code><span class="slash-desc">' + escapeHtml(it.desc) + '</span>';
+                btn.addEventListener('click', function () { runMentionItem(i); });
+                mentionMenu.appendChild(btn);
+            });
+            mentionMenu.hidden = false;
+        } catch (_) {
+            hideMentionMenu();
+        }
+    }, 140);
+}
+textarea.addEventListener('input', updateMentionMenu);
+
+// ── In-Chat Quick Bot Creator Modal (Orca-style) ─────────────────────────
+const quickBotModal = document.getElementById('quick-bot-modal');
+const quickBotPrompt = document.getElementById('quick-bot-prompt');
+const quickBotPreview = document.getElementById('quick-bot-preview');
+const quickBotCancel = document.getElementById('quick-bot-cancel');
+const quickBotGenBtn = document.getElementById('quick-bot-gen-btn');
+const quickBotCreateBtn = document.getElementById('quick-bot-create-btn');
+const sidebarNewBotBtn = document.getElementById('sidebar-new-bot-btn');
+
+function openQuickBotModal(prefill) {
+    if (!quickBotModal) return;
+    quickBotModal.hidden = false;
+    if (quickBotPreview) quickBotPreview.hidden = true;
+    if (quickBotPrompt) { quickBotPrompt.value = prefill || ''; quickBotPrompt.focus(); }
+}
+function closeQuickBotModal() {
+    if (quickBotModal) quickBotModal.hidden = true;
+}
+if (sidebarNewBotBtn && quickBotModal && IS_ADMIN) {
+    sidebarNewBotBtn.addEventListener('click', function (e) {
+        e.preventDefault();
+        openQuickBotModal();
+    });
+}
+if (quickBotCancel) quickBotCancel.addEventListener('click', closeQuickBotModal);
+if (quickBotModal) {
+    quickBotModal.addEventListener('click', function (e) {
+        if (e.target === quickBotModal) closeQuickBotModal();
+    });
+}
+if (quickBotGenBtn && quickBotPrompt) {
+    quickBotGenBtn.addEventListener('click', async function () {
+        const prompt = quickBotPrompt.value.trim();
+        if (!prompt) { quickBotPrompt.focus(); return; }
+        quickBotGenBtn.disabled = true;
+        try {
+            const resp = await fetch('/bots/generate', {
+                method: 'POST',
+                headers: Object.assign(
+                    { 'Content-Type': 'application/json' },
+                    CSRF_TOKEN ? { 'X-CSRF-Token': CSRF_TOKEN } : {}
+                ),
+                body: JSON.stringify({ prompt, use_llm: false }),
+            });
+            const data = await resp.json();
+            if (!resp.ok || !data.ok) throw new Error(data.error || ('HTTP ' + resp.status));
+            const b = data.bot || {};
+            if (quickBotPreview) {
+                quickBotPreview.innerHTML =
+                    '<strong>' + escapeHtml(b.name || '') + '</strong> <code>' + escapeHtml(b.slug || '') + '</code>' +
+                    '<div class="muted">' + escapeHtml(b.description || '') + '</div>' +
+                    '<div class="muted">' + escapeHtml((b.tools || []).length + ' tools · ' + (b.policy_preset || 'standard')) + '</div>';
+                quickBotPreview.hidden = false;
+            }
+        } catch (err) {
+            if (typeof toast === 'function') toast(err.message, 'error');
+        } finally {
+            quickBotGenBtn.disabled = false;
+        }
+    });
+}
+if (quickBotCreateBtn && quickBotPrompt) {
+    quickBotCreateBtn.addEventListener('click', async function () {
+        const prompt = quickBotPrompt.value.trim();
+        if (!prompt) { quickBotPrompt.focus(); return; }
+        quickBotCreateBtn.disabled = true;
+        try {
+            const fd = new URLSearchParams({ prompt, use_llm: '0' });
+            const resp = await fetch('/bots/quick-create', {
+                method: 'POST',
+                headers: Object.assign(
+                    { Accept: 'application/json' },
+                    CSRF_TOKEN ? { 'X-CSRF-Token': CSRF_TOKEN } : {}
+                ),
+                body: fd,
+            });
+            const data = await resp.json();
+            if (!resp.ok || !data.ok) throw new Error(data.error || ('HTTP ' + resp.status));
+            window.location.href = data.chat_url || ('/?role=' + encodeURIComponent(data.bot.slug));
+        } catch (err) {
+            if (typeof toast === 'function') toast(err.message, 'error');
+            quickBotCreateBtn.disabled = false;
+        }
+    });
+}
+document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape' && quickBotModal && !quickBotModal.hidden) {
+        e.stopImmediatePropagation();
+        e.stopPropagation();
+        closeQuickBotModal();
+    }
+});
 
 // ── Toast notifications ──────────────────────────────────────────────────
 let toastContainer = document.getElementById('toast-container');
@@ -1001,6 +1335,12 @@ document.addEventListener('keydown', function (e) {
     const cmdOpen = document.getElementById('cmd-palette');
     const confirmOpen = document.getElementById('confirm-modal');
     if ((cmdOpen && !cmdOpen.hidden) || (confirmOpen && !confirmOpen.hidden)) return;
+    if (mentionMenu && !mentionMenu.hidden) {
+        if (e.key === 'ArrowDown') { e.preventDefault(); moveMentionSelection(1); return; }
+        if (e.key === 'ArrowUp') { e.preventDefault(); moveMentionSelection(-1); return; }
+        if (e.key === 'Enter' || e.key === 'Tab') { e.preventDefault(); runMentionItem(mentionIdx); return; }
+        if (e.key === 'Escape') { e.preventDefault(); hideMentionMenu(); return; }
+    }
     if (slashMenu && !slashMenu.hidden) { hideSlashMenu(); return; }
     if ((activeSingle || activeConvo) && stopBtn && !stopBtn.hidden) {
         stopBtn.click();

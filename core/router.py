@@ -84,9 +84,10 @@ class SmartRouter:
         soul_path: str | None = None,
         threshold_offset: int = 0,
         config: AppConfig = CONFIG,
+        soul: dict | None = None,
     ):
         self.role = role
-        soul = self._load_soul(role, soul_path)
+        soul = soul if isinstance(soul, dict) else self._load_soul(role, soul_path)
         routing_cfg = soul.get("routing", {})
         self.prefer_local: bool = routing_cfg.get("prefer_local", False)
         self.soul_upgrade_kw: list[str] = routing_cfg.get("upgrade_keywords", [])

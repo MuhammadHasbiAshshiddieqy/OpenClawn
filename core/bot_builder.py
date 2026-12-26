@@ -39,6 +39,50 @@ def _toml_str(value: object) -> str:
     return json.dumps(str(value), ensure_ascii=False).replace("\x7f", "\\u007f")
 
 
+_ALLOWED_MODEL_PROVIDERS = frozenset({"ollama", "anthropic", "gemini", "openai", "openai_compat"})
+MAX_IMPORT_BYTES = 64 * 1024
+
+
+def _clean_avatar(raw: object) -> str:
+    val = re.sub(r"[<>&\"'\x00-\x1f\x7f]", "", str(raw or "")).strip()
+    return val[:8]
+
+
+def _clean_starter_prompts(raw: object) -> list[str]:
+    items: list[str] = []
+    if isinstance(raw, str):
+        lines = raw.splitlines()
+    elif isinstance(raw, (list, tuple)):
+        lines = [str(x) for x in raw]
+    else:
+        return []
+    for line in lines:
+        cleaned = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", "", str(line)).strip()
+        if cleaned and cleaned not in items:
+            items.append(cleaned[:160])
+        if len(items) >= 4:
+            break
+    return items
+
+
+def _clean_knowledge_notes(raw: object) -> str:
+    return re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", "", str(raw or "")).strip()[:4000]
+
+
+def _clean_preferred_model(raw: object) -> str:
+    val = str(raw or "").strip()
+    if not val or ":" not in val:
+        return ""
+    prov, model = val.split(":", 1)
+    prov = prov.strip().lower()
+    model = model.strip()
+    if prov not in _ALLOWED_MODEL_PROVIDERS or not model or len(model) > 100:
+        return ""
+    if any(ch.isspace() or ord(ch) < 0x20 for ch in model):
+        return ""
+    return f"{prov}:{model}"
+
+
 def _extract_contract_section(raw_toml: str) -> str:
     lines = raw_toml.splitlines()
     start = None
@@ -584,6 +628,13 @@ def synthesize_bot_from_prompt(prompt: str) -> dict:
         "slug": slug,
         "description": desc,
         "color": color,
+        "avatar": "",
+        "starter_prompts": [
+            f"Help me with: {desc[:60]}" if desc else f"What can {name} help with?",
+            "Break this task into clear steps and verify risks",
+        ],
+        "knowledge_notes": "",
+        "preferred_model": "",
         "system_prompt": system_prompt,
         "tools": tools,
         "prefer_local": prefer_local,
@@ -665,6 +716,12 @@ async def generate_bot_from_prompt(
         "slug": _slugify(str(parsed.get("slug") or fallback["slug"])),
         "description": str(parsed.get("description") or fallback["description"]).strip()[:96],
         "color": _safe_color(str(parsed.get("color") or fallback["color"])),
+        "avatar": _clean_avatar(parsed.get("avatar")),
+        "starter_prompts": _clean_starter_prompts(
+            parsed.get("starter_prompts") or fallback.get("starter_prompts")
+        ),
+        "knowledge_notes": _clean_knowledge_notes(parsed.get("knowledge_notes")),
+        "preferred_model": _clean_preferred_model(parsed.get("preferred_model")),
         "system_prompt": str(parsed.get("system_prompt") or fallback["system_prompt"]).strip(),
         "tools": tools,
         "prefer_local": bool(parsed.get("prefer_local", fallback["prefer_local"])),
@@ -684,6 +741,10 @@ def render_soul_toml(spec: dict) -> str:
     name = str(spec.get("name") or slug.upper()).strip()[:64]
     desc = str(spec.get("description") or "").strip()[:120]
     color = _safe_color(str(spec.get("color") or ACCENT_PALETTE[0]))
+    avatar = _clean_avatar(spec.get("avatar"))
+    starter_prompts = _clean_starter_prompts(spec.get("starter_prompts"))
+    knowledge_notes = _clean_knowledge_notes(spec.get("knowledge_notes"))
+    preferred_model = _clean_preferred_model(spec.get("preferred_model"))
     system_prompt = str(spec.get("system_prompt") or "").strip()
     if not system_prompt:
         raise ValueError("System prompt wajib diisi")
@@ -714,6 +775,14 @@ def render_soul_toml(spec: dict) -> str:
         f"color = {_toml_str(color)}",
         f"custom = {'true' if is_custom else 'false'}",
         f"policy_preset = {_toml_str(policy_preset)}",
+    ]
+    if avatar:
+        lines.append(f"avatar = {_toml_str(avatar)}")
+    if starter_prompts:
+        lines.append("starter_prompts = [" + ", ".join(_toml_str(p) for p in starter_prompts) + "]")
+    if knowledge_notes:
+        lines.append(f"knowledge_notes = {_toml_str(knowledge_notes)}")
+    lines += [
         "",
         "[system_prompt]",
         f"content = {_toml_str(system_prompt)}",
@@ -725,11 +794,230 @@ def render_soul_toml(spec: dict) -> str:
         f"prefer_local = {'true' if prefer_local else 'false'}",
         "upgrade_keywords = [" + ", ".join(_toml_str(k) for k in upgrade_kw) + "]",
     ]
+    if preferred_model:
+        lines.append(f"preferred_model = {_toml_str(preferred_model)}")
     rendered = "\n".join(lines) + "\n"
     if policy:
         rendered += "\n" + generate_policy_toml_block(policy)
     tomllib.loads(rendered)  # validasi keras sebelum ditulis ke disk
     return rendered
+
+
+def build_soul_dict_from_spec(spec: dict) -> dict:
+    """Compile a draft bot spec into an in-memory soul dict without touching disk."""
+    safe_slug = _slugify(str(spec.get("slug") or "draft-bot")) or "draft-bot"
+    if not SLUG_RE.match(safe_slug):
+        safe_slug = "draft-bot"
+    toml_text = render_soul_toml({**spec, "slug": safe_slug})
+    return tomllib.loads(toml_text)
+
+
+async def refine_bot_spec(
+    current_spec: dict,
+    instruction: str,
+    *,
+    llm=None,
+    use_llm: bool = False,
+) -> dict:
+    """Iteratively refine a draft bot spec from natural-language feedback."""
+    instr = (instruction or "").strip()
+    base = {
+        "name": str(current_spec.get("name") or "Custom Bot").strip()[:64],
+        "slug": _slugify(str(current_spec.get("slug") or "custom-bot")) or "custom-bot",
+        "description": str(current_spec.get("description") or "").strip()[:120],
+        "color": _safe_color(str(current_spec.get("color") or ACCENT_PALETTE[0])),
+        "avatar": _clean_avatar(current_spec.get("avatar")),
+        "starter_prompts": _clean_starter_prompts(current_spec.get("starter_prompts")),
+        "knowledge_notes": _clean_knowledge_notes(current_spec.get("knowledge_notes")),
+        "preferred_model": _clean_preferred_model(current_spec.get("preferred_model")),
+        "system_prompt": str(current_spec.get("system_prompt") or "").strip()
+        or "You are a helpful specialized assistant.",
+        "tools": _sanitize_tools(current_spec.get("tools") or []),
+        "prefer_local": bool(current_spec.get("prefer_local", True)),
+        "upgrade_keywords": [
+            str(k).strip().lower()
+            for k in (current_spec.get("upgrade_keywords") or [])
+            if str(k).strip()
+        ],
+        "policy_preset": (
+            str(current_spec.get("policy_preset") or "standard").strip()
+            if str(current_spec.get("policy_preset") or "standard").strip() in POLICY_PRESETS
+            else "standard"
+        ),
+        "source": "heuristic",
+    }
+    if not instr:
+        return base
+
+    low = instr.lower()
+    if any(k in low for k in ("read-only", "read only", "readonly", "jangan edit", "tanpa edit")):
+        base["policy_preset"] = "readonly"
+        base["tools"] = [t for t in base["tools"] if t in _READ_ONLY_TOOLS]
+    if any(k in low for k in ("strict", "ketat")):
+        base["policy_preset"] = "strict"
+    if any(k in low for k in ("ringkas", "concise", "singkat", "brief", "short")):
+        if "Keep answers concise" not in base["system_prompt"]:
+            base["system_prompt"] += (
+                "\n- Keep answers concise, bulleted, and straight to the point."
+            )
+    if any(k in low for k in ("indonesia", "bahasa indonesia")):
+        if "Respond in Indonesian" not in base["system_prompt"]:
+            base["system_prompt"] += (
+                "\n- Respond in Indonesian unless the user writes in another language."
+            )
+    if any(k in low for k in ("lokal", "local only", "local-first")):
+        base["prefer_local"] = True
+    # Allow explicit tool toggles by known tool name
+    for tool_name in sorted(TOOL_REGISTRY.keys()):
+        if tool_name in low:
+            if any(w in low for w in ("hapus", "remove", "drop", "disable", "tanpa")):
+                base["tools"] = [t for t in base["tools"] if t != tool_name]
+            elif any(w in low for w in ("tambah", "add", "enable", "pakai", "use")):
+                if tool_name not in base["tools"]:
+                    base["tools"].append(tool_name)
+    base["tools"] = _sanitize_tools(base["tools"])
+    if base["policy_preset"] == "readonly":
+        base["tools"] = [t for t in base["tools"] if t in _READ_ONLY_TOOLS]
+
+    if not use_llm or llm is None:
+        return base
+
+    sys_msg = (
+        "Refine the provided AI bot JSON specification based on the user's instruction. "
+        "Return ONLY valid JSON with keys: name, slug, description, color, avatar, "
+        "starter_prompts (array<=4), knowledge_notes, preferred_model, system_prompt, "
+        f"tools (subset of: {', '.join(sorted(TOOL_REGISTRY.keys()))}), "
+        'prefer_local (boolean), upgrade_keywords (array<=8), policy_preset ("standard"|"readonly"|"strict").'
+    )
+    user_msg = f"Current spec:\n{json.dumps(base, ensure_ascii=False)}\n\nInstruction:\n{instr}"
+    chunks: list[str] = []
+    try:
+        async for ch in llm.stream_with_fallback(
+            "ollama",
+            "gemma4:e4b",
+            [{"role": "system", "content": sys_msg}, {"role": "user", "content": user_msg}],
+            None,
+            1024,
+        ):
+            if getattr(ch, "type", None) == "text":
+                chunks.append(ch.text)
+    except Exception:  # noqa: BLE001 — fall back to deterministic refinement
+        return base
+
+    parsed = _extract_json_object("".join(chunks))
+    if not parsed:
+        return base
+    preset = str(parsed.get("policy_preset") or base["policy_preset"]).strip()
+    if preset not in POLICY_PRESETS:
+        preset = base["policy_preset"]
+    raw_tools = parsed.get("tools")
+    tools = _sanitize_tools(raw_tools) if isinstance(raw_tools, (list, tuple)) else base["tools"]
+    if preset == "readonly":
+        tools = [t for t in tools if t in _READ_ONLY_TOOLS]
+    return {
+        **base,
+        "name": str(parsed.get("name") or base["name"]).strip()[:64],
+        "slug": _slugify(str(parsed.get("slug") or base["slug"])) or base["slug"],
+        "description": str(parsed.get("description") or base["description"]).strip()[:120],
+        "color": _safe_color(str(parsed.get("color") or base["color"])),
+        "avatar": _clean_avatar(parsed.get("avatar") if "avatar" in parsed else base["avatar"]),
+        "starter_prompts": _clean_starter_prompts(
+            parsed.get("starter_prompts")
+            if "starter_prompts" in parsed
+            else base["starter_prompts"]
+        ),
+        "knowledge_notes": _clean_knowledge_notes(
+            parsed.get("knowledge_notes")
+            if "knowledge_notes" in parsed
+            else base["knowledge_notes"]
+        ),
+        "preferred_model": _clean_preferred_model(
+            parsed.get("preferred_model")
+            if "preferred_model" in parsed
+            else base["preferred_model"]
+        ),
+        "system_prompt": str(parsed.get("system_prompt") or base["system_prompt"]).strip(),
+        "tools": tools,
+        "prefer_local": bool(parsed.get("prefer_local", base["prefer_local"])),
+        "policy_preset": preset,
+        "source": "llm",
+    }
+
+
+def parse_imported_bot_bundle(raw_text: str) -> dict:
+    """Parse an exported TOML, JSON, or YAML bot bundle into a sanitized bot spec."""
+    text = (raw_text or "").strip()
+    if not text:
+        raise ValueError("Bundle is empty")
+    if len(text.encode("utf-8")) > MAX_IMPORT_BYTES:
+        raise ValueError(f"Bundle exceeds {MAX_IMPORT_BYTES} bytes")
+
+    data: dict | None = None
+    if text.startswith("{"):
+        try:
+            parsed = json.loads(text)
+            if isinstance(parsed, dict):
+                data = parsed
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"Invalid JSON bundle: {exc}") from exc
+    if data is None and ("[meta]" in text or "[system_prompt]" in text):
+        try:
+            parsed = tomllib.loads(text)
+            if isinstance(parsed, dict):
+                meta = parsed.get("meta") or {}
+                routing = parsed.get("routing") or {}
+                data = {
+                    "slug": meta.get("role") or parsed.get("slug") or "",
+                    "name": meta.get("name") or "",
+                    "description": meta.get("description") or "",
+                    "color": meta.get("color") or ACCENT_PALETTE[0],
+                    "avatar": meta.get("avatar") or "",
+                    "starter_prompts": meta.get("starter_prompts") or [],
+                    "knowledge_notes": meta.get("knowledge_notes") or "",
+                    "policy_preset": meta.get("policy_preset") or "standard",
+                    "system_prompt": (parsed.get("system_prompt") or {}).get("content", ""),
+                    "tools": (parsed.get("tools") or {}).get("allowed", []),
+                    "prefer_local": routing.get("prefer_local", True),
+                    "upgrade_keywords": routing.get("upgrade_keywords") or [],
+                    "preferred_model": routing.get("preferred_model") or "",
+                }
+        except tomllib.TOMLDecodeError as exc:
+            raise ValueError(f"Invalid TOML bundle: {exc}") from exc
+    if data is None:
+        try:
+            import yaml
+
+            parsed = yaml.safe_load(text)
+            if isinstance(parsed, dict):
+                data = parsed
+        except Exception as exc:  # noqa: BLE001
+            raise ValueError(f"Unsupported or invalid bot bundle: {exc}") from exc
+    if not isinstance(data, dict):
+        raise ValueError("Bot bundle must be a mapping/object")
+
+    slug = _slugify(str(data.get("slug") or data.get("role") or data.get("name") or ""))
+    if not SLUG_RE.match(slug):
+        raise ValueError("Invalid or missing bot slug in bundle")
+    spec = {
+        "slug": slug,
+        "name": str(data.get("name") or slug.upper()).strip()[:64],
+        "description": str(data.get("description") or "").strip()[:120],
+        "color": _safe_color(str(data.get("color") or ACCENT_PALETTE[0])),
+        "avatar": _clean_avatar(data.get("avatar")),
+        "starter_prompts": _clean_starter_prompts(data.get("starter_prompts")),
+        "knowledge_notes": _clean_knowledge_notes(data.get("knowledge_notes")),
+        "preferred_model": _clean_preferred_model(data.get("preferred_model")),
+        "system_prompt": str(data.get("system_prompt") or "").strip(),
+        "tools": _sanitize_tools(data.get("tools") or []),
+        "prefer_local": bool(data.get("prefer_local", True)),
+        "upgrade_keywords": [
+            str(k).strip().lower() for k in (data.get("upgrade_keywords") or []) if str(k).strip()
+        ],
+        "policy_preset": str(data.get("policy_preset") or "standard").strip(),
+    }
+    # Validate strictly via render_soul_toml (catches readonly/security violations & empty prompt)
+    render_soul_toml(spec)
+    return spec
 
 
 def get_bot(slug: str, roles_dir: str = "roles") -> dict:
@@ -741,6 +1029,10 @@ def get_bot(slug: str, roles_dir: str = "roles") -> dict:
         "name": meta.get("name") or slug.upper(),
         "description": meta.get("description") or "",
         "color": meta.get("color") or "",
+        "avatar": _clean_avatar(meta.get("avatar")),
+        "starter_prompts": _clean_starter_prompts(meta.get("starter_prompts")),
+        "knowledge_notes": _clean_knowledge_notes(meta.get("knowledge_notes")),
+        "preferred_model": _clean_preferred_model(routing.get("preferred_model")),
         "is_builtin": slug in BUILTIN_ROLES,
         "policy_preset": meta.get("policy_preset")
         or ("strict" if soul.get("policy") else "standard"),

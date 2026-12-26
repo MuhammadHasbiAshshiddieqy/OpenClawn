@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parent.parent
 def test_app_version_single_source_of_truth() -> None:
     pyproject = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     expected = pyproject["project"]["version"]
-    assert APP_VERSION == "1.1.1"
+    assert APP_VERSION == "1.2.0"
     assert APP_VERSION == expected
     assert wm.app.version == APP_VERSION
     card = build_agent_card("http://localhost:8000", AppConfig(db_path=":memory:"))

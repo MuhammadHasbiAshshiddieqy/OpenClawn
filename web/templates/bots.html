@@ -12,6 +12,8 @@
     <div class="saved-banner">{{ t('bots.notice_updated') }}</div>
     {% elif notice == 'deleted' %}
     <div class="saved-banner">{{ t('bots.notice_deleted') }}</div>
+    {% elif notice == 'imported' %}
+    <div class="saved-banner">{{ t('bots.notice_imported') }}</div>
     {% endif %}
     {% if error %}
     <div class="audit-result is-bad" style="margin-bottom:16px;">{{ error }}</div>
@@ -65,100 +67,163 @@
 
     {% if is_admin %}
     <section class="page-section" id="bot-builder-section">
-        <div class="section-head-row">
-            <h2 id="builder-heading">{{ t('bots.builder_title') }}</h2>
-            <button type="button" id="btn-reset-builder" class="btn-ghost btn-sm" hidden>{{ t('bots.cancel_edit_btn') }}</button>
-        </div>
-        <div class="card">
-            <form method="post" action="/bots/create" id="bot-builder-form" class="field-stack">
-                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-                <div class="sim-grid">
-                    <div class="field">
-                        <label for="bot-name">{{ t('bots.field_name') }}</label>
-                        <input type="text" id="bot-name" name="name" maxlength="64" placeholder="PR Reviewer" required>
-                    </div>
-                    <div class="field">
-                        <label for="bot-slug">{{ t('bots.field_slug') }}</label>
-                        <input type="text" id="bot-slug" name="slug" maxlength="24" pattern="[a-z0-9][a-z0-9_-]{1,23}" placeholder="pr-reviewer" required>
-                    </div>
-                    <div class="field">
-                        <label for="bot-desc">{{ t('bots.field_desc') }}</label>
-                        <input type="text" id="bot-desc" name="description" maxlength="120" placeholder="{{ t('bots.field_desc_ph') }}">
-                    </div>
-                    <div class="field">
-                        <label for="bot-policy">{{ t('bots.field_policy') }}</label>
-                        <select id="bot-policy" name="policy_preset">
-                            {% for p in policy_presets %}
-                            <option value="{{ p }}">{{ p }}</option>
-                            {% endfor %}
-                        </select>
-                    </div>
+        <div class="bot-studio-grid">
+            <div class="bot-studio-left">
+                <div class="section-head-row">
+                    <h2 id="builder-heading">{{ t('bots.builder_title') }}</h2>
+                    <button type="button" id="btn-reset-builder" class="btn-ghost btn-sm" hidden>{{ t('bots.cancel_edit_btn') }}</button>
                 </div>
-
-                <div class="field">
-                    <label>{{ t('bots.field_color') }}</label>
-                    <div class="color-swatches" id="color-swatches">
-                        <input type="hidden" id="bot-color" name="color" value="{{ palette[0] }}">
-                        {% for hex in palette %}
-                        <button type="button" class="swatch {{ 'active' if loop.first else '' }}"
-                                data-color="{{ hex }}" style="background: {{ hex }};"
-                                aria-label="{{ hex }}"></button>
-                        {% endfor %}
-                    </div>
-                </div>
-
-                <div class="field">
-                    <label for="bot-system">{{ t('bots.field_system') }}</label>
-                    <textarea id="bot-system" name="system_prompt" rows="6" placeholder="{{ t('bots.field_system_ph') }}" required></textarea>
-                </div>
-
-                <div class="field">
-                    <div class="section-head-row" style="margin-bottom:6px;gap:8px;flex-wrap:wrap;">
-                        <div style="display:flex;align-items:center;gap:8px;">
-                            <label>{{ t('bots.field_tools') }}</label>
-                            <span id="bot-tools-count" class="tag">0 {{ t('bots.selected_tools') }}</span>
+                <div class="card">
+                    <form method="post" action="/bots/create" id="bot-builder-form" class="field-stack">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                        <div class="sim-grid">
+                            <div class="field">
+                                <label for="bot-name">{{ t('bots.field_name') }}</label>
+                                <input type="text" id="bot-name" name="name" maxlength="64" placeholder="PR Reviewer" required>
+                            </div>
+                            <div class="field">
+                                <label for="bot-slug">{{ t('bots.field_slug') }}</label>
+                                <input type="text" id="bot-slug" name="slug" maxlength="24" pattern="[a-z0-9][a-z0-9_-]{1,23}" placeholder="pr-reviewer" required>
+                            </div>
+                            <div class="field">
+                                <label for="bot-desc">{{ t('bots.field_desc') }}</label>
+                                <input type="text" id="bot-desc" name="description" maxlength="120" placeholder="{{ t('bots.field_desc_ph') }}">
+                            </div>
+                            <div class="field">
+                                <label for="bot-policy">{{ t('bots.field_policy') }}</label>
+                                <select id="bot-policy" name="policy_preset">
+                                    {% for p in policy_presets %}
+                                    <option value="{{ p }}">{{ p }}</option>
+                                    {% endfor %}
+                                </select>
+                            </div>
+                            <div class="field">
+                                <label for="bot-avatar">{{ t('bots.field_avatar') }}</label>
+                                <input type="text" id="bot-avatar" name="avatar" maxlength="8" placeholder="🤖">
+                            </div>
+                            <div class="field">
+                                <label for="bot-preferred-model">{{ t('bots.field_preferred_model') }}</label>
+                                <select id="bot-preferred-model" name="preferred_model">
+                                    <option value="">{{ t('bots.field_model_auto') }}</option>
+                                    {% for prov, mdl, lbl in known_models %}
+                                    <option value="{{ prov }}:{{ mdl }}">{{ lbl }}</option>
+                                    {% endfor %}
+                                </select>
+                            </div>
                         </div>
-                        <div class="tool-preset-bar" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-                            <input type="text" id="bot-tools-filter" class="bot-search-input"
-                                   placeholder="{{ t('bots.filter_tools_ph') }}"
-                                   aria-label="{{ t('bots.filter_tools_ph') }}" style="max-width:180px;">
-                            {% for pname, ptools in tool_presets.items() %}
-                            <button type="button" class="btn-ghost btn-sm" data-preset='{{ ptools|tojson }}'>{{ pname }}</button>
-                            {% endfor %}
+
+                        <div class="field">
+                            <label>{{ t('bots.field_color') }}</label>
+                            <div class="color-swatches" id="color-swatches">
+                                <input type="hidden" id="bot-color" name="color" value="{{ palette[0] }}">
+                                {% for hex in palette %}
+                                <button type="button" class="swatch {{ 'active' if loop.first else '' }}"
+                                        data-color="{{ hex }}" style="background: {{ hex }};"
+                                        aria-label="{{ hex }}"></button>
+                                {% endfor %}
+                            </div>
                         </div>
-                    </div>
-                    <div class="tool-group-grid">
-                        {% for group_name, group_tools in tool_groups.items() %}
-                        <div class="tool-group-card">
-                            <div class="side-label">{{ group_name }}</div>
-                            {% for tool in group_tools %}
-                            <label class="tool-check">
-                                <input type="checkbox" name="tools" value="{{ tool }}">
-                                <code>{{ tool }}</code>
-                            </label>
-                            {% endfor %}
+
+                        <div class="field">
+                            <label for="bot-system">{{ t('bots.field_system') }}</label>
+                            <textarea id="bot-system" name="system_prompt" rows="6" placeholder="{{ t('bots.field_system_ph') }}" required></textarea>
                         </div>
-                        {% endfor %}
-                    </div>
+
+                        <div class="sim-grid">
+                            <div class="field">
+                                <label for="bot-starter-prompts">{{ t('bots.field_starter_prompts') }}</label>
+                                <textarea id="bot-starter-prompts" name="starter_prompts" rows="3" placeholder="{{ t('bots.field_starter_prompts_ph') }}"></textarea>
+                            </div>
+                            <div class="field">
+                                <label for="bot-knowledge">{{ t('bots.field_knowledge') }}</label>
+                                <textarea id="bot-knowledge" name="knowledge_notes" rows="3" maxlength="4000" placeholder="{{ t('bots.field_knowledge_ph') }}"></textarea>
+                            </div>
+                        </div>
+
+                        <div class="field">
+                            <div class="section-head-row" style="margin-bottom:6px;gap:8px;flex-wrap:wrap;">
+                                <div style="display:flex;align-items:center;gap:8px;">
+                                    <label>{{ t('bots.field_tools') }}</label>
+                                    <span id="bot-tools-count" class="tag">0 {{ t('bots.selected_tools') }}</span>
+                                </div>
+                                <div class="tool-preset-bar" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                                    <input type="text" id="bot-tools-filter" class="bot-search-input"
+                                           placeholder="{{ t('bots.filter_tools_ph') }}"
+                                           aria-label="{{ t('bots.filter_tools_ph') }}" style="max-width:180px;">
+                                    {% for pname, ptools in tool_presets.items() %}
+                                    <button type="button" class="btn-ghost btn-sm" data-preset='{{ ptools|tojson }}'>{{ pname }}</button>
+                                    {% endfor %}
+                                </div>
+                            </div>
+                            <div class="tool-group-grid">
+                                {% for group_name, group_tools in tool_groups.items() %}
+                                <div class="tool-group-card">
+                                    <div class="side-label">{{ group_name }}</div>
+                                    {% for tool in group_tools %}
+                                    <label class="tool-check">
+                                        <input type="checkbox" name="tools" value="{{ tool }}">
+                                        <code>{{ tool }}</code>
+                                    </label>
+                                    {% endfor %}
+                                </div>
+                                {% endfor %}
+                            </div>
+                        </div>
+
+                        <div class="sim-grid">
+                            <div class="field">
+                                <label for="bot-upgrade">{{ t('bots.field_upgrade_kw') }}</label>
+                                <input type="text" id="bot-upgrade" name="upgrade_keywords" placeholder="security, architecture, refactor">
+                            </div>
+                            <div class="field" style="justify-content:center;">
+                                <label class="inline-check">
+                                    <input type="checkbox" id="bot-prefer-local" name="prefer_local" value="1" checked>
+                                    <span>{{ t('bots.field_prefer_local') }}</span>
+                                </label>
+                            </div>
+                        </div>
+
+                        <div class="form-actions">
+                            <button type="submit" id="btn-save-bot" class="btn-primary">{{ t('bots.create_btn') }}</button>
+                        </div>
+                    </form>
                 </div>
 
-                <div class="sim-grid">
-                    <div class="field">
-                        <label for="bot-upgrade">{{ t('bots.field_upgrade_kw') }}</label>
-                        <input type="text" id="bot-upgrade" name="upgrade_keywords" placeholder="security, architecture, refactor">
-                    </div>
-                    <div class="field" style="justify-content:center;">
-                        <label class="inline-check">
-                            <input type="checkbox" id="bot-prefer-local" name="prefer_local" value="1" checked>
-                            <span>{{ t('bots.field_prefer_local') }}</span>
-                        </label>
-                    </div>
-                </div>
+                <details class="card bot-import-card" style="margin-top:12px;">
+                    <summary class="side-label" style="cursor:pointer;">{{ t('bots.import_title') }}</summary>
+                    <form method="post" action="/bots/import" enctype="multipart/form-data" class="field-stack" style="margin-top:10px;">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                        <textarea name="bundle_text" rows="5" placeholder="{{ t('bots.import_placeholder') }}"></textarea>
+                        <input type="file" name="bundle_file" accept=".toml,.json,.yaml,.yml">
+                        <div class="form-actions">
+                            <button type="submit" class="btn-ghost">{{ t('bots.import_btn') }}</button>
+                        </div>
+                    </form>
+                </details>
+            </div>
 
-                <div class="form-actions">
-                    <button type="submit" id="btn-save-bot" class="btn-primary">{{ t('bots.create_btn') }}</button>
+            <aside class="bot-studio-right">
+                <div class="card field-stack bot-playground-card">
+                    <div>
+                        <h3 style="margin:0 0 4px;">{{ t('bots.refine_title') }}</h3>
+                        <div class="bot-refine-row">
+                            <input type="text" id="bot-refine-input" placeholder="{{ t('bots.refine_ph') }}">
+                            <button type="button" id="btn-refine-bot" class="btn-ghost btn-sm">{{ t('bots.refine_btn') }}</button>
+                        </div>
+                        <div id="bot-refine-status" class="muted" hidden aria-live="polite" style="font-size:.78rem;margin-top:4px;"></div>
+                    </div>
+                    <hr style="border:none;border-top:1px solid var(--border);margin:4px 0;">
+                    <div>
+                        <h3 style="margin:0 0 4px;">{{ t('bots.playground_title') }}</h3>
+                        <p class="muted" style="font-size:.78rem;margin:0 0 8px;">{{ t('bots.playground_hint') }}</p>
+                        <div id="bot-playground-out" class="bot-playground-out muted">{{ t('bots.playground_empty') }}</div>
+                        <textarea id="bot-playground-input" rows="2" placeholder="{{ t('bots.playground_ph') }}"></textarea>
+                        <div class="form-actions" style="margin-top:6px;">
+                            <button type="button" id="btn-playground-run" class="btn-primary btn-sm">{{ t('bots.playground_run') }}</button>
+                        </div>
+                    </div>
                 </div>
-            </form>
+            </aside>
         </div>
     </section>
     {% endif %}
@@ -175,7 +240,7 @@
             <div class="card bot-card" data-search="{{ (bot.name ~ ' ' ~ bot.slug ~ ' ' ~ (bot.description or ''))|lower }}">
                 <div class="section-head-row" style="margin-bottom:6px;">
                     <div class="bot-card-title">
-                        <span class="bot-dot {% if not bot.color %}role-{{ bot.slug }}{% endif %}" {% if bot.color %}style="background: {{ bot.color }};"{% endif %}></span>
+                        {% if bot.avatar %}<span class="role-avatar">{{ bot.avatar }}</span>{% else %}<span class="bot-dot {% if not bot.color %}role-{{ bot.slug }}{% endif %}" {% if bot.color %}style="background: {{ bot.color }};"{% endif %}></span>{% endif %}
                         <strong>{{ bot.name }}</strong>
                         <span class="muted"><code>{{ bot.slug }}</code></span>
                     </div>
@@ -227,6 +292,10 @@
     const policyEl = document.getElementById('bot-policy');
     const upgradeEl = document.getElementById('bot-upgrade');
     const localEl = document.getElementById('bot-prefer-local');
+    const avatarEl = document.getElementById('bot-avatar');
+    const prefModelEl = document.getElementById('bot-preferred-model');
+    const startersEl = document.getElementById('bot-starter-prompts');
+    const knowledgeEl = document.getElementById('bot-knowledge');
     const headingEl = document.getElementById('builder-heading');
     const saveBtn = document.getElementById('btn-save-bot');
     const cancelBtn = document.getElementById('btn-reset-builder');
@@ -294,6 +363,10 @@
         policyEl.value = spec.policy_preset || 'standard';
         upgradeEl.value = Array.isArray(spec.upgrade_keywords) ? spec.upgrade_keywords.join(', ') : '';
         localEl.checked = !!spec.prefer_local;
+        if (avatarEl) avatarEl.value = spec.avatar || '';
+        if (prefModelEl) prefModelEl.value = spec.preferred_model || '';
+        if (startersEl) startersEl.value = Array.isArray(spec.starter_prompts) ? spec.starter_prompts.join('\n') : (spec.starter_prompts || '');
+        if (knowledgeEl) knowledgeEl.value = spec.knowledge_notes || '';
         if (spec.color) selectColor(spec.color);
         setTools(spec.tools || []);
         if (editing) {
@@ -410,6 +483,103 @@
                 if (statusEl) statusEl.textContent = err.message;
             } finally {
                 genBtn.disabled = false;
+            }
+        });
+    }
+
+    function readCurrentSpec() {
+        if (!form) return {};
+        const checkedTools = Array.from(form.querySelectorAll('input[name="tools"]:checked')).map(cb => cb.value);
+        return {
+            name: (nameEl && nameEl.value.trim()) || 'Custom Bot',
+            slug: (slugEl && slugEl.value.trim()) || 'custom-bot',
+            description: (descEl && descEl.value.trim()) || '',
+            color: (colorEl && colorEl.value) || '#5b8af5',
+            avatar: (avatarEl && avatarEl.value.trim()) || '',
+            preferred_model: (prefModelEl && prefModelEl.value) || '',
+            starter_prompts: (startersEl ? startersEl.value.split('\n').map(s => s.trim()).filter(Boolean) : []),
+            knowledge_notes: (knowledgeEl && knowledgeEl.value.trim()) || '',
+            system_prompt: (sysEl && sysEl.value.trim()) || 'You are a helpful specialized assistant.',
+            tools: checkedTools,
+            prefer_local: !!(localEl && localEl.checked),
+            upgrade_keywords: (upgradeEl ? upgradeEl.value.split(',').map(s => s.trim()).filter(Boolean) : []),
+            policy_preset: (policyEl && policyEl.value) || 'standard',
+        };
+    }
+
+    function escapeText(s) {
+        return String(s == null ? '' : s)
+            .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+    }
+
+    const refineBtn = document.getElementById('btn-refine-bot');
+    const refineIn = document.getElementById('bot-refine-input');
+    const refineStatus = document.getElementById('bot-refine-status');
+    if (refineBtn && refineIn) {
+        refineBtn.addEventListener('click', async () => {
+            const instruction = refineIn.value.trim();
+            if (!instruction) { refineIn.focus(); return; }
+            refineBtn.disabled = true;
+            try {
+                const resp = await fetch('/bots/refine', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'X-CSRF-Token': {{ csrf_token|tojson }},
+                    },
+                    body: JSON.stringify({
+                        spec: readCurrentSpec(),
+                        instruction,
+                        use_llm: !!(useLlmEl && useLlmEl.checked),
+                    }),
+                });
+                const data = await resp.json();
+                if (!resp.ok || !data.ok) throw new Error(data.error || ('HTTP ' + resp.status));
+                applyBlueprint(data.bot, slugEl && slugEl.readOnly);
+                refineIn.value = '';
+                if (refineStatus) { refineStatus.hidden = false; refineStatus.textContent = {{ t('bots.refine_ok')|tojson }}; }
+            } catch (err) {
+                if (refineStatus) { refineStatus.hidden = false; refineStatus.textContent = err.message; }
+            } finally {
+                refineBtn.disabled = false;
+            }
+        });
+    }
+
+    const pgBtn = document.getElementById('btn-playground-run');
+    const pgIn = document.getElementById('bot-playground-input');
+    const pgOut = document.getElementById('bot-playground-out');
+    if (pgBtn && pgIn && pgOut) {
+        pgBtn.addEventListener('click', async () => {
+            const message = pgIn.value.trim();
+            if (!message) { pgIn.focus(); return; }
+            pgBtn.disabled = true;
+            pgOut.classList.remove('muted');
+            pgOut.textContent = '…';
+            try {
+                const resp = await fetch('/bots/test', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'X-CSRF-Token': {{ csrf_token|tojson }},
+                    },
+                    body: JSON.stringify({ spec: readCurrentSpec(), message }),
+                });
+                const data = await resp.json();
+                if (!resp.ok || !data.ok) throw new Error(data.error || ('HTTP ' + resp.status));
+                const toolsHtml = Array.isArray(data.tools) && data.tools.length
+                    ? '<div class="pg-meta"><strong>' + escapeText({{ t('bots.tools_label')|tojson }}) + ':</strong> ' +
+                      data.tools.map(t => '<code>' + escapeText(t.tool) + '</code>').join(' ') + '</div>'
+                    : '';
+                pgOut.innerHTML =
+                    '<div class="pg-meta"><code>' + escapeText(data.model || '—') + '</code> · ' + escapeText((data.latency_ms || 0) + 'ms') + '</div>' +
+                    toolsHtml +
+                    '<div class="pg-reply">' + escapeText(data.reply || '').replace(/\n/g, '<br>') + '</div>';
+            } catch (err) {
+                pgOut.innerHTML = '<div class="ev-err">' + escapeText(err.message) + '</div>';
+            } finally {
+                pgBtn.disabled = false;
             }
         });
     }

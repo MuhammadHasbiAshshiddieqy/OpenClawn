@@ -14,11 +14,18 @@
 {% endblock %}
 
 {% block topbar_actions %}
+    <button type="button" id="inspector-toggle-btn" class="btn-ghost btn-sm inspector-toggle-btn"
+            aria-expanded="false" aria-controls="inspector-drawer" title="{{ t('index.inspector') }}">
+        <span>{{ t('index.inspector') }}</span>
+        <span id="inspector-count" class="nav-badge" hidden></span>
+    </button>
     <button type="button" id="export-chat-btn" class="btn-ghost btn-sm" title="{{ t('index.export_chat_title') }}">{{ t('index.export_chat') }}</button>
     <span class="role-pill role-{{ role }}" id="role-pill">{{ role.upper() }}</span>
 {% endblock %}
 
 {% block content %}
+<div class="chat-workspace">
+<div class="chat-main-col">
 <div id="pending-approvals-bar" class="pending-approvals-bar" hidden aria-live="polite">
     <div class="pending-approvals-head">
         <span class="status-tag approval">{{ t('index.pending_approvals') }}</span>
@@ -91,6 +98,11 @@
     </div>
 
     <div id="convo-config" class="convo-config" hidden>
+        <div class="convo-row" id="squads-row">
+            <span class="convo-row-label">{{ t('index.squads_label') }}</span>
+            <div id="squad-chips" class="participants"></div>
+            <button type="button" id="save-squad-btn" class="btn-ghost btn-sm">{{ t('index.squad_save') }}</button>
+        </div>
         <div class="convo-row">
             <span class="convo-row-label" id="participants-label">{{ t('index.participants') }}</span>
             <div id="participants" class="participants">
@@ -118,7 +130,25 @@
     </div>
 
     <div id="slash-menu" class="slash-menu" hidden role="listbox"></div>
+    <div id="mention-menu" class="slash-menu mention-menu" hidden role="listbox"></div>
     <div id="image-preview-bar" class="image-preview-bar" hidden></div>
+    <div class="composer-toolbar" id="composer-toolbar">
+        <div class="seg-toggle" role="group" aria-label="Execution mode">
+            <button type="button" id="btn-mode-act" class="seg-btn active" aria-pressed="true">{{ t('index.act_mode') }}</button>
+            <button type="button" id="btn-mode-plan" class="seg-btn" aria-pressed="false" title="{{ t('index.plan_mode_title') }}">{{ t('index.plan_mode') }}</button>
+        </div>
+        <select id="model-override-select" class="pill-select" title="{{ t('index.model_title') }}" aria-label="{{ t('index.model_title') }}">
+            <option value="">{{ t('index.model_auto') }}</option>
+            {% for prov, mdl, lbl in known_models %}
+            <option value="{{ prov }}:{{ mdl }}">{{ lbl }}</option>
+            {% endfor %}
+        </select>
+        <select id="reasoning-effort-select" class="pill-select" title="{{ t('index.effort_title') }}" aria-label="{{ t('index.effort_title') }}">
+            <option value="low">{{ t('index.effort_low') }}</option>
+            <option value="medium" selected>{{ t('index.effort_medium') }}</option>
+            <option value="high">{{ t('index.effort_high') }}</option>
+        </select>
+    </div>
     <form id="chat-form" class="composer">
         <input type="hidden" name="role" value="{{ role }}">
         <input type="hidden" name="session_id" value="{{ session_id }}">
@@ -144,6 +174,41 @@
         </div>
     </div>
 </div>
+</div>
+
+<aside id="inspector-drawer" class="inspector-drawer" hidden aria-label="{{ t('index.inspector') }}">
+    <div class="inspector-head">
+        <strong>{{ t('index.inspector') }}</strong>
+        <button type="button" id="inspector-close-btn" class="btn-ghost btn-sm" aria-label="{{ t('index.inspector_close') }}">×</button>
+    </div>
+    <div class="inspector-tabs" role="tablist">
+        <button type="button" class="inspector-tab active" data-tab="files" role="tab" aria-selected="true">{{ t('index.inspector_files') }}</button>
+        <button type="button" class="inspector-tab" data-tab="trace" role="tab" aria-selected="false">{{ t('index.inspector_trace') }}</button>
+        <button type="button" class="inspector-tab" data-tab="session" role="tab" aria-selected="false">{{ t('index.inspector_session') }}</button>
+    </div>
+    <div class="inspector-body">
+        <div id="inspector-files-pane" class="inspector-pane"></div>
+        <div id="inspector-trace-pane" class="inspector-pane" hidden></div>
+        <div id="inspector-session-pane" class="inspector-pane" hidden></div>
+    </div>
+</aside>
+</div>
+
+{% if is_admin %}
+<div class="confirm-overlay" id="quick-bot-modal" hidden role="dialog" aria-modal="true" aria-labelledby="quick-bot-title">
+    <div class="confirm-box quick-bot-box">
+        <h3 id="quick-bot-title">{{ t('index.quick_bot_title') }}</h3>
+        <p class="muted">{{ t('index.quick_bot_hint') }}</p>
+        <textarea id="quick-bot-prompt" rows="3" placeholder="{{ t('bots.prompt_placeholder') }}"></textarea>
+        <div id="quick-bot-preview" class="quick-bot-preview" hidden></div>
+        <div class="confirm-actions">
+            <button type="button" class="btn-ghost btn-sm" id="quick-bot-cancel">{{ t('index.quick_bot_cancel') }}</button>
+            <button type="button" class="btn-ghost btn-sm" id="quick-bot-gen-btn">{{ t('index.quick_bot_preview') }}</button>
+            <button type="button" class="btn-primary btn-sm" id="quick-bot-create-btn">{{ t('index.quick_bot_create') }}</button>
+        </div>
+    </div>
+</div>
+{% endif %}
 {% endblock %}
 
 {% block scripts %}
@@ -268,8 +333,31 @@
             imageUnsupported: {{ t('index.image_unsupported')|tojson }},
             imageAttached: {{ t('index.image_attached', name='__D__')|tojson }},
             imageRemove: {{ t('index.image_remove')|tojson }},
+            thoughtFor: {{ t('index.thought_for', sec='__D__')|tojson }},
+            exploredCount: {{ t('index.explored_count', n='__D__')|tojson }},
+            toolRunning: {{ t('index.tool_running')|tojson }},
+            toolFailed: {{ t('index.tool_failed')|tojson }},
+            planMode: {{ t('index.plan_mode')|tojson }},
+            actMode: {{ t('index.act_mode')|tojson }},
+            executePlan: {{ t('index.execute_plan')|tojson }},
+            forkChat: {{ t('index.fork_chat')|tojson }},
+            forkOk: {{ t('index.fork_ok')|tojson }},
+            forkFailed: {{ t('index.fork_failed')|tojson }},
+            inspectorEmptyFiles: {{ t('index.inspector_empty_files')|tojson }},
+            inspectorEmptyTrace: {{ t('index.inspector_empty_trace')|tojson }},
+            slashPlan: {{ t('index.slash_plan')|tojson }},
+            slashCreateBot: {{ t('index.slash_create_bot')|tojson }},
+            slashSquad: {{ t('index.slash_squad')|tojson }},
+            mentionFiles: {{ t('index.mention_files')|tojson }},
+            mentionSkills: {{ t('index.mention_skills')|tojson }},
+            mentionBots: {{ t('index.mention_bots')|tojson }},
+            squadNamePrompt: {{ t('index.squad_name_prompt')|tojson }},
+            squadSaved: {{ t('index.squad_saved')|tojson }},
+            squadDeleted: {{ t('index.squad_deleted')|tojson }},
+            checklistTitle: {{ t('index.checklist_title')|tojson }},
         },
         CSRF_TOKEN: {{ csrf_token|tojson }},
+        IS_ADMIN: {{ (is_admin or false)|tojson }},
         fillT: function (template, value) {
             return template.replace('__D__', value);
         },
@@ -277,10 +365,14 @@
         SINGLE_TITLE: [{{ roles_meta.get(role, ['Agent',''])[0]|tojson }}, {{ roles_meta.get(role, ['',''])[1]|tojson }}],
         ROLES_META_BE: {{ roles_meta|tojson }},
         ROLES_COLORS_BE: {{ roles_colors|tojson }},
+        ROLES_STARTER_PROMPTS_BE: {{ (roles_starter_prompts or {})|tojson }},
+        ROLES_AVATARS_BE: {{ (roles_avatars or {})|tojson }},
+        ROLES_PREFERRED_MODELS_BE: {{ (roles_preferred_models or {})|tojson }},
     };
 </script>
 <script src="/static/chat-markdown.js?v={{ asset_v or '1' }}"></script>
 <script src="/static/chat.js?v={{ asset_v or '1' }}"></script>
+<script src="/static/chat-timeline.js?v={{ asset_v or '1' }}"></script>
 <script src="/static/chat-approvals.js?v={{ asset_v or '1' }}"></script>
 <script src="/static/chat-attachments.js?v={{ asset_v or '1' }}"></script>
 <script src="/static/chat-history.js?v={{ asset_v or '1' }}"></script>

@@ -122,6 +122,57 @@ function finalizeBody(bodyEl) {
             actions.appendChild(regenBtn);
         }
 
+        if (bodyEl.dataset.planMode === '1') {
+            const execBtn = document.createElement('button');
+            execBtn.type = 'button';
+            execBtn.className = 'msg-exec-plan-btn';
+            execBtn.textContent = T.executePlan || 'Execute Plan →';
+            execBtn.addEventListener('click', function () {
+                if (activeSingle || activeConvo) return;
+                if (typeof setPlanMode === 'function') setPlanMode(false);
+                textarea.value = 'Execute the plan above step by step.';
+                autoGrow();
+                sendMessage();
+            });
+            actions.appendChild(execBtn);
+        }
+
+        const forkBtn = document.createElement('button');
+        forkBtn.type = 'button';
+        forkBtn.className = 'msg-fork-btn';
+        forkBtn.textContent = T.forkChat || 'Fork';
+        forkBtn.addEventListener('click', async function () {
+            const sid = form && form.session_id ? form.session_id.value : '';
+            if (!sid) return;
+            forkBtn.disabled = true;
+            try {
+                const body = {};
+                if (bodyEl.dataset.turnIndex !== undefined) {
+                    body.up_to_turn_index = Number(bodyEl.dataset.turnIndex);
+                }
+                const resp = await fetch('/chat-sessions/' + encodeURIComponent(sid) + '/fork', {
+                    method: 'POST',
+                    headers: Object.assign(
+                        { 'Content-Type': 'application/json', Accept: 'application/json' },
+                        CSRF_TOKEN ? { 'X-CSRF-Token': CSRF_TOKEN } : {}
+                    ),
+                    body: JSON.stringify(body),
+                });
+                const data = await resp.json();
+                if (!resp.ok || !data.ok || !data.session) throw new Error(data.error || ('HTTP ' + resp.status));
+                if (typeof toast === 'function') toast(T.forkOk || 'Session forked', 'success');
+                if (typeof loadChatSession === 'function') {
+                    await loadChatSession(data.session.session_id, { role: data.session.role });
+                }
+                document.dispatchEvent(new CustomEvent('openclawn:turn-complete'));
+            } catch (_) {
+                if (typeof toast === 'function') toast(T.forkFailed || 'Failed to fork session', 'error');
+            } finally {
+                forkBtn.disabled = false;
+            }
+        });
+        actions.appendChild(forkBtn);
+
         const eventId = bodyEl.dataset.eventId;
         if (eventId) {
             const evBtn = document.createElement('button');

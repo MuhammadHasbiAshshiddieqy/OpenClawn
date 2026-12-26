@@ -38,6 +38,7 @@ CREATE TABLE IF NOT EXISTS session_turns (
     agent_role TEXT NOT NULL DEFAULT '',
     role TEXT NOT NULL,        -- 'user' | 'assistant'
     content TEXT NOT NULL,
+    meta_json TEXT,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 CREATE INDEX IF NOT EXISTS idx_session_turns ON session_turns(session_id, id);
@@ -787,3 +788,20 @@ CREATE INDEX IF NOT EXISTS idx_background_jobs_tenant_created
 CREATE UNIQUE INDEX IF NOT EXISTS uq_webhook_events_delivery
     ON webhook_events(trigger_id, delivery_id)
     WHERE status != 'rejected';
+
+-- ===================== TEAM SQUADS (v1.2.0) =====================
+CREATE TABLE IF NOT EXISTS team_squads (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    tenant_id TEXT NOT NULL DEFAULT 'default',
+    slug TEXT NOT NULL,
+    name TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    pattern TEXT NOT NULL DEFAULT 'pipeline',
+    participants_json TEXT NOT NULL DEFAULT '["pm","dev"]',
+    rounds INTEGER NOT NULL DEFAULT 2,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE (tenant_id, slug)
+);
+CREATE INDEX IF NOT EXISTS idx_team_squads_tenant
+    ON team_squads(tenant_id, updated_at DESC);

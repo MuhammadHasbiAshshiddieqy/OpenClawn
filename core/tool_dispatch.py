@@ -8,6 +8,7 @@ detektor loop panggilan tool berulang. Semua simbol dire-export oleh
 
 import difflib
 import json
+import re
 
 from infra.workspace import WorkspaceViolation, is_sensitive_name, resolve_in_workspace
 from tools.web import uses_vault_credential
@@ -78,6 +79,245 @@ _PARALLEL_SAFE_TOOLS = frozenset(
 # Audit 2026-09-26: batas pratinjau input tool di kartu approval.
 APPROVAL_PREVIEW_MAX_CHARS = 4000
 _LOOP_THRESHOLD = 2
+
+
+_PLAN_MODE_READ_ONLY_TOOLS = frozenset(
+    {
+        "file_read",
+        "read_many",
+        "file_info",
+        "list_dir",
+        "dir_tree",
+        "glob",
+        "grep",
+        "pdf_read",
+        "doc_read",
+        "csv_query",
+        "json_query",
+        "diff_text",
+        "datetime_now",
+        "calc",
+        "memory_search",
+        "git_status",
+        "git_diff",
+        "git_log",
+        "web_search",
+        "web_fetch",
+        "todo_write",
+        "ask_user",
+        "report_blocker",
+    }
+)
+
+_URL_USERINFO_RE = re.compile(r"(https?://)[^/\s@]+@")
+_TOOL_PREVIEW_MAX_CHARS = 2000
+
+
+def classify_tool_category(tool_name: str) -> str:
+    """Map a tool name to a compact timeline category for T3 Code-style rendering."""
+    name = (tool_name or "").strip()
+    if name.startswith("mcp__"):
+        return "mcp"
+    if name.startswith("custom__"):
+        return "custom"
+    if name in (
+        "file_read",
+        "read_many",
+        "file_info",
+        "list_dir",
+        "dir_tree",
+        "pdf_read",
+        "doc_read",
+    ):
+        return "read"
+    if name in ("glob", "grep", "memory_search", "json_query", "csv_query"):
+        return "search"
+    if name in (
+        "file_write",
+        "file_edit",
+        "file_append",
+        "apply_patch",
+        "file_move",
+        "file_delete",
+        "doc_write",
+        "pdf_write",
+    ):
+        return "edit"
+    if name in (
+        "shell_run",
+        "code_run",
+        "db_query",
+        "git_status",
+        "git_diff",
+        "git_log",
+        "build_sandbox_image",
+        "sandbox_persist_enable",
+    ):
+        return "exec"
+    if name in ("web_search", "web_fetch", "http_request"):
+        return "web"
+    if name in ("todo_write", "ask_user", "spawn_subagent", "task_graph_submit", "report_blocker"):
+        return "agent"
+    return "other"
+
+
+def format_tool_action_label(tool_name: str, params: dict | None) -> tuple[str, str]:
+    """Return `(verb, target)` human-readable action label for tool rows."""
+    p = params if isinstance(params, dict) else {}
+    name = (tool_name or "").strip()
+    if name.startswith("mcp__"):
+        parts = name.split("__", 2)
+        return ("MCP", f"{parts[1]}/{parts[2]}" if len(parts) == 3 else name)
+    if name.startswith("custom__"):
+        return ("Tool", name.split("__", 1)[1])
+
+    spec = {
+        "file_read": ("Read", "path"),
+        "read_many": ("Read", "paths"),
+        "file_info": ("Stat", "path"),
+        "list_dir": ("List", "path"),
+        "dir_tree": ("Tree", "path"),
+        "glob": ("Find", "pattern"),
+        "grep": ("Search", "pattern"),
+        "memory_search": ("Recall", "query"),
+        "memory_write": ("Remember", "fact"),
+        "json_query": ("Query", "path"),
+        "csv_query": ("Query", "path"),
+        "file_write": ("Write", "path"),
+        "file_edit": ("Edit", "path"),
+        "file_append": ("Append", "path"),
+        "apply_patch": ("Patch", "path"),
+        "file_move": ("Move", "destination"),
+        "file_delete": ("Delete", "path"),
+        "doc_read": ("Read", "path"),
+        "pdf_read": ("Read", "path"),
+        "doc_write": ("Write", "path"),
+        "pdf_write": ("Write", "path"),
+        "shell_run": ("Run", "command"),
+        "code_run": ("Exec", "code"),
+        "db_query": ("SQL", "query"),
+        "git_status": ("Git status", ""),
+        "git_diff": ("Git diff", "path"),
+        "git_log": ("Git log", ""),
+        "web_search": ("Search web", "query"),
+        "web_fetch": ("Fetch", "url"),
+        "http_request": ("HTTP", "url"),
+        "calc": ("Calc", "expression"),
+        "diff_text": ("Diff", "path_a"),
+        "datetime_now": ("Time", "timezone"),
+        "todo_write": ("Plan", ""),
+        "ask_user": ("Ask", "question"),
+        "spawn_subagent": ("Subagent", "label"),
+        "task_graph_submit": ("Task DAG", "goal"),
+        "set_workdir": ("cd", "path"),
+    }
+    verb, key = spec.get(name, (name, ""))
+    raw = p.get(key, "") if key else ""
+    if isinstance(raw, list):
+        target = f"{len(raw)} files"
+    else:
+        target = str(raw or "").strip().replace("\n", " ")
+        if len(target) > 72:
+            target = target[:69] + "…"
+    if name == "todo_write" and isinstance(p.get("todos"), list):
+        target = f"{len(p['todos'])} steps"
+    return (verb, target)
+
+
+def _redact_preview(text: str, limit: int = _TOOL_PREVIEW_MAX_CHARS) -> str:
+    cleaned = _URL_USERINFO_RE.sub(r"\1***@", text or "")
+    if len(cleaned) > limit:
+        return cleaned[:limit] + "\n…"
+    return cleaned
+
+
+def summarize_tool_result(
+    tool_name: str,
+    result: dict | object,
+    *,
+    tool_input: dict | None = None,
+    workspace_root: str | None = None,
+) -> dict:
+    """Summarize a completed tool call for T3 Code-style timeline rows (redacted & bounded)."""
+    res = result if isinstance(result, dict) else {"content": str(result)}
+    err = res.get("error")
+    exit_code = res.get("exit_code") if isinstance(res.get("exit_code"), int) else None
+    ok = not bool(err) and (exit_code is None or exit_code == 0)
+    file_path = str(res["path"]) if res.get("ok") and res.get("path") else None
+    is_diff = False
+    summary = ""
+    preview = ""
+
+    if err:
+        summary = _redact_preview(str(err).splitlines()[0], 140)
+        preview = _redact_preview(str(err))
+    elif tool_name in _FILE_WRITE_TOOLS:
+        summary = "Updated" if ok else "Failed"
+        if isinstance(tool_input, dict):
+            diff_text = build_approval_diff(tool_name, tool_input, workspace_root=workspace_root)
+            if diff_text:
+                is_diff = True
+                preview = _redact_preview(diff_text)
+    elif tool_name in ("shell_run", "code_run"):
+        stdout = str(res.get("stdout") or "")
+        stderr = str(res.get("stderr") or "")
+        summary = f"exit {exit_code}" if exit_code is not None else "done"
+        parts = []
+        if stdout:
+            parts.append(stdout)
+        if stderr:
+            parts.append(f"[stderr]\n{stderr}")
+        preview = _redact_preview("\n".join(parts))
+    elif tool_name == "todo_write" and isinstance(res.get("counts"), dict):
+        c = res["counts"]
+        total = int(res.get("total") or 0)
+        summary = f"{c.get('completed', 0)}/{total} done"
+    elif tool_name in ("glob", "grep"):
+        hits = res.get("matches") or res.get("files") or res.get("results")
+        if isinstance(hits, list):
+            summary = f"{len(hits)} matches"
+            preview = _redact_preview("\n".join(str(h) for h in hits[:40]))
+        else:
+            content = str(res.get("content") or res.get("output") or "")
+            summary = f"{len(content.splitlines())} lines" if content else "done"
+            preview = _redact_preview(content)
+    elif tool_name in ("file_read", "doc_read", "pdf_read"):
+        content = str(res.get("content") or res.get("text") or "")
+        n_lines = len(content.splitlines()) if content else 0
+        summary = f"{n_lines} lines" if n_lines else "ok"
+        preview = _redact_preview(content, 1200)
+    elif tool_name == "list_dir":
+        entries = res.get("entries") or res.get("items") or []
+        summary = f"{len(entries)} items" if isinstance(entries, list) else "ok"
+        preview = _redact_preview(
+            "\n".join(str(e.get("name", e) if isinstance(e, dict) else e) for e in entries[:40])
+            if isinstance(entries, list)
+            else str(entries)
+        )
+    elif tool_name == "ask_user":
+        ans = str(res.get("answer") or "")
+        summary = _redact_preview(ans, 80) if ans else "answered"
+        preview = _redact_preview(ans)
+    else:
+        raw_content = res.get("content") or res.get("output") or res.get("summary") or ""
+        if not raw_content:
+            raw_content = json.dumps(res, ensure_ascii=False, default=str)
+        text = str(raw_content)
+        summary = (
+            f"{len(text)} chars"
+            if len(text) > 120
+            else _redact_preview(text.replace("\n", " "), 80)
+        )
+        preview = _redact_preview(text)
+
+    return {
+        "ok": ok,
+        "summary": summary or ("ok" if ok else "failed"),
+        "preview": preview,
+        "exit_code": exit_code,
+        "is_diff": is_diff,
+        "file_path": file_path,
+    }
 
 
 def _reads_private_data(name: str) -> bool:

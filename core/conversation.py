@@ -46,6 +46,7 @@ class ConversationEvent:
     usage: dict | None = None
     approval_id: str | None = None
     preview: str = ""  # audit 2026-09-26: input tool utuh untuk kartu approval
+    data: dict | None = None
 
 
 @dataclass
@@ -425,6 +426,7 @@ class ConversationOrchestrator:
                         turn_index=_ti,
                         approval_id=ev.approval_id,
                         preview=getattr(ev, "preview", ""),
+                        data=getattr(ev, "data", None),
                     )
                 collected, stopped_mid = await run_task
             finally:
@@ -466,7 +468,7 @@ class ConversationOrchestrator:
         percakapan — event-sourcing adalah arsip tambahan, bukan jalur kritis.
         """
         role, ti, ev = item
-        if ev.type in ("token", "thinking"):
+        if ev.type in ("token", "thinking", "tool_start", "tool_done", "todo_update"):
             return
         payload: dict = {"detail": ev.detail}
         if ev.approval_id:

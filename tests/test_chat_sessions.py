@@ -401,10 +401,11 @@ def test_get_chat_session_turns_returns_transcript(client):
     asyncio.run(seed())
     resp = client.get("/chat-sessions/s1/turns")
     data = resp.json()
-    assert data["turns"] == [
-        {"role": "user", "content": "halo"},
-        {"role": "assistant", "content": "hai juga"},
+    assert [(t["role"], t["content"]) for t in data["turns"]] == [
+        ("user", "halo"),
+        ("assistant", "hai juga"),
     ]
+    assert all("id" in t and isinstance(t["meta"], dict) for t in data["turns"])
 
 
 def test_delete_chat_session_removes_from_list_and_turns(client):

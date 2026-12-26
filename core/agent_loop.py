@@ -52,13 +52,17 @@ from core.tool_dispatch import (
     ToolLoopDetector,
     _EXFIL_TOOLS,
     _FILE_WRITE_TOOLS,
+    _PLAN_MODE_READ_ONLY_TOOLS,
     _PRIVATE_DATA_TOOLS,
     _TRUST_MODE_EXEMPT,
     _format_tool_params,
     can_parallelize_tool_batch,
+    classify_tool_category,
     _format_tool_result,
+    format_tool_action_label,
     _reads_private_data,
     _soul_allows_tool,
+    summarize_tool_result,
     _trust_mode_exempt,
     _validate_tool_input,
     approval_preview,
@@ -130,6 +134,11 @@ class AgentConfig:
     tenant_id: str | None = None
     initial_taint: bool = False
     is_inter_agent_turn: bool = False
+    # § Wave 12 (T3 Code & Orca UX): plan mode, per-turn model/effort, unsaved draft soul test
+    plan_mode: bool = False
+    model_override: tuple[str, str] | None = None
+    reasoning_effort: str = "medium"
+    soul_override: dict | None = None
 
 
 @dataclass
@@ -163,6 +172,7 @@ class AgentEvent:
     # hanya chip ringkas. Lihat approval_preview().
     preview: str = ""
     replacement_text: str | None = None
+    data: dict | None = None
 
 
 @dataclass
@@ -180,6 +190,9 @@ class Turn:
     # fallback), bukan cuma pilihan router. Dipakai crystallizer agar evaluator
     # dipilih terhadap generator sebenarnya.
     models_used: list = field(default_factory=list)
+    thinking_ms: int = 0
+    thinking_preview: str = ""
+    tool_summaries: list = field(default_factory=list)
 
 
 # Audit 2026-09-25: referensi kuat ke task _post_turn yang sedang berjalan. Event
@@ -234,7 +247,12 @@ class AgentLoop:
             config=config,
         )
         self.decay = SkillDecayManager(agent_cfg.role, db, config, tenant_id=tid)
-        self.router = SmartRouter(role=agent_cfg.role)
+        # nit #2: cache soul.toml sekali, jangan baca tiap turn (dukung soul_override draft)
+        self._soul = self._load_soul_once()
+        self.router = SmartRouter(
+            role=agent_cfg.role,
+            soul=self._soul if isinstance(agent_cfg.soul_override, dict) else None,
+        )
         self.auditor = RoutingAuditor(db)
         # Loop tertutup #1: offset threshold hasil kalibrasi dibaca dari DB tiap turn
         # (async), lalu di-set ke router sebelum decide(). Default 0 = router asli.
@@ -277,8 +295,6 @@ class AgentLoop:
         # data privat (lihat _PRIVATE_DATA_TOOLS). Di-reset tiap awal turn.
         self._private_data_read = False
 
-        # nit #2: cache soul.toml sekali, jangan baca tiap turn
-        self._soul = self._load_soul_once()
         # Non-Human Identity (TODO.md § Prioritas 9.2): "{role}@{hash12}" dari
         # SELURUH soul.toml efektif — dihitung sekali di sini (soul sudah
         # di-cache), sama pola dengan self._soul di atas. Config berubah →
@@ -293,6 +309,8 @@ class AgentLoop:
         self.policy_engine = PolicyEngine(self._soul.get("policy", {}))
 
     def _load_soul_once(self) -> dict:
+        if isinstance(self.cfg.soul_override, dict):
+            return self.cfg.soul_override
         return load_soul(self.cfg.role)
 
     async def _maybe_compact(self, memory_ctx: dict, user_message: str) -> list[Turn]:
@@ -490,11 +508,29 @@ class AgentLoop:
         history_for_build = await self._maybe_compact(memory_ctx, user_message)
 
         # 4b. Build messages (or resume from saved durable checkpoint messages)
+        effective_soul = (self._soul.get("system_prompt") or {}).get("content", "")
+        bot_knowledge = str((self._soul.get("meta") or {}).get("knowledge_notes") or "").strip()
+        if bot_knowledge:
+            effective_soul += f"\n\n### Bot Knowledge\n{bot_knowledge}"
+        if self.cfg.plan_mode:
+            effective_soul += (
+                "\n\n### Plan Mode (Read-Only)\n"
+                "You are in READ-ONLY planning mode. Do NOT attempt to edit files, write code "
+                "to disk, or run shell commands. Explore context if needed, then produce a crisp, "
+                "actionable step-by-step plan that the user can review and execute."
+            )
+        effort = (self.cfg.reasoning_effort or "medium").strip().lower()
+        if effort == "low":
+            effective_soul += (
+                "\n\n### Response Style\nKeep reasoning brief and answer concisely and directly."
+            )
+        elif effort == "high":
+            effective_soul += "\n\n### Response Style\nThink deeply about edge cases, trade-offs, and verification before answering."
         if resumed_messages:
             messages = resumed_messages
         else:
             messages = self.compactor.build(
-                soul=self._soul["system_prompt"]["content"],
+                soul=effective_soul,
                 memory=memory_ctx,
                 history=history_for_build,
                 user_message=user_message,
@@ -512,8 +548,18 @@ class AgentLoop:
             if normalized_images
             else self.router.decide(messages, user_message)
         )
-        if override:
-            ov_provider, ov_model = override
+        soul_pref = str((self._soul.get("routing") or {}).get("preferred_model") or "").strip()
+        soul_override_pair: tuple[str, str] | None = None
+        if ":" in soul_pref:
+            sp, sm = soul_pref.split(":", 1)
+            if (
+                sp.strip() in ("ollama", "anthropic", "gemini", "openai", "openai_compat")
+                and sm.strip()
+            ):
+                soul_override_pair = (sp.strip(), sm.strip())
+        eff_override = self.cfg.model_override or override or soul_override_pair
+        if eff_override:
+            ov_provider, ov_model = eff_override
             route.reason = f"[override→{ov_provider}:{ov_model}] {route.reason}"
             route.provider = ov_provider
             route.model = ov_model
@@ -665,7 +711,20 @@ class AgentLoop:
         # Hanya single-agent (persist_history); multi-agent kelola transkrip sendiri.
         if self.cfg.persist_history:
             await self.memory.append_turn("user", persisted_user_message)
-            await self.memory.append_turn("assistant", turn.content)
+            turn_meta: dict | None = None
+            if (
+                turn.thinking_ms
+                or turn.thinking_preview
+                or turn.tool_summaries
+                or self.cfg.plan_mode
+            ):
+                turn_meta = {
+                    "thinking_ms": int(turn.thinking_ms or 0),
+                    "thinking_preview": (turn.thinking_preview or "")[:2000],
+                    "tools": list(turn.tool_summaries[:20]),
+                    "plan_mode": bool(self.cfg.plan_mode),
+                }
+            await self.memory.append_turn("assistant", turn.content, meta=turn_meta)
 
         # Evidence-Based Response (TODO.md § Prioritas 2): snapshot policy/skill/
         # guardrail yang BENAR-BENAR berlaku turn ini, bukan cuma tersirat lintas
@@ -748,6 +807,13 @@ class AgentLoop:
             if tools_schema
             else self.config.llm_max_tokens_default
         )
+        effort = (self.cfg.reasoning_effort or "medium").strip().lower()
+        if effort == "low":
+            hop_max_tokens = min(hop_max_tokens, 2048)
+        elif effort == "high":
+            hop_max_tokens = max(hop_max_tokens, 8192)
+        thinking_buf: list[str] = []
+        thinking_len = 0
 
         while hop <= self.config.max_tool_hops:
             if run_id and await RUNTIME_CONTROL.check_gate(run_id, self.db) == "aborted":
@@ -776,31 +842,41 @@ class AgentLoop:
             hop_model = route.model
             hop_text = ""
             hop_usage: dict = {}
+            think_started: float | None = None
             # Status: LLM mulai memproses (mengisi gap antara request dan token pertama).
             yield AgentEvent(type="status", text="thinking")
             async for chunk in self.llm.stream_with_fallback(
                 route.provider, route.model, messages, tools_schema, hop_max_tokens
             ):
                 if chunk.type == "text":
+                    if think_started is not None:
+                        turn.thinking_ms += int((time.monotonic() - think_started) * 1000)
+                        think_started = None
                     turn.content += chunk.text
                     hop_text += chunk.text
                     yield AgentEvent(type="token", text=chunk.text)
                 elif chunk.type == "thinking":
+                    if think_started is None:
+                        think_started = time.monotonic()
+                    if thinking_len < 2000:
+                        piece = chunk.text[: 2000 - thinking_len]
+                        thinking_buf.append(piece)
+                        thinking_len += len(piece)
                     # Reasoning model → blok terpisah di UI. JANGAN masuk turn.content
                     # (itu jawaban final yang di-crystallize/diarsipkan, bukan nalar).
                     yield AgentEvent(type="thinking", text=chunk.text)
                 elif chunk.type == "tool_call":
                     pending_tools.append(chunk)
                 elif chunk.type == "usage":
-                    # Dalam satu hop: nilai TERAKHIR (Gemini mengirim usage kumulatif
-                    # di tiap chunk). Antar hop: DIJUMLAH (audit 2026-09-25) — tiap
-                    # hop panggilan LLM terpisah yang ditagih penuh; sebelumnya hop
-                    # terakhir menimpa hop sebelumnya, biaya turn bertool terlalu rendah.
                     hop_usage = chunk.usage
                 elif chunk.type == "fallback" and chunk.fallback_used:
                     turn.fallback_used = True
                     hop_model = chunk.fallback_model or hop_model
                     yield AgentEvent(type="status", text="fallback", detail=hop_model)
+            if think_started is not None:
+                turn.thinking_ms += int((time.monotonic() - think_started) * 1000)
+                think_started = None
+            turn.thinking_preview = "".join(thinking_buf)
             turn.tokens_in += hop_usage.get("input_tokens", 0) or 0
             turn.tokens_out += hop_usage.get("output_tokens", 0) or 0
             turn.model_used = hop_model
@@ -879,36 +955,89 @@ class AgentLoop:
                             stop = True
                             break
                     if not stop:
-                        for pt in pending_tools:
+                        batch_ids = [
+                            pt.tool_id or f"call_{uuid.uuid4().hex[:12]}" for pt in pending_tools
+                        ]
+                        ws_root = CURRENT_WORKSPACE_ROOT.get() or self.config.workspace_root
+                        for pt, call_id in zip(pending_tools, batch_ids):
+                            cat = classify_tool_category(pt.tool_name)
+                            verb, target = format_tool_action_label(pt.tool_name, pt.tool_input)
+                            param_preview = _format_tool_params(pt.tool_name, pt.tool_input)
+                            yield AgentEvent(type="status", text="tool", detail=param_preview)
                             yield AgentEvent(
-                                type="status",
-                                text="tool",
-                                detail=_format_tool_params(pt.tool_name, pt.tool_input),
+                                type="tool_start",
+                                text=pt.tool_name,
+                                detail=param_preview,
+                                data={
+                                    "call_id": call_id,
+                                    "tool": pt.tool_name,
+                                    "category": cat,
+                                    "verb": verb,
+                                    "target": target,
+                                    "trusted": False,
+                                    "replayed": False,
+                                },
                             )
                         sem = asyncio.Semaphore(4)
 
                         async def _run_parallel_tool(pt_item):
                             async with sem:
-                                return await self._execute_tool(
+                                t0 = time.monotonic()
+                                res_val = await self._execute_tool(
                                     pt_item.tool_name,
                                     pt_item.tool_input,
                                     approval_id=None,
                                     bypass_approval=False,
                                 )
+                                return res_val, int((time.monotonic() - t0) * 1000)
 
                         batch_results = await asyncio.gather(
                             *[_run_parallel_tool(pt) for pt in pending_tools]
                         )
-                        for pt, res in zip(pending_tools, batch_results):
+                        for pt, call_id, (res, dur_ms) in zip(
+                            pending_tools, batch_ids, batch_results
+                        ):
                             if checkpoint_enabled:
                                 ik = make_idempotency_key(hop, pt.tool_name, pt.tool_input)
                                 self._idempotency_results[ik] = (
                                     res if isinstance(res, dict) else {"result": str(res)}
                                 )
-                            turn.tool_calls.append({"name": pt.tool_name, "input": pt.tool_input})
-                            executed.append(
-                                (pt, pt.tool_id or f"call_{uuid.uuid4().hex[:12]}", res)
+                            cat = classify_tool_category(pt.tool_name)
+                            verb, target = format_tool_action_label(pt.tool_name, pt.tool_input)
+                            summary = summarize_tool_result(
+                                pt.tool_name,
+                                res,
+                                tool_input=pt.tool_input,
+                                workspace_root=ws_root,
                             )
+                            yield AgentEvent(
+                                type="tool_done",
+                                text=pt.tool_name,
+                                detail=summary["summary"],
+                                data={
+                                    "call_id": call_id,
+                                    "tool": pt.tool_name,
+                                    "category": cat,
+                                    "verb": verb,
+                                    "target": target,
+                                    "duration_ms": dur_ms,
+                                    **summary,
+                                },
+                            )
+                            if len(turn.tool_summaries) < 20:
+                                turn.tool_summaries.append(
+                                    {
+                                        "tool": pt.tool_name,
+                                        "category": cat,
+                                        "verb": verb,
+                                        "target": target,
+                                        "ok": summary["ok"],
+                                        "summary": summary["summary"],
+                                        "duration_ms": dur_ms,
+                                    }
+                                )
+                            turn.tool_calls.append({"name": pt.tool_name, "input": pt.tool_input})
+                            executed.append((pt, call_id, res))
                         ran_parallel = True
 
             for pending_tool in [] if (ran_parallel or stop) else pending_tools:
@@ -990,6 +1119,13 @@ class AgentLoop:
                     self.cfg.resume_from_run_id and idem_key in self._idempotency_results
                 )
                 approval_id = None
+                call_id = pending_tool.tool_id or f"call_{uuid.uuid4().hex[:12]}"
+                ws_root = CURRENT_WORKSPACE_ROOT.get() or self.config.workspace_root
+                cat = classify_tool_category(pending_tool.tool_name)
+                verb, target = format_tool_action_label(
+                    pending_tool.tool_name, pending_tool.tool_input
+                )
+                dur_ms = 0
                 if is_replayed:
                     if not self._tool_allowed(pending_tool.tool_name):
                         result = {
@@ -1010,20 +1146,46 @@ class AgentLoop:
                         text="tool",
                         detail=f"{pending_tool.tool_name}(replayed)",
                     )
+                    yield AgentEvent(
+                        type="tool_start",
+                        text=pending_tool.tool_name,
+                        detail=f"{pending_tool.tool_name}(replayed)",
+                        data={
+                            "call_id": call_id,
+                            "tool": pending_tool.tool_name,
+                            "category": cat,
+                            "verb": verb,
+                            "target": target,
+                            "trusted": False,
+                            "replayed": True,
+                        },
+                    )
                 else:
+                    param_preview = _format_tool_params(
+                        pending_tool.tool_name, pending_tool.tool_input
+                    )
                     if pending_tool.tool_name == "ask_user":
                         question = str(pending_tool.tool_input.get("question", "")).strip()
-                        yield AgentEvent(type="status", text="question", detail=question)
-                    elif requires_approval_effective and bypass_approval:
-                        param_preview = _format_tool_params(
-                            pending_tool.tool_name, pending_tool.tool_input
+                        raw_opts = pending_tool.tool_input.get("options")
+                        clean_opts = (
+                            [
+                                str(o).strip()[:120]
+                                for o in raw_opts
+                                if isinstance(o, (str, int, float)) and str(o).strip()
+                            ][:6]
+                            if isinstance(raw_opts, list)
+                            else []
                         )
+                        yield AgentEvent(
+                            type="status",
+                            text="question",
+                            detail=question,
+                            data={"options": clean_opts} if clean_opts else None,
+                        )
+                    elif requires_approval_effective and bypass_approval:
                         yield AgentEvent(type="status", text="tool_trusted", detail=param_preview)
                     elif requires_approval_effective and not self.cfg.autopilot:
                         approval_id = uuid.uuid4().hex
-                        param_preview = _format_tool_params(
-                            pending_tool.tool_name, pending_tool.tool_input
-                        )
                         yield AgentEvent(
                             type="status",
                             text="approval",
@@ -1032,8 +1194,7 @@ class AgentLoop:
                             preview=approval_preview(
                                 pending_tool.tool_input,
                                 tool_name=pending_tool.tool_name,
-                                workspace_root=CURRENT_WORKSPACE_ROOT.get()
-                                or self.config.workspace_root,
+                                workspace_root=ws_root,
                             ),
                         )
                     elif pending_tool.tool_name == "spawn_subagent":
@@ -1052,20 +1213,76 @@ class AgentLoop:
                             type="status", text="tool", detail=f"spawn_subagent({sub_label})"
                         )
                     else:
-                        param_preview = _format_tool_params(
-                            pending_tool.tool_name, pending_tool.tool_input
-                        )
                         yield AgentEvent(type="status", text="tool", detail=param_preview)
+                    yield AgentEvent(
+                        type="tool_start",
+                        text=pending_tool.tool_name,
+                        detail=param_preview,
+                        data={
+                            "call_id": call_id,
+                            "tool": pending_tool.tool_name,
+                            "category": cat,
+                            "verb": verb,
+                            "target": target,
+                            "trusted": bool(requires_approval_effective and bypass_approval),
+                            "replayed": False,
+                        },
+                    )
+                    t0 = time.monotonic()
                     result = await self._execute_tool(
                         pending_tool.tool_name,
                         pending_tool.tool_input,
                         approval_id=approval_id,
                         bypass_approval=bypass_approval,
                     )
+                    dur_ms = int((time.monotonic() - t0) * 1000)
                     if checkpoint_enabled:
                         self._idempotency_results[idem_key] = (
                             result if isinstance(result, dict) else {"result": str(result)}
                         )
+                summary = summarize_tool_result(
+                    pending_tool.tool_name,
+                    result,
+                    tool_input=pending_tool.tool_input,
+                    workspace_root=ws_root,
+                )
+                yield AgentEvent(
+                    type="tool_done",
+                    text=pending_tool.tool_name,
+                    detail=summary["summary"],
+                    data={
+                        "call_id": call_id,
+                        "tool": pending_tool.tool_name,
+                        "category": cat,
+                        "verb": verb,
+                        "target": target,
+                        "duration_ms": dur_ms,
+                        **summary,
+                    },
+                )
+                if len(turn.tool_summaries) < 20:
+                    turn.tool_summaries.append(
+                        {
+                            "tool": pending_tool.tool_name,
+                            "category": cat,
+                            "verb": verb,
+                            "target": target,
+                            "ok": summary["ok"],
+                            "summary": summary["summary"],
+                            "duration_ms": dur_ms,
+                        }
+                    )
+                if (
+                    pending_tool.tool_name == "todo_write"
+                    and isinstance(result, dict)
+                    and result.get("ok")
+                    and result.get("items")
+                ):
+                    yield AgentEvent(
+                        type="todo_update",
+                        text="todo_write",
+                        data={"items": result["items"], "counts": result.get("counts") or {}},
+                    )
                 if pending_tool.tool_name == "spawn_subagent":
                     yield AgentEvent(
                         type="subagent",
@@ -1080,10 +1297,6 @@ class AgentLoop:
                 turn.tool_calls.append(
                     {"name": pending_tool.tool_name, "input": pending_tool.tool_input}
                 )
-                # Tool yang menulis file & berhasil → beri UI cara mengunduhnya (§ user
-                # request: "file harusnya bisa di-download"). Hanya `ok=True` dengan
-                # `path` yang dilaporkan tool itu sendiri (bukan input mentah model —
-                # path bisa saja di-resolve/berubah oleh workspace guard).
                 if (
                     pending_tool.tool_name in _FILE_WRITE_TOOLS
                     and isinstance(result, dict)
@@ -1091,9 +1304,7 @@ class AgentLoop:
                     and result.get("path")
                 ):
                     yield AgentEvent(type="file_created", text=str(result["path"]))
-                executed.append(
-                    (pending_tool, pending_tool.tool_id or f"call_{uuid.uuid4().hex[:12]}", result)
-                )
+                executed.append((pending_tool, call_id, result))
 
             # Tulis KEMBALI giliran tool ke messages: (1) assistant yang MEMANGGIL tool,
             # (2) hasil tool. Sebelumnya HANYA hasil yang di-append — model (terutama
@@ -1343,6 +1554,8 @@ class AgentLoop:
             if tool_tenant != current_tenant_id(getattr(cfg, "tenant_id", None)):
                 return False
         if cfg is not None:
+            if cfg.plan_mode and name not in _PLAN_MODE_READ_ONLY_TOOLS:
+                return False
             if name == "spawn_subagent" and cfg.subagent_depth >= 2:
                 return False
             if cfg.allowed_tools_override is not None and name not in cfg.allowed_tools_override:

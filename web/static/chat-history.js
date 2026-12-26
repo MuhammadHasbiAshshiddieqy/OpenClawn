@@ -23,6 +23,7 @@ function startNewChat() {
 if (newChatBtn) newChatBtn.addEventListener('click', startNewChat);
 
 async function loadChatSession(sessionId, opts) {
+    if (typeof clearAllThinkingTimers === 'function') clearAllThinkingTimers();
     if (typeof activeSingle !== 'undefined' && activeSingle) {
         try { activeSingle.abort(); } catch (_) {}
     }
@@ -59,11 +60,26 @@ async function loadChatSession(sessionId, opts) {
     }
     if (emptyState) emptyState.hidden = true;
     chatBox.querySelectorAll('.msg, .action, .tool-card').forEach(function (el) { el.remove(); });
-    turns.forEach(function (turn) {
+    if (typeof resetInspector === 'function') resetInspector();
+    turns.forEach(function (turn, idx) {
         if (turn.role === 'user') {
             userBubble(turn.content);
         } else {
             const body = newAssistantBubble(turnRole);
+            const wrap = body.parentElement;
+            const meta = turn.meta && typeof turn.meta === 'object' ? turn.meta : {};
+            if (meta.thinking_ms || meta.thinking_preview) {
+                if (typeof renderHistoricalThinking === 'function') {
+                    renderHistoricalThinking(wrap, meta.thinking_ms, meta.thinking_preview);
+                }
+            }
+            if (Array.isArray(meta.tools) && meta.tools.length) {
+                if (typeof renderHistoricalTools === 'function') {
+                    renderHistoricalTools(wrap, meta.tools);
+                }
+            }
+            if (meta.plan_mode) body.dataset.planMode = '1';
+            body.dataset.turnIndex = String(idx);
             body.dataset.raw = turn.content || '';
             body.innerHTML = renderMarkdown(turn.content || '');
             finalizeBody(body);

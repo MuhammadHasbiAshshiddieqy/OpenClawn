@@ -1,4 +1,5 @@
 import asyncio
+import json
 import re
 from pathlib import Path
 
@@ -243,37 +244,88 @@ class MemoryManager:
         q = query.lower()
         return any(t in q for t in SPECIFIC_TERMS)
 
-    async def load_turns(self, limit: int = 20) -> list[dict]:
+    async def load_turns(self, limit: int = 20, *, include_meta: bool = False) -> list[dict]:
         """Muat transkrip giliran (user/assistant) sesi INI, urut lama→baru.
 
         Memperbaiki hilangnya konteks percakapan (§ user report: agent seolah tak
-        pernah baca chat sebelumnya, bahkan di sesi yang sama). AgentLoop dibuat baru
-        tiap request → self.history kosong; ini yang mengembalikan riwayat sesi dari
-        DB agar build() menyertakannya ke messages. Di-cap `limit` giliran TERBARU
-        (token-first §1.4) — compaction/truncation di build() menangani sisanya.
+        pernah baca chat sebelumnya, bahkan di sesi yang sama). `include_meta=True`
+        mengembalikan `{id, role, content, meta}` untuk UI riwayat chat.
         """
         tid = self._tid()
-        if self.role:
-            rows = await self.db.fetchall(
-                """SELECT role, content FROM session_turns
-                   WHERE session_id=? AND tenant_id=? AND (agent_role=? OR agent_role='')
-                   ORDER BY id DESC LIMIT ?""",
-                (self.session_id, tid, self.role, limit),
+        cols = "id, role, content, meta_json" if include_meta else "role, content"
+        try:
+            if self.role:
+                rows = await self.db.fetchall(
+                    f"""SELECT {cols} FROM session_turns
+                       WHERE session_id=? AND tenant_id=? AND (agent_role=? OR agent_role='')
+                       ORDER BY id DESC LIMIT ?""",
+                    (self.session_id, tid, self.role, limit),
+                )
+            else:
+                rows = await self.db.fetchall(
+                    f"""SELECT {cols} FROM session_turns
+                       WHERE session_id=? AND tenant_id=?
+                       ORDER BY id DESC LIMIT ?""",
+                    (self.session_id, tid, limit),
+                )
+        except Exception:  # noqa: BLE001 — fallback schema lama tanpa meta_json
+            if not include_meta:
+                raise
+            if self.role:
+                rows = await self.db.fetchall(
+                    """SELECT id, role, content FROM session_turns
+                       WHERE session_id=? AND tenant_id=? AND (agent_role=? OR agent_role='')
+                       ORDER BY id DESC LIMIT ?""",
+                    (self.session_id, tid, self.role, limit),
+                )
+            else:
+                rows = await self.db.fetchall(
+                    """SELECT id, role, content FROM session_turns
+                       WHERE session_id=? AND tenant_id=?
+                       ORDER BY id DESC LIMIT ?""",
+                    (self.session_id, tid, limit),
+                )
+        out: list[dict] = []
+        for r in reversed(rows):
+            if not include_meta:
+                out.append({"role": r["role"], "content": r["content"]})
+                continue
+            meta = {}
+            raw_meta = r.get("meta_json")
+            if raw_meta:
+                try:
+                    parsed = json.loads(raw_meta)
+                    if isinstance(parsed, dict):
+                        meta = parsed
+                except (TypeError, json.JSONDecodeError):
+                    meta = {}
+            out.append(
+                {"id": r.get("id"), "role": r["role"], "content": r["content"], "meta": meta}
             )
-        else:
-            rows = await self.db.fetchall(
-                """SELECT role, content FROM session_turns
-                   WHERE session_id=? AND tenant_id=?
-                   ORDER BY id DESC LIMIT ?""",
-                (self.session_id, tid, limit),
-            )
-        return [{"role": r["role"], "content": r["content"]} for r in reversed(rows)]
+        return out
 
-    async def append_turn(self, role: str, content: str) -> None:
+    async def append_turn(self, role: str, content: str, *, meta: dict | None = None) -> None:
         """Simpan satu giliran (user/assistant) ke transkrip sesi (persist multi-turn)."""
         if not content:
             return
         tid = self._tid()
+        meta_json = None
+        if meta:
+            try:
+                raw = json.dumps(meta, ensure_ascii=False, default=str)
+                meta_json = raw[:4000]
+            except (TypeError, ValueError):
+                meta_json = None
+        if meta_json is not None:
+            try:
+                await self.db.execute(
+                    "INSERT INTO session_turns (tenant_id, session_id, agent_role, role, content, meta_json) "
+                    "VALUES (?,?,?,?,?,?)",
+                    (tid, self.session_id, self.role, role, content, meta_json),
+                )
+                return
+            except Exception:  # noqa: BLE001 — fallback schema lama tanpa meta_json
+                pass
         await self.db.execute(
             "INSERT INTO session_turns (tenant_id, session_id, agent_role, role, content) "
             "VALUES (?,?,?,?,?)",
