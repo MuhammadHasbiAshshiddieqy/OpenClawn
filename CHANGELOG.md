@@ -7,6 +7,24 @@ pre-release (`-alpha`) menjadi rilis stabil pertama.
 
 ## [Unreleased]
 
+## [1.2.1] - 2026-12-26
+
+### Fixed — Wave 12.1 Deep Security, Reliability & UX Audit Hardening
+- **Playground Sandbox & RBAC (`web/routers/bots.py`, `core/agent_loop.py`, `core/session_env.py`):**
+  - Restricted `POST /bots/test` to host admins, isolated runs under synthetic `__playground_*` roles with `ephemeral=True`, `plan_mode=True`, `allowed_tools_override=frozenset({"calc", "datetime_now"})`, no proposal queueing or DB/memory pollution, ephemeral soul input guardrail checks, and `"playground-"` added to `_RESERVED_SESSION_PREFIXES`.
+- **Model Override Validation & Gemini URL Encoding (`core/bot_builder.py`, `core/llm_client.py`, `web/routers/chat.py`, `core/agent_loop.py`):**
+  - Added `is_valid_model_pair()` rejecting path/query/control injection, URL-encoded Gemini model path segments, validated overrides against `ModelRegistry.all_models()`, enforced admin-only cloud overrides on `/chat/stream`, respected admin global override precedence when auth is active, and capped `reasoning_effort="high"` at operator `llm_max_tokens_*`.
+- **Cross-Tenant Tool Isolation & Bundle Import Hardening (`core/bot_builder.py`):**
+  - Filtered tool discovery and sanitization via `_visible_tool_names(tenant_id)`, rejected YAML aliases (Billion Laughs DoS) via `_NoAliasSafeLoader`, validated TOML section/list types (`ValueError`/HTTP 400), and preserved `[policy]` rules as `"strict"` when `meta.policy_preset` is omitted.
+- **PII Redaction, Pre-Execution Diffs & `meta_json` Integrity (`core/tool_dispatch.py`, `core/agent_loop.py`, `memory/layers.py`, `tools/todo.py`):**
+  - Ran `PIIRail` across tool previews, action labels, and persisted `turn_meta` (wiping thinking/target/summary when output is blocked).
+  - Gated `approval`/`question`/`subagent` SSE events on allowed & non-denied tools, computed `precomputed_diff` before execution (supporting `apply_patch` `edits` and `proposed=True`), capped diff reads at 2 MiB, replaced raw `meta_json[:4000]` slicing with structural truncation, and capped `todo_write` item content at 240 chars.
+- **Context Mentions, Fork Session & Squad Ownership (`web/routers/chat.py`, `infra/chat_sessions.py`, `core/squads.py`, `migrations/`):**
+  - Moved `/context/mentions` walk off the event loop (`asyncio.to_thread`), enforced `_within` + `is_sensitive_path` (blocking symlink escapes & `.db` files), avoided GET-side `mkdir`, and filtered SQL skills before `LIMIT 12`.
+  - Fixed `fork_session` to slice latest 500 turns atomically, reject negative `up_to_turn_index` with HTTP 400, added `team_squads.owner_user_id` (`006_wave12_squad_owner.sql`) with owner-or-admin RBAC, and added `pg_table_is_visible(t.oid)` to PG `004_wave11_constraints_and_jobs.sql`.
+- **Frontend Thinking, Timeline, Mentions, Starter Prompts & CSS (`web/static/*.js`, `web/static/css/*.css`, `web/templates/bots.html`):**
+  - Fixed multi-hop thinking timers (`accumMs`/`hopStartedAt`), unconditional collapse on token/tool/approval/question/turn, delegated starter prompts with `data-q`, `@` mention race/cursor/overlap guards, `_hasTurnArtifacts` guard & `finalizeRunningTimeline`, work-group `.is-done`/error auto-expand/missing `call_id` fallback, live `turnIndex`/multi-agent Fork guard, `applySquadPreset` ordering, Inspector refresh & historical trace hydration, `ask_user` chip locking & error handling, `origSlug` preservation on bot refine, `finally` abort race guards, `.pill-select` chevrons, light-mode `--accent: #1d4ed8` WCAG AA contrast, and mobile inspector z-index / topbar layout.
+
 ## [1.2.0] - 2026-12-26
 
 ### Summary — Wave 12: T3 Code Thinking & Tool Timeline, Workspace Ergonomics, Orca Bot Studio & PG CI Fix

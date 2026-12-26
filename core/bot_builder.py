@@ -40,7 +40,22 @@ def _toml_str(value: object) -> str:
 
 
 _ALLOWED_MODEL_PROVIDERS = frozenset({"ollama", "anthropic", "gemini", "openai", "openai_compat"})
+_STRICT_MODEL_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,99}$")
 MAX_IMPORT_BYTES = 64 * 1024
+_MAX_YAML_NODES = 512
+
+
+def is_valid_model_pair(provider: str, model: str) -> bool:
+    """Validate `(provider, model)` strictly against path/query/control injection."""
+    p = (provider or "").strip().lower()
+    m = (model or "").strip()
+    if p not in _ALLOWED_MODEL_PROVIDERS or not m or len(m) > 100:
+        return False
+    if ".." in m or not _STRICT_MODEL_ID_RE.match(m):
+        return False
+    if p == "gemini" and "/" in m:
+        return False
+    return True
 
 
 def _clean_avatar(raw: object) -> str:
@@ -76,9 +91,7 @@ def _clean_preferred_model(raw: object) -> str:
     prov, model = val.split(":", 1)
     prov = prov.strip().lower()
     model = model.strip()
-    if prov not in _ALLOWED_MODEL_PROVIDERS or not model or len(model) > 100:
-        return ""
-    if any(ch.isspace() or ord(ch) < 0x20 for ch in model):
+    if not is_valid_model_pair(prov, model):
         return ""
     return f"{prov}:{model}"
 
@@ -429,18 +442,48 @@ def ensure_unique_slug(base_slug: str, roles_dir: str = "roles") -> str:
     return f"bot-{os.urandom(3).hex()}"
 
 
-def _sanitize_tools(tools: list[str] | tuple[str, ...]) -> list[str]:
-    known = set(TOOL_REGISTRY.keys())
+def _visible_tool_names(tenant_id: str | None = None) -> list[str]:
+    """Return built-in tools plus bare names owned by `tenant_id` (never cross-tenant)."""
+    out: set[str] = set()
+    for key, tool_obj in TOOL_REGISTRY.items():
+        tool_tid = getattr(tool_obj, "tenant_id", None)
+        if tool_tid is None and "@" not in key:
+            out.add(key)
+        elif tenant_id and tool_tid == tenant_id:
+            bare = str(getattr(tool_obj, "name", "") or "").strip()
+            if bare and "@" not in bare:
+                out.add(bare)
+    return sorted(out)
+
+
+def _sanitize_tools(
+    tools: list[str] | tuple[str, ...] | None, *, tenant_id: str | None = None
+) -> list[str]:
+    if tools is None:
+        return []
+    if not isinstance(tools, (list, tuple)):
+        raise ValueError("tools must be a list")
+    known = set(_visible_tool_names(tenant_id))
     clean: list[str] = []
     seen: set[str] = set()
-    for t in tools or []:
+    for t in tools:
         name = str(t).strip()
-        if not name or name in seen:
+        if not name or name in seen or "@" in name:
             continue
-        if name in known or name.startswith("mcp__"):
+        if name in known or (
+            name.startswith("mcp__") and bool(re.fullmatch(r"mcp__[A-Za-z0-9_.-]+", name))
+        ):
             seen.add(name)
             clean.append(name)
     return clean
+
+
+def _clean_upgrade_keywords(raw: object) -> list[str]:
+    if raw is None:
+        return []
+    if not isinstance(raw, (list, tuple)):
+        raise ValueError("upgrade_keywords must be a list")
+    return [str(k).strip().lower() for k in raw if str(k).strip()]
 
 
 def _safe_color(color: str) -> str:
@@ -665,13 +708,15 @@ async def generate_bot_from_prompt(
     prompt: str,
     llm=None,
     use_llm: bool = True,
+    *,
+    tenant_id: str | None = None,
 ) -> dict:
     """Bangun blueprint bot dari deskripsi bahasa alami (LLM → fallback heuristic)."""
     fallback = synthesize_bot_from_prompt(prompt)
     if not use_llm or llm is None or not (prompt or "").strip():
         return fallback
 
-    tool_list = ", ".join(sorted(TOOL_REGISTRY.keys()))
+    tool_list = ", ".join(_visible_tool_names(tenant_id))
     sys_msg = (
         "Generate a JSON object describing a specialized AI bot configuration. "
         "Return ONLY valid JSON with keys: name (string), slug (lowercase alphanumeric/hyphen, max 24 chars), "
@@ -700,7 +745,9 @@ async def generate_bot_from_prompt(
 
     raw_tools = parsed.get("tools")
     tools = (
-        _sanitize_tools(raw_tools) if isinstance(raw_tools, (list, tuple)) else fallback["tools"]
+        _sanitize_tools(raw_tools, tenant_id=tenant_id)
+        if isinstance(raw_tools, (list, tuple))
+        else fallback["tools"]
     ) or fallback["tools"]
     if _detect_read_only(prompt.lower()):
         tools = [t for t in tools if t in _READ_ONLY_TOOLS] or list(TOOL_PRESETS["readonly"])
@@ -748,11 +795,9 @@ def render_soul_toml(spec: dict) -> str:
     system_prompt = str(spec.get("system_prompt") or "").strip()
     if not system_prompt:
         raise ValueError("System prompt wajib diisi")
-    tools = _sanitize_tools(spec.get("tools") or [])
+    tools = _sanitize_tools(spec.get("tools"))
     prefer_local = bool(spec.get("prefer_local", True))
-    upgrade_kw = [
-        str(k).strip().lower() for k in (spec.get("upgrade_keywords") or []) if str(k).strip()
-    ]
+    upgrade_kw = _clean_upgrade_keywords(spec.get("upgrade_keywords"))
     policy_preset = str(spec.get("policy_preset") or "standard").strip()
     if policy_preset not in POLICY_PRESETS:
         raise ValueError(f"policy_preset tidak dikenal: '{policy_preset}'")
@@ -818,9 +863,11 @@ async def refine_bot_spec(
     *,
     llm=None,
     use_llm: bool = False,
+    tenant_id: str | None = None,
 ) -> dict:
     """Iteratively refine a draft bot spec from natural-language feedback."""
     instr = (instruction or "").strip()
+    visible_tools = _visible_tool_names(tenant_id)
     base = {
         "name": str(current_spec.get("name") or "Custom Bot").strip()[:64],
         "slug": _slugify(str(current_spec.get("slug") or "custom-bot")) or "custom-bot",
@@ -832,13 +879,9 @@ async def refine_bot_spec(
         "preferred_model": _clean_preferred_model(current_spec.get("preferred_model")),
         "system_prompt": str(current_spec.get("system_prompt") or "").strip()
         or "You are a helpful specialized assistant.",
-        "tools": _sanitize_tools(current_spec.get("tools") or []),
+        "tools": _sanitize_tools(current_spec.get("tools"), tenant_id=tenant_id),
         "prefer_local": bool(current_spec.get("prefer_local", True)),
-        "upgrade_keywords": [
-            str(k).strip().lower()
-            for k in (current_spec.get("upgrade_keywords") or [])
-            if str(k).strip()
-        ],
+        "upgrade_keywords": _clean_upgrade_keywords(current_spec.get("upgrade_keywords")),
         "policy_preset": (
             str(current_spec.get("policy_preset") or "standard").strip()
             if str(current_spec.get("policy_preset") or "standard").strip() in POLICY_PRESETS
@@ -867,15 +910,15 @@ async def refine_bot_spec(
             )
     if any(k in low for k in ("lokal", "local only", "local-first")):
         base["prefer_local"] = True
-    # Allow explicit tool toggles by known tool name
-    for tool_name in sorted(TOOL_REGISTRY.keys()):
-        if tool_name in low:
+    # Allow explicit tool toggles by caller-visible tool name only
+    for tool_name in visible_tools:
+        if tool_name.lower() in low:
             if any(w in low for w in ("hapus", "remove", "drop", "disable", "tanpa")):
                 base["tools"] = [t for t in base["tools"] if t != tool_name]
             elif any(w in low for w in ("tambah", "add", "enable", "pakai", "use")):
                 if tool_name not in base["tools"]:
                     base["tools"].append(tool_name)
-    base["tools"] = _sanitize_tools(base["tools"])
+    base["tools"] = _sanitize_tools(base["tools"], tenant_id=tenant_id)
     if base["policy_preset"] == "readonly":
         base["tools"] = [t for t in base["tools"] if t in _READ_ONLY_TOOLS]
 
@@ -886,7 +929,7 @@ async def refine_bot_spec(
         "Refine the provided AI bot JSON specification based on the user's instruction. "
         "Return ONLY valid JSON with keys: name, slug, description, color, avatar, "
         "starter_prompts (array<=4), knowledge_notes, preferred_model, system_prompt, "
-        f"tools (subset of: {', '.join(sorted(TOOL_REGISTRY.keys()))}), "
+        f"tools (subset of: {', '.join(visible_tools)}), "
         'prefer_local (boolean), upgrade_keywords (array<=8), policy_preset ("standard"|"readonly"|"strict").'
     )
     user_msg = f"Current spec:\n{json.dumps(base, ensure_ascii=False)}\n\nInstruction:\n{instr}"
@@ -911,7 +954,11 @@ async def refine_bot_spec(
     if preset not in POLICY_PRESETS:
         preset = base["policy_preset"]
     raw_tools = parsed.get("tools")
-    tools = _sanitize_tools(raw_tools) if isinstance(raw_tools, (list, tuple)) else base["tools"]
+    tools = (
+        _sanitize_tools(raw_tools, tenant_id=tenant_id)
+        if isinstance(raw_tools, (list, tuple))
+        else base["tools"]
+    )
     if preset == "readonly":
         tools = [t for t in tools if t in _READ_ONLY_TOOLS]
     return {
@@ -964,8 +1011,26 @@ def parse_imported_bot_bundle(raw_text: str) -> dict:
         try:
             parsed = tomllib.loads(text)
             if isinstance(parsed, dict):
-                meta = parsed.get("meta") or {}
-                routing = parsed.get("routing") or {}
+                meta = parsed.get("meta")
+                routing = parsed.get("routing")
+                sys_tbl = parsed.get("system_prompt")
+                tools_tbl = parsed.get("tools")
+                for sec_name, sec_val in (
+                    ("meta", meta),
+                    ("routing", routing),
+                    ("system_prompt", sys_tbl),
+                    ("tools", tools_tbl),
+                ):
+                    if sec_val is not None and not isinstance(sec_val, dict):
+                        raise ValueError(f"Invalid TOML bot bundle: [{sec_name}] must be a table")
+                meta = meta or {}
+                routing = routing or {}
+                sys_tbl = sys_tbl or {}
+                tools_tbl = tools_tbl or {}
+                raw_policy = parsed.get("policy")
+                default_preset = (
+                    "strict" if isinstance(raw_policy, dict) and raw_policy else "standard"
+                )
                 data = {
                     "slug": meta.get("role") or parsed.get("slug") or "",
                     "name": meta.get("name") or "",
@@ -974,9 +1039,9 @@ def parse_imported_bot_bundle(raw_text: str) -> dict:
                     "avatar": meta.get("avatar") or "",
                     "starter_prompts": meta.get("starter_prompts") or [],
                     "knowledge_notes": meta.get("knowledge_notes") or "",
-                    "policy_preset": meta.get("policy_preset") or "standard",
-                    "system_prompt": (parsed.get("system_prompt") or {}).get("content", ""),
-                    "tools": (parsed.get("tools") or {}).get("allowed", []),
+                    "policy_preset": meta.get("policy_preset") or default_preset,
+                    "system_prompt": sys_tbl.get("content", ""),
+                    "tools": tools_tbl.get("allowed", []),
                     "prefer_local": routing.get("prefer_local", True),
                     "upgrade_keywords": routing.get("upgrade_keywords") or [],
                     "preferred_model": routing.get("preferred_model") or "",
@@ -987,9 +1052,24 @@ def parse_imported_bot_bundle(raw_text: str) -> dict:
         try:
             import yaml
 
-            parsed = yaml.safe_load(text)
+            class _NoAliasSafeLoader(yaml.SafeLoader):
+                def __init__(self, stream):
+                    super().__init__(stream)
+                    self._node_count = 0
+
+                def compose_node(self, parent, index):
+                    if self.check_event(yaml.AliasEvent):
+                        raise ValueError("YAML aliases are not allowed in bot bundles")
+                    self._node_count += 1
+                    if self._node_count > _MAX_YAML_NODES:
+                        raise ValueError("YAML bundle exceeds maximum node limit")
+                    return super().compose_node(parent, index)
+
+            parsed = yaml.load(text, Loader=_NoAliasSafeLoader)
             if isinstance(parsed, dict):
                 data = parsed
+        except ValueError:
+            raise
         except Exception as exc:  # noqa: BLE001
             raise ValueError(f"Unsupported or invalid bot bundle: {exc}") from exc
     if not isinstance(data, dict):
@@ -1008,11 +1088,9 @@ def parse_imported_bot_bundle(raw_text: str) -> dict:
         "knowledge_notes": _clean_knowledge_notes(data.get("knowledge_notes")),
         "preferred_model": _clean_preferred_model(data.get("preferred_model")),
         "system_prompt": str(data.get("system_prompt") or "").strip(),
-        "tools": _sanitize_tools(data.get("tools") or []),
+        "tools": _sanitize_tools(data.get("tools")),
         "prefer_local": bool(data.get("prefer_local", True)),
-        "upgrade_keywords": [
-            str(k).strip().lower() for k in (data.get("upgrade_keywords") or []) if str(k).strip()
-        ],
+        "upgrade_keywords": _clean_upgrade_keywords(data.get("upgrade_keywords")),
         "policy_preset": str(data.get("policy_preset") or "standard").strip(),
     }
     # Validate strictly via render_soul_toml (catches readonly/security violations & empty prompt)

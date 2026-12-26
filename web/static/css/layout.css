@@ -476,3 +476,7 @@ details.nav-section[open] > .nav-links { margin-top: 2px; }
     .topbar { padding: 0 14px; }
     .topbar .sub { display: none; }
 }
+@media (max-width: 720px) {
+    .topbar-right { gap: 4px; }
+    #export-chat-btn, #role-pill { display: none; }
+}

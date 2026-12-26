@@ -242,6 +242,8 @@ class ChatSessionStore:
         owner_user_id: str | None = None,
     ) -> dict | None:
         """Clone metadata & turns (up to `up_to_turn_index`) into a brand-new session."""
+        if up_to_turn_index is not None and up_to_turn_index < 0:
+            raise ValueError("up_to_turn_index must be >= 0")
         if not await self.belongs_to_tenant(source_session_id):
             return None
         meta = await self.get_meta(source_session_id)
@@ -250,50 +252,88 @@ class ChatSessionStore:
         try:
             rows = await self.db.fetchall(
                 """SELECT agent_role, role, content, meta_json FROM session_turns
-                   WHERE session_id=? AND tenant_id=? ORDER BY id ASC LIMIT 500""",
+                   WHERE session_id=? AND tenant_id=? ORDER BY id DESC LIMIT 500""",
                 (source_session_id, self.tenant_id),
             )
             has_meta_col = True
         except Exception:  # noqa: BLE001 — fallback schema lama tanpa meta_json
             rows = await self.db.fetchall(
                 """SELECT agent_role, role, content FROM session_turns
-                   WHERE session_id=? AND tenant_id=? ORDER BY id ASC LIMIT 500""",
+                   WHERE session_id=? AND tenant_id=? ORDER BY id DESC LIMIT 500""",
                 (source_session_id, self.tenant_id),
             )
             has_meta_col = False
-        if up_to_turn_index is not None and up_to_turn_index >= 0:
+        rows = list(reversed(rows))
+        if up_to_turn_index is not None:
             rows = rows[: up_to_turn_index + 1]
         base_title = (meta.get("title") or "Chat").strip()
         fork_title = f"{base_title[: MAX_TITLE_CHARS - 7]} (fork)"
-        await self.db.execute(
+        sess_sql = (
             "INSERT INTO chat_sessions (session_id, role, title, tenant_id, owner_user_id) "
-            "VALUES (?, ?, ?, ?, ?)",
-            (new_session_id, meta["role"], fork_title, self.tenant_id, owner_user_id),
+            "VALUES (?, ?, ?, ?, ?)"
         )
-        for r in rows:
-            if has_meta_col:
-                await self.db.execute(
-                    "INSERT INTO session_turns (tenant_id, session_id, agent_role, role, content, meta_json) "
-                    "VALUES (?, ?, ?, ?, ?, ?)",
-                    (
-                        self.tenant_id,
-                        new_session_id,
-                        r.get("agent_role") or meta["role"],
-                        r["role"],
-                        r["content"],
-                        r.get("meta_json"),
-                    ),
+        sess_params = (new_session_id, meta["role"], fork_title, self.tenant_id, owner_user_id)
+        if has_meta_col:
+            turn_sql = (
+                "INSERT INTO session_turns (tenant_id, session_id, agent_role, role, content, meta_json) "
+                "VALUES (?, ?, ?, ?, ?, ?)"
+            )
+            turn_params = [
+                (
+                    self.tenant_id,
+                    new_session_id,
+                    r.get("agent_role") or meta["role"],
+                    r["role"],
+                    r["content"],
+                    r.get("meta_json"),
                 )
+                for r in rows
+            ]
+        else:
+            turn_sql = (
+                "INSERT INTO session_turns (tenant_id, session_id, agent_role, role, content) "
+                "VALUES (?, ?, ?, ?, ?)"
+            )
+            turn_params = [
+                (
+                    self.tenant_id,
+                    new_session_id,
+                    r.get("agent_role") or meta["role"],
+                    r["role"],
+                    r["content"],
+                )
+                for r in rows
+            ]
+
+        dialect = getattr(self.db, "dialect", "sqlite")
+        if dialect == "sqlite" and hasattr(self.db, "conn"):
+            conn = await self.db.conn()
+            try:
+                await conn.execute(sess_sql, sess_params)
+                if turn_params:
+                    await conn.executemany(turn_sql, turn_params)
+                await conn.commit()
+            except Exception:
+                await conn.rollback()
+                raise
+        elif dialect == "postgres" and hasattr(self.db, "conn"):
+            pool = await self.db.conn()
+            if hasattr(pool, "acquire"):
+                from infra.sql_dialect import translate_sql_to_postgres
+
+                pg_sess_sql = translate_sql_to_postgres(sess_sql)
+                pg_turn_sql = translate_sql_to_postgres(turn_sql)
+                async with pool.acquire() as pg_conn:
+                    async with pg_conn.transaction():
+                        await pg_conn.execute(pg_sess_sql, *sess_params)
+                        if turn_params:
+                            await pg_conn.executemany(pg_turn_sql, turn_params)
             else:
-                await self.db.execute(
-                    "INSERT INTO session_turns (tenant_id, session_id, agent_role, role, content) "
-                    "VALUES (?, ?, ?, ?, ?)",
-                    (
-                        self.tenant_id,
-                        new_session_id,
-                        r.get("agent_role") or meta["role"],
-                        r["role"],
-                        r["content"],
-                    ),
-                )
+                await self.db.execute(sess_sql, sess_params)
+                for tp in turn_params:
+                    await self.db.execute(turn_sql, tp)
+        else:
+            await self.db.execute(sess_sql, sess_params)
+            for tp in turn_params:
+                await self.db.execute(turn_sql, tp)
         return await self.get_meta(new_session_id)

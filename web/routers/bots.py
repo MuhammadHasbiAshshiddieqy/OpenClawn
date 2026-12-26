@@ -28,9 +28,11 @@ from core.bot_builder import (
 )
 from core.llm_client import LLMClient
 from infra.logging import log
+from infra.model_registry import ModelRegistry
 from infra.settings import KNOWN_MODELS
 from infra.tenant import CURRENT_TENANT_ID, current_tenant_id
 from roles.registry import available_roles
+from security.guardrails import PIIRail
 from security.vault import Vault
 from web.runtime import get_main
 
@@ -98,8 +100,9 @@ async def bots_generate_preview(request: Request):
     if not prompt:
         return JSONResponse({"ok": False, "error": "prompt is required"}, status_code=400)
     use_llm = bool(body.get("use_llm", False))
+    req_tenant = current_tenant_id(getattr(request.state, "tenant_id", None))
     llm = LLMClient(Vault(db=m.db), m.CONFIG, db=m.db) if use_llm else None
-    spec = await generate_bot_from_prompt(prompt, llm=llm, use_llm=use_llm)
+    spec = await generate_bot_from_prompt(prompt, llm=llm, use_llm=use_llm, tenant_id=req_tenant)
     spec["slug"] = ensure_unique_slug(spec["slug"])
     return {"ok": True, "bot": spec}
 
@@ -118,16 +121,22 @@ async def bots_refine(request: Request):
     if not instruction:
         return JSONResponse({"ok": False, "error": "instruction is required"}, status_code=400)
     use_llm = bool(body.get("use_llm", False))
+    req_tenant = current_tenant_id(getattr(request.state, "tenant_id", None))
     llm = LLMClient(Vault(db=m.db), m.CONFIG, db=m.db) if use_llm else None
-    refined = await refine_bot_spec(body["spec"], instruction, llm=llm, use_llm=use_llm)
+    try:
+        refined = await refine_bot_spec(
+            body["spec"], instruction, llm=llm, use_llm=use_llm, tenant_id=req_tenant
+        )
+    except (ValueError, TypeError) as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
     return {"ok": True, "bot": refined}
 
 
 @router.post("/bots/test")
 async def bots_live_test(request: Request):
-    """Run an ephemeral read/proposal-safe playground turn against a draft bot spec."""
+    """Run an ephemeral, sandboxed dry-run playground turn against a draft bot spec."""
     m = get_main()
-    m._require_role(request, "member")
+    m._require_host_admin(request)
     try:
         body = await request.json()
     except Exception:  # noqa: BLE001
@@ -139,21 +148,38 @@ async def bots_live_test(request: Request):
         return JSONResponse({"ok": False, "error": "message is required"}, status_code=400)
     try:
         soul_dict = build_soul_dict_from_spec(body["spec"])
-    except ValueError as exc:
+    except (ValueError, TypeError) as exc:
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+
+    pref_model = str((soul_dict.get("routing") or {}).get("preferred_model") or "").strip()
+    if pref_model:
+        if ":" not in pref_model:
+            return JSONResponse({"ok": False, "error": "invalid preferred_model"}, status_code=400)
+        p_prov, p_mod = pref_model.split(":", 1)
+        allowed_models = {
+            (prov.lower(), mdl) for prov, mdl, _lbl in await ModelRegistry(m.db).all_models()
+        }
+        if (p_prov.strip().lower(), p_mod.strip()) not in allowed_models:
+            return JSONResponse(
+                {"ok": False, "error": f"unregistered preferred_model: {pref_model}"},
+                status_code=400,
+            )
 
     req_tenant = current_tenant_id(getattr(request.state, "tenant_id", None))
     cur_user = getattr(request.state, "user", None)
     owner_uid = str(cur_user.id) if cur_user is not None else "default"
     session_id = f"playground-{uuid.uuid4().hex[:10]}"
-    role_name = str((soul_dict.get("meta") or {}).get("role") or "draft-bot")
+    sandbox_role = f"__playground_{uuid.uuid4().hex[:8]}"
 
     agent = m.AgentLoop(
         AgentConfig(
-            role=role_name,
+            role=sandbox_role,
             session_id=session_id,
             user_id=owner_uid,
-            autopilot=True,
+            autopilot=False,
+            ephemeral=True,
+            plan_mode=True,
+            allowed_tools_override=frozenset({"calc", "datetime_now"}),
             persist_history=False,
             workdir_roots=(),
             access_role=m._access_role_of(request),
@@ -200,17 +226,18 @@ async def bots_live_test(request: Request):
     except asyncio.TimeoutError:
         return JSONResponse({"ok": False, "error": "playground timeout (45s)"}, status_code=504)
     except Exception as exc:  # noqa: BLE001
-        log.warning("bot_playground_failed", role=role_name, error=str(exc))
+        log.warning("bot_playground_failed", role=sandbox_role, error=str(exc))
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
     finally:
         CURRENT_TENANT_ID.reset(tenant_tok)
 
     if err_msg and not tokens:
         return JSONResponse({"ok": False, "error": err_msg}, status_code=502)
+    redacted_thinking = PIIRail().check("".join(thinking)[:2000]).text
     return {
         "ok": True,
         "reply": "".join(tokens),
-        "thinking": "".join(thinking)[:2000],
+        "thinking": redacted_thinking,
         "tools": tools_used,
         "model": model_used,
         "latency_ms": latency_ms,

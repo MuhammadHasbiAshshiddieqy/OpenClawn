@@ -31,7 +31,7 @@ BEGIN
       JOIN pg_class t ON t.oid = c.conrelid
       JOIN unnest(c.conkey) WITH ORDINALITY AS k(attnum, ord) ON true
       JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = k.attnum
-     WHERE t.relname = 'revoked_agent_tokens' AND c.contype = 'p'
+     WHERE t.relname = 'revoked_agent_tokens' AND c.contype = 'p' AND pg_table_is_visible(t.oid)
      GROUP BY c.conname;
     IF pk_name IS NOT NULL AND pk_cols IS DISTINCT FROM ARRAY['tenant_id', 'jti'] THEN
         EXECUTE format('ALTER TABLE revoked_agent_tokens DROP CONSTRAINT %I', pk_name);
@@ -52,7 +52,7 @@ BEGIN
           JOIN pg_class t ON t.oid = c.conrelid
           JOIN unnest(c.conkey) WITH ORDINALITY AS k(attnum, ord) ON true
           JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = k.attnum
-         WHERE t.relname = 'memory_embeddings' AND c.contype = 'u'
+         WHERE t.relname = 'memory_embeddings' AND c.contype = 'u' AND pg_table_is_visible(t.oid)
          GROUP BY c.conname
     LOOP
         IF rec.cols = ARRAY['tenant_id', 'role', 'user_id', 'source_kind', 'source_id'] THEN
@@ -84,7 +84,7 @@ BEGIN
       JOIN pg_class t ON t.oid = c.conrelid
       JOIN unnest(c.conkey) WITH ORDINALITY AS k(attnum, ord) ON true
       JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = k.attnum
-     WHERE t.relname = 'vault_secrets' AND c.contype = 'p'
+     WHERE t.relname = 'vault_secrets' AND c.contype = 'p' AND pg_table_is_visible(t.oid)
      GROUP BY c.conname;
     IF pk_name IS NOT NULL AND pk_cols IS DISTINCT FROM ARRAY['tenant_id', 'key_name'] THEN
         EXECUTE format('ALTER TABLE vault_secrets DROP CONSTRAINT %I', pk_name);
@@ -106,7 +106,7 @@ BEGIN
           JOIN pg_class t ON t.oid = c.conrelid
           JOIN unnest(c.conkey) WITH ORDINALITY AS k(attnum, ord) ON true
           JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = k.attnum
-         WHERE t.relname = 'mcp_servers' AND c.contype = 'u'
+         WHERE t.relname = 'mcp_servers' AND c.contype = 'u' AND pg_table_is_visible(t.oid)
          GROUP BY c.conname
     LOOP
         IF rec.cols = ARRAY['tenant_id', 'name'] THEN
@@ -138,7 +138,7 @@ BEGIN
           JOIN pg_class t ON t.oid = c.conrelid
           JOIN unnest(c.conkey) WITH ORDINALITY AS k(attnum, ord) ON true
           JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = k.attnum
-         WHERE t.relname = 'custom_tools' AND c.contype = 'u'
+         WHERE t.relname = 'custom_tools' AND c.contype = 'u' AND pg_table_is_visible(t.oid)
          GROUP BY c.conname
     LOOP
         IF rec.cols = ARRAY['tenant_id', 'name'] THEN

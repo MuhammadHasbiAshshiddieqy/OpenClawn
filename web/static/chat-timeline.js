@@ -35,6 +35,28 @@ function _thinkSummaryLabel(ms) {
     return fillT(tpl, sec);
 }
 
+function _startThinkingTimer(det) {
+    if (!det) return;
+    if (det._thinkTimer) {
+        clearInterval(det._thinkTimer);
+        _activeThinkTimers.delete(det._thinkTimer);
+        det._thinkTimer = null;
+    }
+    const timerEl = det.querySelector('.think-timer');
+    const timerId = setInterval(function () {
+        if (!det.isConnected || !det.classList.contains('is-live')) {
+            clearInterval(timerId);
+            _activeThinkTimers.delete(timerId);
+            return;
+        }
+        const accum = Number(det.dataset.accumMs || 0);
+        const hopStart = Number(det.dataset.hopStartedAt || Date.now());
+        if (timerEl) timerEl.textContent = ((accum + Math.max(0, Date.now() - hopStart)) / 1000).toFixed(1) + 's';
+    }, 100);
+    det._thinkTimer = timerId;
+    _activeThinkTimers.add(timerId);
+}
+
 // Overrides thinking block rendering with T3 Code hairline + shimmer + live timer
 function appendThinking(bodyEl, piece) {
     if (!bodyEl || !bodyEl.parentElement) return;
@@ -45,7 +67,8 @@ function appendThinking(bodyEl, piece) {
         det.className = 'think-block is-live';
         det.open = true;
         det.dataset.raw = '';
-        det.dataset.startedAt = String(Date.now());
+        det.dataset.accumMs = '0';
+        det.dataset.hopStartedAt = String(Date.now());
         det.innerHTML =
             '<summary>' +
             '<span class="think-spin"></span>' +
@@ -54,18 +77,18 @@ function appendThinking(bodyEl, piece) {
             '</summary>' +
             '<div class="think-body"></div>';
         wrap.insertBefore(det, bodyEl);
+        _startThinkingTimer(det);
+    } else if (det.classList.contains('done')) {
+        det.classList.remove('done');
+        det.classList.add('is-live');
+        det.open = true;
+        det.dataset.hopStartedAt = String(Date.now());
+        const label = det.querySelector('.think-label');
         const timerEl = det.querySelector('.think-timer');
-        const startedAt = Number(det.dataset.startedAt);
-        const timerId = setInterval(function () {
-            if (!det.isConnected || !det.classList.contains('is-live')) {
-                clearInterval(timerId);
-                _activeThinkTimers.delete(timerId);
-                return;
-            }
-            if (timerEl) timerEl.textContent = ((Date.now() - startedAt) / 1000).toFixed(1) + 's';
-        }, 100);
-        det._thinkTimer = timerId;
-        _activeThinkTimers.add(timerId);
+        if (label) label.textContent = T.thinkingLabel || 'Thinking…';
+        if (timerEl) timerEl.textContent = (Number(det.dataset.accumMs || 0) / 1000).toFixed(1) + 's';
+        if (det.dataset.raw) det.dataset.raw += '\n\n';
+        _startThinkingTimer(det);
     }
     det.dataset.raw += piece;
     const body = det.querySelector('.think-body');
@@ -86,15 +109,23 @@ function collapseThinking(bodyEl, overrideMs) {
         det._thinkTimer = null;
     }
     if (!det.classList.contains('done')) {
-        const elapsed = overrideMs != null
-            ? Number(overrideMs)
-            : Math.max(100, Date.now() - Number(det.dataset.startedAt || Date.now()));
+        let totalMs;
+        if (overrideMs != null) {
+            totalMs = Number(overrideMs);
+            det.dataset.accumMs = String(Math.max(0, totalMs));
+        } else {
+            const accum = Number(det.dataset.accumMs || 0);
+            const hopStart = Number(det.dataset.hopStartedAt || Date.now());
+            totalMs = accum + Math.max(0, Date.now() - hopStart);
+            det.dataset.accumMs = String(totalMs);
+        }
+        const displayMs = Math.max(100, totalMs);
         det.open = false;
         det.classList.remove('is-live');
         det.classList.add('done');
         const label = det.querySelector('.think-label');
         const timer = det.querySelector('.think-timer');
-        if (label) label.textContent = _thinkSummaryLabel(elapsed);
+        if (label) label.textContent = _thinkSummaryLabel(displayMs);
         if (timer) timer.textContent = '';
     }
 }
@@ -258,6 +289,7 @@ function _updateWorkGroupSummary(groupEl) {
     });
     groupEl.classList.toggle('is-running', running > 0);
     groupEl.classList.toggle('is-error', failed > 0);
+    groupEl.classList.toggle('is-done', running === 0 && failed === 0 && rows.length > 0);
     const tpl = (T.exploredCount || 'Explored __D__ action(s)').replace('{n}', '__D__');
     const lbl = groupEl.querySelector('.wg-label');
     const dur = groupEl.querySelector('.wg-dur');
@@ -269,6 +301,7 @@ function _buildToolRowEl(ev) {
     const row = document.createElement('details');
     row.className = 'tool-row is-running';
     if (ev.call_id) row.dataset.callId = String(ev.call_id);
+    row.dataset.tool = String(ev.tool || '');
     row.dataset.category = String(ev.category || 'other');
     row.dataset.durationMs = '0';
     const verb = ev.verb || ev.tool || 'Tool';
@@ -321,10 +354,17 @@ function handleToolStart(ev, wrapEl) {
 function handleToolDone(ev, wrapEl) {
     if (!ev || !wrapEl) return;
     let row = null;
+    const rows = wrapEl.querySelectorAll('.tool-row');
     if (ev.call_id) {
-        const rows = wrapEl.querySelectorAll('.tool-row');
         for (let i = rows.length - 1; i >= 0; i--) {
             if (rows[i].dataset.callId === String(ev.call_id)) { row = rows[i]; break; }
+        }
+    } else if (ev.tool) {
+        for (let i = rows.length - 1; i >= 0; i--) {
+            if (rows[i].classList.contains('is-running') && rows[i].dataset.tool === String(ev.tool)) {
+                row = rows[i];
+                break;
+            }
         }
     }
     if (!row) {
@@ -361,9 +401,11 @@ function handleToolDone(ev, wrapEl) {
             body.innerHTML = '<div class="muted">' + escapeHtml(ev.summary || (ok ? 'ok' : 'failed')) + '</div>';
         }
     }
-    if (!ok) row.open = true;
-
     const group = row.closest('.work-group');
+    if (!ok) {
+        row.open = true;
+        if (group) group.open = true;
+    }
     if (group) _updateWorkGroupSummary(group);
 
     _inspectorState.trace.push({
@@ -382,6 +424,22 @@ function handleToolDone(ev, wrapEl) {
         renderInspector();
     }
     smartScroll();
+}
+
+function finalizeRunningTimeline(wrapEl) {
+    if (!wrapEl) return;
+    wrapEl.querySelectorAll('.tool-row.is-running').forEach(function (row) {
+        row.classList.remove('is-running');
+        row.classList.add('is-error');
+        const sumEl = row.querySelector('.tr-summary');
+        if (sumEl) sumEl.textContent = T.convoStopped || 'stopped';
+        const grp = row.closest('.work-group');
+        if (grp) _updateWorkGroupSummary(grp);
+    });
+    wrapEl.querySelectorAll('.subagent-card.is-running').forEach(function (card) {
+        card.classList.remove('is-running');
+        card.classList.add('is-done');
+    });
 }
 
 function renderHistoricalTools(wrapEl, tools) {
@@ -412,9 +470,18 @@ function renderHistoricalTools(wrapEl, tools) {
             '<span class="tr-dur">' + escapeHtml(_formatDurMs(t.duration_ms || 0)) + '</span>' +
             '</summary>';
         list.appendChild(row);
+        _inspectorState.trace.push({
+            tool: t.tool || '',
+            verb: t.verb || t.tool || '',
+            target: t.target || '',
+            ok,
+            summary: t.summary || '',
+            duration_ms: Number(t.duration_ms || 0),
+        });
     });
     _updateWorkGroupSummary(group);
     wrapEl.insertBefore(group, bodyEl || null);
+    renderInspector();
 }
 
 // ── Live `todo_write` Checklist Card ─────────────────────────────────────
@@ -464,18 +531,30 @@ function renderQuestionOptions(options, wrapEl) {
         btn.type = 'button';
         btn.className = 'question-opt-btn';
         btn.textContent = String(opt);
-        btn.addEventListener('click', function () {
+        btn.addEventListener('click', async function () {
             const val = String(opt);
-            box.querySelectorAll('button').forEach(function (b) { b.disabled = true; });
+            const allBtns = box.querySelectorAll('button');
+            allBtns.forEach(function (b) { b.disabled = true; });
             btn.classList.add('is-picked');
-            if (typeof userBubble === 'function') userBubble(val);
-            if (typeof endAnswerMode === 'function') endAnswerMode();
             const fd = new URLSearchParams({ session_id: form.session_id.value, answer: val });
-            fetch('/answer', {
-                method: 'POST',
-                headers: CSRF_TOKEN ? { 'X-CSRF-Token': CSRF_TOKEN } : {},
-                body: fd,
-            }).catch(function () {});
+            try {
+                const resp = await fetch('/answer', {
+                    method: 'POST',
+                    headers: CSRF_TOKEN ? { 'X-CSRF-Token': CSRF_TOKEN } : {},
+                    body: fd,
+                });
+                const data = await resp.json().catch(function () { return {}; });
+                if (!resp.ok || !data.ok) throw new Error(data.error || ('HTTP ' + resp.status));
+                if (typeof userBubble === 'function') userBubble(val);
+                if (typeof endAnswerMode === 'function') endAnswerMode();
+                if (typeof showStatus === 'function' && T.statusContinuing) {
+                    showStatus('<span class="status-tag think">' + (T.statusWait || 'WAIT') + '</span> ' + T.statusContinuing);
+                }
+            } catch (err) {
+                allBtns.forEach(function (b) { b.disabled = false; });
+                btn.classList.remove('is-picked');
+                if (typeof toast === 'function') toast(err.message || T.errorDisconnected || 'Failed to send answer', 'error');
+            }
         });
         box.appendChild(btn);
     });

@@ -3,6 +3,7 @@ ALTER TABLE session_turns ADD COLUMN IF NOT EXISTS meta_json TEXT;
 CREATE TABLE IF NOT EXISTS team_squads (
     id BIGSERIAL PRIMARY KEY,
     tenant_id TEXT NOT NULL DEFAULT 'default',
+    owner_user_id TEXT,
     slug TEXT NOT NULL,
     name TEXT NOT NULL,
     description TEXT NOT NULL DEFAULT '',

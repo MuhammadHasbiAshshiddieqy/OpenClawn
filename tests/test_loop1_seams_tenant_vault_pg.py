@@ -355,7 +355,7 @@ async def test_bots_router_passes_db_to_vault_and_llm(db, monkeypatch):
     monkeypatch.setattr("web.routers.bots.Vault", _FakeVault)
     monkeypatch.setattr("web.routers.bots.LLMClient", _FakeLLM)
 
-    async def _fake_gen(prompt, llm=None, use_llm=False):
+    async def _fake_gen(prompt, llm=None, use_llm=False, tenant_id=None):
         return {
             "slug": "helper-bot",
             "name": "Helper Bot",

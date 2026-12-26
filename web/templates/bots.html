@@ -521,6 +521,7 @@
             const instruction = refineIn.value.trim();
             if (!instruction) { refineIn.focus(); return; }
             refineBtn.disabled = true;
+            const origSlug = (slugEl && slugEl.readOnly) ? slugEl.value : '';
             try {
                 const resp = await fetch('/bots/refine', {
                     method: 'POST',
@@ -536,7 +537,8 @@
                 });
                 const data = await resp.json();
                 if (!resp.ok || !data.ok) throw new Error(data.error || ('HTTP ' + resp.status));
-                applyBlueprint(data.bot, slugEl && slugEl.readOnly);
+                if (origSlug) data.bot.slug = origSlug;
+                applyBlueprint(data.bot, !!origSlug);
                 refineIn.value = '';
                 if (refineStatus) { refineStatus.hidden = false; refineStatus.textContent = {{ t('bots.refine_ok')|tojson }}; }
             } catch (err) {

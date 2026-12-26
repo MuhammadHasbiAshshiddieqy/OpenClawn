@@ -79,6 +79,8 @@
 }
 
 [data-theme="light"] {
+    --accent:    #1d4ed8;
+    --accent-strong: #1e40af;
     --bg:        #ffffff;
     --bg-2:      #f8f9fb;
     --panel:     #ffffff;

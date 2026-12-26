@@ -229,7 +229,7 @@
     font-size: .78rem; color: var(--text-faint);
 }
 .mode-pick select {
-    background: var(--panel);
+    background-color: var(--panel);
     border: 1px solid var(--border-2);
     border-radius: 999px;
     padding: 6px 32px 6px 12px;
@@ -949,7 +949,9 @@
 .seg-btn.active { background: var(--accent-soft-hover); color: var(--accent); }
 body.plan-mode-active .composer { border-color: var(--accent); }
 .pill-select {
-    background: var(--panel); border: 1px solid var(--border-2);
+    background-color: var(--panel);
+    background-position: right 8px center;
+    border: 1px solid var(--border-2);
     border-radius: 999px; padding: 3px 26px 3px 10px;
     font-size: .73rem; color: var(--text-dim); max-width: 210px;
 }
@@ -1006,5 +1008,5 @@ body.plan-mode-active .composer { border-color: var(--accent); }
 .squad-chip { border-style: dashed; opacity: .9; }
 
 @media (max-width: 960px) {
-    .inspector-drawer { position: fixed; top: var(--topbar-h); right: 0; bottom: 0; z-index: 40; box-shadow: var(--shadow-md); width: min(320px, 92vw); }
+    .inspector-drawer { position: fixed; top: var(--topbar-h); right: 0; bottom: 0; z-index: 30; box-shadow: var(--shadow-md); width: min(320px, 92vw); }
 }

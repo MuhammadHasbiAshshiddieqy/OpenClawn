@@ -4,6 +4,7 @@ import re
 import time
 from dataclasses import dataclass, field
 from typing import AsyncGenerator
+from urllib.parse import quote
 
 import httpx
 
@@ -544,7 +545,8 @@ class LLMClient:
                 }
             ]
 
-        url = f"{self.config.gemini_base.rstrip('/')}/v1beta/models/{model}:streamGenerateContent?alt=sse"
+        safe_model = quote(str(model or ""), safe="")
+        url = f"{self.config.gemini_base.rstrip('/')}/v1beta/models/{safe_model}:streamGenerateContent?alt=sse"
         headers = {"content-type": "application/json", "x-goog-api-key": api_key}
 
         client = get_shared_http_client()

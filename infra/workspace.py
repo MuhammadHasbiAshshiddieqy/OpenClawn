@@ -203,6 +203,7 @@ def isolated_workspace_root(
     tenant_id: str,
     role: str,
     isolate_agents: bool = False,
+    create: bool = True,
 ) -> str:
     """Return an isolated per-tenant (and optionally per-role) workspace directory.
 
@@ -215,7 +216,8 @@ def isolated_workspace_root(
     safe_tid = _SAFE_WS_SEGMENT_RE.sub("_", tid).strip("._") or "default"
     safe_role = _SAFE_WS_SEGMENT_RE.sub("_", (role or "default").strip()).strip("._") or "default"
     target = Path(base_root).resolve() / ".openclawn_workspaces" / safe_tid / safe_role
-    target.mkdir(parents=True, exist_ok=True)
+    if create:
+        target.mkdir(parents=True, exist_ok=True)
     return str(target)
 
 

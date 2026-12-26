@@ -42,7 +42,9 @@ async def session_runtime_context(cfg, db) -> AsyncIterator[None]:
     persist_token = CURRENT_PERSISTENT_SANDBOX.set(None)
     try:
         app_cfg = _config_mod.CONFIG
-        if tid != "default" or app_cfg.isolate_agent_workspaces:
+        if not getattr(cfg, "ephemeral", False) and (
+            tid != "default" or app_cfg.isolate_agent_workspaces
+        ):
             CURRENT_WORKSPACE_ROOT.set(
                 isolated_workspace_root(
                     app_cfg.workspace_root,

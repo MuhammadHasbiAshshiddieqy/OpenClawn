@@ -1,9 +1,11 @@
 """Chat, conversation streaming, session history, workdir, download, and answer routes."""
 
+import asyncio
 import json
 import os
 import uuid
 from datetime import UTC, datetime
+from pathlib import Path
 
 from fastapi import APIRouter, Request
 from fastapi.responses import (
@@ -17,10 +19,10 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from core.agent_loop import AgentConfig
 from core.bot_builder import (
-    _ALLOWED_MODEL_PROVIDERS,
     _clean_avatar,
     _clean_preferred_model,
     _clean_starter_prompts,
+    is_valid_model_pair,
 )
 from core.conversation import ConversationControl, make_strategy
 from core.llm_client import check_ollama_reachable
@@ -28,14 +30,17 @@ from core.squads import SquadStore
 from core.vision import normalize_images
 from infra.chat_sessions import ChatSessionStore
 from infra.logging import log
+from infra.model_registry import ModelRegistry
 from infra.settings import KNOWN_MODELS, SettingsStore
 from infra.tenant import CURRENT_TENANT_ID, current_tenant_id
 from infra.version import APP_VERSION
 from infra.workspace import (
     SessionWorkspaceStore,
     WorkspaceViolation,
+    _within,
     isolated_workspace_root,
     is_sensitive_name,
+    is_sensitive_path,
     resolve_in_workspace,
     validate_workdir_candidate,
 )
@@ -46,7 +51,7 @@ from web.runtime import get_main
 
 router = APIRouter()
 
-_RESERVED_SESSION_PREFIXES = ("autopilot-", "a2a-", "hook-", "mcp-")
+_RESERVED_SESSION_PREFIXES = ("autopilot-", "a2a-", "hook-", "mcp-", "playground-")
 
 
 def _req_tenant(request: Request) -> str:
@@ -185,10 +190,26 @@ async def chat_stream(request: Request):
     reasoning_effort = raw_effort if raw_effort in ("low", "medium", "high") else "medium"
     raw_model_ov = str(form.get("model_override") or "").strip()
     model_override: tuple[str, str] | None = None
-    if raw_model_ov and ":" in raw_model_ov:
+    if raw_model_ov:
+        if ":" not in raw_model_ov:
+            return JSONResponse({"ok": False, "error": "Invalid model_override"}, status_code=400)
         ov_p, ov_m = raw_model_ov.split(":", 1)
-        if ov_p.strip().lower() in _ALLOWED_MODEL_PROVIDERS and ov_m.strip():
-            model_override = (ov_p.strip().lower(), ov_m.strip()[:100])
+        ov_p = ov_p.strip().lower()
+        ov_m = ov_m.strip()
+        if not is_valid_model_pair(ov_p, ov_m):
+            return JSONResponse({"ok": False, "error": "Invalid model_override"}, status_code=400)
+        allowed_models = {
+            (prov.lower(), mdl) for prov, mdl, _lbl in await ModelRegistry(m.db).all_models()
+        }
+        if (ov_p, ov_m) not in allowed_models:
+            return JSONResponse(
+                {"ok": False, "error": f"Unknown model_override: {ov_p}:{ov_m}"}, status_code=400
+            )
+        if m.CONFIG.auth_active and m._access_role_of(request) != "admin" and ov_p != "ollama":
+            raise StarletteHTTPException(
+                status_code=403, detail="Cloud model override requires admin role"
+            )
+        model_override = (ov_p, ov_m)
 
     current_user = getattr(request.state, "user", None)
     owner_user_id = str(current_user.id) if current_user else None
@@ -448,12 +469,19 @@ async def fork_chat_session(request: Request, session_id: str):
                 up_to = int(body["up_to_turn_index"])
         except Exception:  # noqa: BLE001
             return JSONResponse({"ok": False, "error": "invalid json"}, status_code=400)
+    if up_to is not None and up_to < 0:
+        return JSONResponse(
+            {"ok": False, "error": "up_to_turn_index must be >= 0"}, status_code=400
+        )
     current_user = getattr(request.state, "user", None)
     new_owner = str(current_user.id) if current_user else None
     new_sid = f"sess-fork-{uuid.uuid4().hex[:12]}"
-    forked = await store.fork_session(
-        session_id, new_sid, up_to_turn_index=up_to, owner_user_id=new_owner
-    )
+    try:
+        forked = await store.fork_session(
+            session_id, new_sid, up_to_turn_index=up_to, owner_user_id=new_owner
+        )
+    except ValueError as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
     if forked is None:
         return JSONResponse({"ok": False, "error": "session not found"}, status_code=404)
     return {"ok": True, "session": forked}
@@ -805,6 +833,55 @@ async def answer(request: Request):
 
 
 _MENTION_SKIP_DIRS = frozenset({".git", "node_modules", ".venv", "__pycache__", "data"})
+_MENTION_SCAN_LIMIT = 5000
+
+
+def _walk_mention_files(base: Path, needle: str) -> list[str]:
+    files: list[str] = []
+    if not base.is_dir():
+        return files
+    scanned = 0
+    for cur_dir, dirs, filenames in os.walk(base, followlinks=False):
+        try:
+            cur_resolved = Path(cur_dir).resolve()
+            if not _within(cur_resolved, base):
+                dirs[:] = []
+                continue
+            rel_dir = cur_resolved.relative_to(base)
+        except (OSError, ValueError, RuntimeError):
+            dirs[:] = []
+            continue
+        depth = 0 if str(rel_dir) == "." else len(rel_dir.parts)
+        safe_dirs = []
+        for d in sorted(dirs):
+            if d in _MENTION_SKIP_DIRS or d.startswith("."):
+                continue
+            dp = Path(cur_dir) / d
+            if dp.is_symlink():
+                continue
+            safe_dirs.append(d)
+        dirs[:] = [] if depth >= 4 else safe_dirs
+        for fname in sorted(filenames):
+            scanned += 1
+            if scanned > _MENTION_SCAN_LIMIT or len(files) >= 25:
+                return files
+            if fname.startswith(".") or is_sensitive_name(fname):
+                continue
+            if fname.lower().endswith((".db", ".db-wal", ".db-shm", ".db-journal")):
+                continue
+            raw_fp = Path(cur_dir) / fname
+            try:
+                resolved_fp = raw_fp.resolve()
+                if not resolved_fp.is_file():
+                    continue
+                if not _within(resolved_fp, base) or is_sensitive_path(resolved_fp):
+                    continue
+            except (OSError, ValueError, RuntimeError):
+                continue
+            rel = (rel_dir / fname).as_posix() if str(rel_dir) != "." else fname
+            if not needle or needle in rel.lower():
+                files.append(rel)
+    return files
 
 
 @router.get("/context/mentions")
@@ -816,8 +893,8 @@ async def context_mentions(request: Request, q: str = "", session_id: str = "", 
     req_tenant = _req_tenant(request)
     needle = (q or "").strip().lower()[:80]
 
-    # Resolve workspace root strictly identically to /workspace/download
-    root_path = m.CONFIG.workspace_root
+    # Resolve workspace root strictly without creating directories on GET
+    root_path: str | None = m.CONFIG.workspace_root
     if session_id:
         store = ChatSessionStore(m.db, tenant_id=req_tenant)
         if not await store.belongs_to_tenant(session_id) or await _is_reserved_orphan(
@@ -836,7 +913,10 @@ async def context_mentions(request: Request, q: str = "", session_id: str = "", 
                 tenant_id=req_tenant,
                 role=meta.get("role") or "default",
                 isolate_agents=m.CONFIG.isolate_agent_workspaces,
+                create=False,
             )
+        elif req_tenant != "default" or m.CONFIG.isolate_agent_workspaces:
+            root_path = None
         saved_root = await SessionWorkspaceStore(m.db).get(
             session_id, tenant_id=req_tenant, role=(meta.get("role") if meta else None)
         )
@@ -844,58 +924,40 @@ async def context_mentions(request: Request, q: str = "", session_id: str = "", 
             validated, _err = validate_workdir_candidate(saved_root, m._workdir_roots_for(request))
             if validated:
                 root_path = validated
-    elif req_tenant != "default":
-        root_path = isolated_workspace_root(
-            m.CONFIG.workspace_root,
-            tenant_id=req_tenant,
-            role="default",
-            isolate_agents=m.CONFIG.isolate_agent_workspaces,
-        )
+    elif req_tenant != "default" or m.CONFIG.isolate_agent_workspaces:
+        root_path = None
     if workdir:
         validated_w, _err = validate_workdir_candidate(workdir, m._workdir_roots_for(request))
         if validated_w:
             root_path = validated_w
 
     files: list[str] = []
-    from pathlib import Path
-
-    base = Path(root_path).resolve()
-    if base.is_dir():
-        scanned = 0
-        for cur_dir, dirs, filenames in os.walk(base):
-            rel_dir = Path(cur_dir).resolve().relative_to(base)
-            depth = 0 if str(rel_dir) == "." else len(rel_dir.parts)
-            dirs[:] = sorted(
-                d for d in dirs if d not in _MENTION_SKIP_DIRS and not d.startswith(".")
-            )
-            if depth >= 4:
-                dirs[:] = []
-            for fname in sorted(filenames):
-                scanned += 1
-                if scanned > 400 or len(files) >= 25:
-                    break
-                if fname.startswith(".") or is_sensitive_name(fname):
-                    continue
-                rel = (rel_dir / fname).as_posix() if str(rel_dir) != "." else fname
-                if not needle or needle in rel.lower():
-                    files.append(rel)
-            if scanned > 400 or len(files) >= 25:
-                break
+    if root_path:
+        base = Path(root_path).resolve()
+        files = await asyncio.to_thread(_walk_mention_files, base, needle)
 
     skills: list[dict] = []
     try:
-        rows = await m.db.fetchall(
-            "SELECT DISTINCT skill_name, role FROM skills "
-            "WHERE status='active' AND (tenant_id=? OR (?='default' AND tenant_id IS NULL)) "
-            "ORDER BY skill_name LIMIT 40",
-            (req_tenant, req_tenant),
-        )
+        if needle:
+            escaped = needle.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            rows = await m.db.fetchall(
+                "SELECT DISTINCT skill_name, role FROM skills "
+                "WHERE status='active' AND (tenant_id=? OR (?='default' AND tenant_id IS NULL)) "
+                "AND LOWER(skill_name) LIKE ? ESCAPE '\\' "
+                "ORDER BY skill_name LIMIT 12",
+                (req_tenant, req_tenant, f"%{escaped}%"),
+            )
+        else:
+            rows = await m.db.fetchall(
+                "SELECT DISTINCT skill_name, role FROM skills "
+                "WHERE status='active' AND (tenant_id=? OR (?='default' AND tenant_id IS NULL)) "
+                "ORDER BY skill_name LIMIT 12",
+                (req_tenant, req_tenant),
+            )
         for r in rows:
             sname = str(r.get("skill_name") or "")
-            if sname and (not needle or needle in sname.lower()):
+            if sname:
                 skills.append({"name": sname, "role": str(r.get("role") or "")})
-                if len(skills) >= 12:
-                    break
     except Exception:  # noqa: BLE001 — fail-soft skill mentions
         pass
 
@@ -928,6 +990,9 @@ async def create_squad(request: Request):
     parts = body.get("participants") or []
     if isinstance(parts, str):
         parts = [p.strip() for p in parts.split(",") if p.strip()]
+    cur_user = getattr(request.state, "user", None)
+    owner_uid = str(cur_user.id) if cur_user is not None else None
+    is_admin = (not m.CONFIG.auth_active) or (m._access_role_of(request) == "admin")
     try:
         squad = await SquadStore(m.db, tenant_id=_req_tenant(request)).save_squad(
             name=str(body.get("name") or ""),
@@ -936,7 +1001,11 @@ async def create_squad(request: Request):
             pattern=str(body.get("pattern") or "pipeline"),
             participants=parts if isinstance(parts, list) else [],
             rounds=int(body.get("rounds") or 2),
+            owner_user_id=owner_uid,
+            is_admin=is_admin,
         )
+    except PermissionError as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=403)
     except (ValueError, TypeError) as exc:
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
     return {"ok": True, "squad": squad}
@@ -946,8 +1015,15 @@ async def create_squad(request: Request):
 async def remove_squad(request: Request, slug: str):
     m = get_main()
     m._require_role(request, "member")
+    cur_user = getattr(request.state, "user", None)
+    owner_uid = str(cur_user.id) if cur_user is not None else None
+    is_admin = (not m.CONFIG.auth_active) or (m._access_role_of(request) == "admin")
     try:
-        deleted = await SquadStore(m.db, tenant_id=_req_tenant(request)).delete_squad(slug)
+        deleted = await SquadStore(m.db, tenant_id=_req_tenant(request)).delete_squad(
+            slug, owner_user_id=owner_uid, is_admin=is_admin
+        )
+    except PermissionError as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=403)
     except ValueError as exc:
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
     return JSONResponse({"ok": deleted}, status_code=200 if deleted else 404)

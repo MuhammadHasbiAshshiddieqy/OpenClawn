@@ -11,7 +11,11 @@ import json
 import re
 
 from infra.workspace import WorkspaceViolation, is_sensitive_name, resolve_in_workspace
+from security.guardrails import PIIRail
 from tools.web import uses_vault_credential
+
+_PII_RAIL = PIIRail()
+_DIFF_MAX_FILE_BYTES = 2 * 1024 * 1024
 
 # Tool yang menulis/menimpa file di workspace — sukses dari salah satu ini memicu
 # AgentEvent(type="file_created") agar UI bisa menawarkan link download.
@@ -216,7 +220,7 @@ def format_tool_action_label(tool_name: str, params: dict | None) -> tuple[str, 
     if isinstance(raw, list):
         target = f"{len(raw)} files"
     else:
-        target = str(raw or "").strip().replace("\n", " ")
+        target = _redact_preview(str(raw or "").strip().replace("\n", " "), 72)
         if len(target) > 72:
             target = target[:69] + "…"
     if name == "todo_write" and isinstance(p.get("todos"), list):
@@ -226,6 +230,7 @@ def format_tool_action_label(tool_name: str, params: dict | None) -> tuple[str, 
 
 def _redact_preview(text: str, limit: int = _TOOL_PREVIEW_MAX_CHARS) -> str:
     cleaned = _URL_USERINFO_RE.sub(r"\1***@", text or "")
+    cleaned = _PII_RAIL.check(cleaned).text
     if len(cleaned) > limit:
         return cleaned[:limit] + "\n…"
     return cleaned
@@ -237,6 +242,7 @@ def summarize_tool_result(
     *,
     tool_input: dict | None = None,
     workspace_root: str | None = None,
+    precomputed_diff: str | None = None,
 ) -> dict:
     """Summarize a completed tool call for T3 Code-style timeline rows (redacted & bounded)."""
     res = result if isinstance(result, dict) else {"content": str(result)}
@@ -251,13 +257,28 @@ def summarize_tool_result(
     if err:
         summary = _redact_preview(str(err).splitlines()[0], 140)
         preview = _redact_preview(str(err))
+    elif res.get("proposed"):
+        summary = "Proposed"
+        diff_text = precomputed_diff or ""
+        if diff_text:
+            is_diff = True
+            preview = _redact_preview(diff_text)
+        else:
+            preview = _redact_preview(str(res.get("note") or ""))
     elif tool_name in _FILE_WRITE_TOOLS:
         summary = "Updated" if ok else "Failed"
-        if isinstance(tool_input, dict):
-            diff_text = build_approval_diff(tool_name, tool_input, workspace_root=workspace_root)
-            if diff_text:
-                is_diff = True
-                preview = _redact_preview(diff_text)
+        diff_text = (
+            precomputed_diff
+            if precomputed_diff is not None
+            else (
+                build_approval_diff(tool_name, tool_input, workspace_root=workspace_root)
+                if isinstance(tool_input, dict)
+                else ""
+            )
+        )
+        if diff_text:
+            is_diff = True
+            preview = _redact_preview(diff_text)
     elif tool_name in ("shell_run", "code_run"):
         stdout = str(res.get("stdout") or "")
         stderr = str(res.get("stderr") or "")
@@ -390,7 +411,7 @@ def _format_tool_params(tool_name: str, params: dict) -> str:
     }
     key = key_map.get(tool_name)
     if key and key in params:
-        val = str(params[key])
+        val = _redact_preview(str(params[key]), 120)
         if len(val) > 60:
             val = "…" + val[-57:]
         return f"{tool_name}({val})"
@@ -402,11 +423,13 @@ def build_approval_diff(tool_name: str, tool_input: dict, workspace_root: str | 
     if not isinstance(tool_input, dict):
         return ""
     if tool_name == "apply_patch":
-        patch = str(tool_input.get("patch") or "").strip()
-        if not patch:
-            return ""
-        return patch[:APPROVAL_PREVIEW_MAX_CHARS]
-    if tool_name not in ("file_edit", "file_write", "file_append", "file_delete"):
+        edits = tool_input.get("edits")
+        if not isinstance(edits, list) or not edits:
+            patch = str(tool_input.get("patch") or "").strip()
+            if not patch:
+                return ""
+            return patch[:APPROVAL_PREVIEW_MAX_CHARS]
+    elif tool_name not in ("file_edit", "file_write", "file_append", "file_delete"):
         return ""
     rel_path = str(tool_input.get("path") or "").strip()
     if not rel_path or is_sensitive_name(rel_path):
@@ -425,6 +448,8 @@ def build_approval_diff(tool_name: str, tool_input: dict, workspace_root: str | 
     old_text = ""
     if resolved.is_file():
         try:
+            if resolved.stat().st_size > _DIFF_MAX_FILE_BYTES:
+                return ""
             raw = resolved.read_bytes()
             if b"\x00" in raw[:1024]:
                 return ""
@@ -432,7 +457,18 @@ def build_approval_diff(tool_name: str, tool_input: dict, workspace_root: str | 
         except OSError:
             return ""
 
-    if tool_name == "file_edit":
+    if tool_name == "apply_patch":
+        working = old_text
+        for ed in tool_input.get("edits") or []:
+            if not isinstance(ed, dict):
+                return ""
+            old_s = str(ed.get("old_string") or "")
+            new_s = str(ed.get("new_string") or "")
+            if not old_s or working.count(old_s) != 1:
+                return ""
+            working = working.replace(old_s, new_s, 1)
+        new_text = working
+    elif tool_name == "file_edit":
         needle = str(tool_input.get("old_text") or tool_input.get("old_string") or "")
         repl = str(tool_input.get("new_text") or tool_input.get("new_string") or "")
         if not needle or needle not in old_text:

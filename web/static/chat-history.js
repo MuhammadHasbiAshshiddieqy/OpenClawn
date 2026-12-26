@@ -50,12 +50,14 @@ async function loadChatSession(sessionId, opts) {
     if (!turns.length) {
         if (silent) return false;
         chatBox.querySelectorAll('.msg, .action, .tool-card').forEach(function (el) { el.remove(); });
+        if (typeof resetInspector === 'function') resetInspector();
         if (emptyState) emptyState.hidden = false;
         if (opts && opts.role && opts.role !== activeRole && typeof setActiveRole === 'function') {
             setActiveRole(opts.role);
         }
         setSessionId(sessionId, turnRole);
         highlightActiveHistoryItem();
+        if (typeof renderInspector === 'function') renderInspector();
         return true;
     }
     if (emptyState) emptyState.hidden = true;
@@ -90,6 +92,7 @@ async function loadChatSession(sessionId, opts) {
     }
     setSessionId(sessionId, turnRole);
     highlightActiveHistoryItem();
+    if (typeof renderInspector === 'function') renderInspector();
     smartScroll();
     return true;
 }

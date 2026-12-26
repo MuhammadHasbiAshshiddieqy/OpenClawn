@@ -66,8 +66,10 @@ from core.tool_dispatch import (
     _trust_mode_exempt,
     _validate_tool_input,
     approval_preview,
+    build_approval_diff,
     truncate_tool_output,
 )
+from core.bot_builder import is_valid_model_pair
 from tools import TOOL_REGISTRY
 from security.vault import Vault
 from security.approval import ApprovalGate
@@ -139,6 +141,7 @@ class AgentConfig:
     model_override: tuple[str, str] | None = None
     reasoning_effort: str = "medium"
     soul_override: dict | None = None
+    ephemeral: bool = False
 
 
 @dataclass
@@ -385,7 +388,8 @@ class AgentLoop:
             tenant_id=current_tenant_id(),
         )
         checkpoint_enabled = bool(
-            self.cfg.persist_history or self.cfg.run_id or self.cfg.resume_from_run_id
+            not self.cfg.ephemeral
+            and (self.cfg.persist_history or self.cfg.run_id or self.cfg.resume_from_run_id)
         )
         ctx_tokens = structlog.contextvars.bind_contextvars(run_id=run_id)
         try:
@@ -452,7 +456,7 @@ class AgentLoop:
         # web (history selalu kosong di awal), sehingga koreksi tak pernah terdeteksi.
         # check_correction aman dipanggil selalu: hanya UPDATE bila ada event sebelumnya
         # untuk session ini (turn sebelumnya), berdasarkan session_id yang persisten.
-        if self.cfg.is_inter_agent_turn:
+        if self.cfg.is_inter_agent_turn or self.cfg.ephemeral:
             corrected = False
         else:
             corrected = await self.auditor.check_correction(user_message, self.cfg.session_id)
@@ -470,39 +474,48 @@ class AgentLoop:
                 )
 
         # 2–5a. Batch read independen secara paralel (skill, history, profile, router cfg, override)
-        need_turns = self.cfg.persist_history and not self.history
+        need_turns = self.cfg.persist_history and not self.history and not self.cfg.ephemeral
 
         async def _load_past_turns() -> list[dict]:
             if not need_turns:
                 return []
             return await self.memory.load_turns(limit=self.config.session_history_turns)
 
-        (
-            active_skills,
-            past,
-            profile,
-            threshold_offset,
-            model_map,
-            override,
-        ) = await asyncio.gather(
-            self.decay.get_active_skills(query=user_message),
-            _load_past_turns(),
-            self.user_model.get_active_profile(),
-            self.calibration.get_offset(),
-            self.router_config.get_map(),
-            self.settings.get_model_override(),
-        )
-        if need_turns:
-            self.history = [Turn(role=t["role"], content=t["content"]) for t in past]
+        if self.cfg.ephemeral:
+            active_skills, past, profile = [], [], ""
+            threshold_offset, model_map, override = await asyncio.gather(
+                self.calibration.get_offset(),
+                self.router_config.get_map(),
+                self.settings.get_model_override(),
+            )
+            memory_ctx: dict = {}
+        else:
+            (
+                active_skills,
+                past,
+                profile,
+                threshold_offset,
+                model_map,
+                override,
+            ) = await asyncio.gather(
+                self.decay.get_active_skills(query=user_message),
+                _load_past_turns(),
+                self.user_model.get_active_profile(),
+                self.calibration.get_offset(),
+                self.router_config.get_map(),
+                self.settings.get_model_override(),
+            )
+            if need_turns:
+                self.history = [Turn(role=t["role"], content=t["content"]) for t in past]
 
-        # 3. Memory context (+ profil user I5 & .openclawn/context.md bila tersedia)
-        memory_ctx = await self.memory.load_context(user_message, active_skills)
-        if profile:
-            memory_ctx["user_model"] = profile
-        active_ws = CURRENT_WORKSPACE_ROOT.get() or self.config.workspace_root
-        ws_knowledge = load_workspace_knowledge(active_ws)
-        if ws_knowledge:
-            memory_ctx["workspace_knowledge"] = ws_knowledge
+            # 3. Memory context (+ profil user I5 & .openclawn/context.md bila tersedia)
+            memory_ctx = await self.memory.load_context(user_message, active_skills)
+            if profile:
+                memory_ctx["user_model"] = profile
+            active_ws = CURRENT_WORKSPACE_ROOT.get() or self.config.workspace_root
+            ws_knowledge = load_workspace_knowledge(active_ws)
+            if ws_knowledge:
+                memory_ctx["workspace_knowledge"] = ws_knowledge
 
         # 4. Compaction headroom (opt-in /settings, default OFF)
         history_for_build = await self._maybe_compact(memory_ctx, user_message)
@@ -512,6 +525,16 @@ class AgentLoop:
         bot_knowledge = str((self._soul.get("meta") or {}).get("knowledge_notes") or "").strip()
         if bot_knowledge:
             effective_soul += f"\n\n### Bot Knowledge\n{bot_knowledge}"
+        if self.cfg.ephemeral:
+            soul_check = guardrails.check_input(effective_soul)
+            if soul_check.blocked:
+                log.warning(
+                    "guardrail_blocked_ephemeral_soul",
+                    session=self.cfg.session_id,
+                    reason=soul_check.block_reason,
+                )
+                yield AgentEvent(type="token", text=soul_check.block_reason)
+                return
         if self.cfg.plan_mode:
             effective_soul += (
                 "\n\n### Plan Mode (Read-Only)\n"
@@ -552,12 +575,18 @@ class AgentLoop:
         soul_override_pair: tuple[str, str] | None = None
         if ":" in soul_pref:
             sp, sm = soul_pref.split(":", 1)
-            if (
-                sp.strip() in ("ollama", "anthropic", "gemini", "openai", "openai_compat")
-                and sm.strip()
-            ):
-                soul_override_pair = (sp.strip(), sm.strip())
-        eff_override = self.cfg.model_override or override or soul_override_pair
+            sp_c, sm_c = sp.strip().lower(), sm.strip()
+            if is_valid_model_pair(sp_c, sm_c):
+                soul_override_pair = (sp_c, sm_c)
+        cfg_ov = None
+        if self.cfg.model_override and len(self.cfg.model_override) == 2:
+            cp, cm = self.cfg.model_override
+            if is_valid_model_pair(cp, cm):
+                cfg_ov = (cp.strip().lower(), cm.strip())
+        if self.config.auth_active:
+            eff_override = override or cfg_ov or soul_override_pair
+        else:
+            eff_override = cfg_ov or override or soul_override_pair
         if eff_override:
             ov_provider, ov_model = eff_override
             route.reason = f"[override→{ov_provider}:{ov_model}] {route.reason}"
@@ -614,15 +643,19 @@ class AgentLoop:
                     )
             except Exception as e:  # noqa: BLE001 — gagal cek budget tak boleh mematikan turn
                 log.warning("budget_check_failed", session=self.cfg.session_id, error=str(e))
-        event_id = await self.auditor.log_decision(
-            self.cfg.session_id,
-            self.cfg.role,
-            user_message,
-            route,
-            user_id=self.cfg.user_id,
-            agent_identity=self.agent_identity,
-            task_id=self.cfg.task_id,
-            node_id=self.cfg.node_id,
+        event_id = (
+            None
+            if self.cfg.ephemeral
+            else await self.auditor.log_decision(
+                self.cfg.session_id,
+                self.cfg.role,
+                user_message,
+                route,
+                user_id=self.cfg.user_id,
+                agent_identity=self.agent_identity,
+                task_id=self.cfg.task_id,
+                node_id=self.cfg.node_id,
+            )
         )
         # Status: beri tahu UI model/provider yang dipilih sebelum LLM dipanggil.
         yield AgentEvent(type="status", text="routing", detail=f"{route.provider}:{route.model}")
@@ -709,7 +742,7 @@ class AgentLoop:
         # dapat memuatnya kembali (§ user report: konteks percakapan hilang). Simpan
         # setelah guardrail OUTPUT agar transkrip = versi teredaksi, bukan teks asli.
         # Hanya single-agent (persist_history); multi-agent kelola transkrip sendiri.
-        if self.cfg.persist_history:
+        if self.cfg.persist_history and not self.cfg.ephemeral:
             await self.memory.append_turn("user", persisted_user_message)
             turn_meta: dict | None = None
             if (
@@ -718,35 +751,57 @@ class AgentLoop:
                 or turn.tool_summaries
                 or self.cfg.plan_mode
             ):
+                if guardrail_status == "blocked":
+                    safe_thinking = ""
+                    safe_tools = [
+                        {
+                            "tool": t.get("tool"),
+                            "category": t.get("category"),
+                            "verb": t.get("verb"),
+                            "ok": t.get("ok"),
+                            "duration_ms": t.get("duration_ms"),
+                        }
+                        for t in turn.tool_summaries[:20]
+                    ]
+                else:
+                    th_raw = (turn.thinking_preview or "")[:2000]
+                    th_out = guardrails.run(RailStage.OUTPUT, th_raw) if th_raw else None
+                    safe_thinking = (
+                        "" if (th_out and th_out.blocked) else (th_out.text if th_out else "")
+                    )
+                    safe_tools = []
+                    for t in turn.tool_summaries[:20]:
+                        item = dict(t)
+                        for field_k in ("target", "summary"):
+                            val = str(item.get(field_k) or "")
+                            if val:
+                                f_out = guardrails.run(RailStage.OUTPUT, val)
+                                item[field_k] = "" if f_out.blocked else f_out.text
+                        safe_tools.append(item)
                 turn_meta = {
                     "thinking_ms": int(turn.thinking_ms or 0),
-                    "thinking_preview": (turn.thinking_preview or "")[:2000],
-                    "tools": list(turn.tool_summaries[:20]),
+                    "thinking_preview": safe_thinking,
+                    "tools": safe_tools,
                     "plan_mode": bool(self.cfg.plan_mode),
                 }
             await self.memory.append_turn("assistant", turn.content, meta=turn_meta)
 
-        # Evidence-Based Response (TODO.md § Prioritas 2): snapshot policy/skill/
-        # guardrail yang BENAR-BENAR berlaku turn ini, bukan cuma tersirat lintas
-        # kolom terpisah. Confidence SENGAJA tidak disertakan di sini — crystallizer
-        # jalan async di post_turn (bukan sinkron per-turn, hanya saat ≥3 tool call
-        # & kondisi tertentu), jadi menyertakan confidence palsu/kosong di sini akan
-        # menyesatkan. Query lewat GET /evidence/{event_id}.
-        evidence = build_turn_evidence(route, active_skills, guardrail_status, guardrail_detail)
-        await self.auditor.finalize(event_id, turn, evidence=evidence)
-        ctx_vars = structlog.contextvars.get_contextvars()
-        dispatch_otlp_span_background(
-            build_turn_otlp_span(
-                run_id=run_id,
-                session_id=self.cfg.session_id,
-                role=self.cfg.role,
-                tenant_id=current_tenant_id(self.cfg.tenant_id),
-                route=route,
-                turn=turn,
-                request_id=str(ctx_vars.get("request_id") or ""),
-            ),
-            config=self.config,
-        )
+        if not self.cfg.ephemeral:
+            evidence = build_turn_evidence(route, active_skills, guardrail_status, guardrail_detail)
+            await self.auditor.finalize(event_id, turn, evidence=evidence)
+            ctx_vars = structlog.contextvars.get_contextvars()
+            dispatch_otlp_span_background(
+                build_turn_otlp_span(
+                    run_id=run_id,
+                    session_id=self.cfg.session_id,
+                    role=self.cfg.role,
+                    tenant_id=current_tenant_id(self.cfg.tenant_id),
+                    route=route,
+                    turn=turn,
+                    request_id=str(ctx_vars.get("request_id") or ""),
+                ),
+                config=self.config,
+            )
 
         # Ringkasan biaya turn → UI (conversation mengagregasi lintas-giliran).
         # context_tokens + max → meter budget token-first (§1.4); peringatan saat
@@ -766,14 +821,15 @@ class AgentLoop:
         )
 
         # 8. Post-turn dengan error handling (audit #3: bukan fire-and-forget)
-        # Snapshot history sebelum create_task — hindari race condition jika history berubah
-        history_snapshot = list(self.history)
-        task = asyncio.create_task(
-            self._post_turn(user_message, turn, active_skills, history_snapshot)
-        )
-        _BACKGROUND_TASKS.add(task)
-        task.add_done_callback(_BACKGROUND_TASKS.discard)
-        task.add_done_callback(self._post_turn_done)
+        if not self.cfg.ephemeral:
+            # Snapshot history sebelum create_task — hindari race condition jika history berubah
+            history_snapshot = list(self.history)
+            task = asyncio.create_task(
+                self._post_turn(user_message, turn, active_skills, history_snapshot)
+            )
+            _BACKGROUND_TASKS.add(task)
+            task.add_done_callback(_BACKGROUND_TASKS.discard)
+            task.add_done_callback(self._post_turn_done)
 
     def _post_turn_done(self, task: asyncio.Task) -> None:
         """Audit #3: log error jika background task gagal, jangan hilang diam-diam."""
@@ -811,7 +867,11 @@ class AgentLoop:
         if effort == "low":
             hop_max_tokens = min(hop_max_tokens, 2048)
         elif effort == "high":
-            hop_max_tokens = max(hop_max_tokens, 8192)
+            op_cap = max(
+                int(self.config.llm_max_tokens_with_tools),
+                int(self.config.llm_max_tokens_default),
+            )
+            hop_max_tokens = min(max(hop_max_tokens, 8192), op_cap)
         thinking_buf: list[str] = []
         thinking_len = 0
 
@@ -1126,6 +1186,7 @@ class AgentLoop:
                     pending_tool.tool_name, pending_tool.tool_input
                 )
                 dur_ms = 0
+                precomputed_diff: str | None = None
                 if is_replayed:
                     if not self._tool_allowed(pending_tool.tool_name):
                         result = {
@@ -1161,10 +1222,14 @@ class AgentLoop:
                         },
                     )
                 else:
+                    tool_allowed_pre = self._tool_allowed(pending_tool.tool_name)
+                    policy_denied_pre = policy_decision.action == "deny"
                     param_preview = _format_tool_params(
                         pending_tool.tool_name, pending_tool.tool_input
                     )
-                    if pending_tool.tool_name == "ask_user":
+                    if not tool_allowed_pre or policy_denied_pre:
+                        yield AgentEvent(type="status", text="tool", detail=param_preview)
+                    elif pending_tool.tool_name == "ask_user":
                         question = str(pending_tool.tool_input.get("question", "")).strip()
                         raw_opts = pending_tool.tool_input.get("options")
                         clean_opts = (
@@ -1224,10 +1289,26 @@ class AgentLoop:
                             "category": cat,
                             "verb": verb,
                             "target": target,
-                            "trusted": bool(requires_approval_effective and bypass_approval),
+                            "trusted": bool(
+                                tool_allowed_pre
+                                and not policy_denied_pre
+                                and requires_approval_effective
+                                and bypass_approval
+                            ),
                             "replayed": False,
                         },
                     )
+                    if (
+                        tool_allowed_pre
+                        and not policy_denied_pre
+                        and pending_tool.tool_name in _FILE_WRITE_TOOLS
+                        and isinstance(pending_tool.tool_input, dict)
+                    ):
+                        precomputed_diff = build_approval_diff(
+                            pending_tool.tool_name,
+                            pending_tool.tool_input,
+                            workspace_root=ws_root,
+                        )
                     t0 = time.monotonic()
                     result = await self._execute_tool(
                         pending_tool.tool_name,
@@ -1245,6 +1326,7 @@ class AgentLoop:
                     result,
                     tool_input=pending_tool.tool_input,
                     workspace_root=ws_root,
+                    precomputed_diff=precomputed_diff,
                 )
                 yield AgentEvent(
                     type="tool_done",
@@ -1413,6 +1495,14 @@ class AgentLoop:
 
         approval_granted = False
         if tool.requires_approval or policy_forces_approval or self._taint_requires_approval(name):
+            if self.cfg.ephemeral:
+                return {
+                    "proposed": True,
+                    "ephemeral": True,
+                    "note": (
+                        f"Dry-run playground: '{name}' requires approval and was not executed."
+                    ),
+                }
             if self.cfg.autopilot:
                 await self.approval.queue_proposal(
                     self.cfg.session_id,

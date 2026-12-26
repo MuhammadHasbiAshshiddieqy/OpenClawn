@@ -121,6 +121,45 @@ def l4_owner_filter(user_id: str, tenant_id: str | None = None) -> tuple[str, tu
     )
 
 
+def _serialize_turn_meta(meta: dict, max_chars: int = 4000) -> str | None:
+    """Serialize turn metadata structurally within `max_chars` (never slice JSON mid-string)."""
+    try:
+        data: dict = {
+            "thinking_ms": int(meta.get("thinking_ms") or 0),
+            "thinking_preview": str(meta.get("thinking_preview") or ""),
+            "tools": [dict(t) for t in (meta.get("tools") or []) if isinstance(t, dict)],
+            "plan_mode": bool(meta.get("plan_mode")),
+        }
+        raw = json.dumps(data, ensure_ascii=False, default=str)
+        if len(raw) <= max_chars:
+            return raw
+        for preview_limit in (800, 300, 0):
+            data["thinking_preview"] = data["thinking_preview"][:preview_limit]
+            raw = json.dumps(data, ensure_ascii=False, default=str)
+            if len(raw) <= max_chars:
+                return raw
+        for item in data["tools"]:
+            if "target" in item:
+                item["target"] = str(item.get("target") or "")[:40]
+            if "summary" in item:
+                item["summary"] = str(item.get("summary") or "")[:60]
+        raw = json.dumps(data, ensure_ascii=False, default=str)
+        if len(raw) <= max_chars:
+            return raw
+        while data["tools"]:
+            data["tools"].pop()
+            raw = json.dumps(data, ensure_ascii=False, default=str)
+            if len(raw) <= max_chars:
+                return raw
+        minimal = {
+            "thinking_ms": int(meta.get("thinking_ms") or 0),
+            "plan_mode": bool(meta.get("plan_mode")),
+        }
+        return json.dumps(minimal, ensure_ascii=False)
+    except (TypeError, ValueError):
+        return None
+
+
 class MemoryManager:
     """L0-L4 memory management. L4 pakai FTS5 untuk cross-session search."""
 
@@ -309,13 +348,7 @@ class MemoryManager:
         if not content:
             return
         tid = self._tid()
-        meta_json = None
-        if meta:
-            try:
-                raw = json.dumps(meta, ensure_ascii=False, default=str)
-                meta_json = raw[:4000]
-            except (TypeError, ValueError):
-                meta_json = None
+        meta_json = _serialize_turn_meta(meta) if meta else None
         if meta_json is not None:
             try:
                 await self.db.execute(

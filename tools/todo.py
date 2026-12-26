@@ -35,7 +35,7 @@ class TodoWriteTool(Tool):
         for i, item in enumerate(todos):
             if not isinstance(item, dict):
                 return {"error": f"item ke-{i} harus objek {{content, status}}"}
-            content = str(item.get("content", "")).strip()
+            content = str(item.get("content", "")).strip()[:240]
             status = str(item.get("status", "pending")).strip().lower()
             if not content:
                 return {"error": f"item ke-{i} tanpa content"}

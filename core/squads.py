@@ -101,6 +101,8 @@ class SquadStore:
         participants: list[str],
         rounds: int = 2,
         tenant_id: str | None = None,
+        owner_user_id: str | None = None,
+        is_admin: bool = True,
     ) -> dict:
         tid = self._tid(tenant_id)
         clean_name = (name or "").strip()[:48]
@@ -127,11 +129,20 @@ class SquadStore:
             )
         clean_rounds = max(1, min(5, int(rounds or 1)))
         clean_desc = (description or "").strip()[:140]
+        existing = await self.db.fetchone(
+            "SELECT owner_user_id FROM team_squads WHERE tenant_id=? AND slug=?",
+            (tid, clean_slug),
+        )
+        if existing is not None and not is_admin:
+            existing_owner = existing.get("owner_user_id")
+            if existing_owner is None or not owner_user_id or str(existing_owner) != owner_user_id:
+                raise PermissionError(f"Forbidden: cannot overwrite squad '{clean_slug}'")
         await self.db.execute(
             """INSERT INTO team_squads
-                   (tenant_id, slug, name, description, pattern, participants_json, rounds, updated_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+                   (tenant_id, owner_user_id, slug, name, description, pattern, participants_json, rounds, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
                ON CONFLICT(tenant_id, slug) DO UPDATE SET
+                   owner_user_id=COALESCE(team_squads.owner_user_id, excluded.owner_user_id),
                    name=excluded.name,
                    description=excluded.description,
                    pattern=excluded.pattern,
@@ -140,6 +151,7 @@ class SquadStore:
                    updated_at=CURRENT_TIMESTAMP""",
             (
                 tid,
+                owner_user_id,
                 clean_slug,
                 clean_name,
                 clean_desc,
@@ -158,13 +170,30 @@ class SquadStore:
             "is_builtin": False,
         }
 
-    async def delete_squad(self, slug: str, tenant_id: str | None = None) -> bool:
+    async def delete_squad(
+        self,
+        slug: str,
+        tenant_id: str | None = None,
+        *,
+        owner_user_id: str | None = None,
+        is_admin: bool = True,
+    ) -> bool:
         tid = self._tid(tenant_id)
         clean_slug = (slug or "").strip().lower()
         if clean_slug in _BUILTIN_SLUGS:
             raise ValueError(f"Built-in squad '{clean_slug}' cannot be deleted")
         if not SQUAD_SLUG_RE.match(clean_slug):
             return False
+        existing = await self.db.fetchone(
+            "SELECT owner_user_id FROM team_squads WHERE tenant_id=? AND slug=?",
+            (tid, clean_slug),
+        )
+        if existing is None:
+            return False
+        if not is_admin:
+            existing_owner = existing.get("owner_user_id")
+            if existing_owner is None or not owner_user_id or str(existing_owner) != owner_user_id:
+                raise PermissionError(f"Forbidden: cannot delete squad '{clean_slug}'")
         cur = await self.db.execute(
             "DELETE FROM team_squads WHERE tenant_id=? AND slug=?",
             (tid, clean_slug),
